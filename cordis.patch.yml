@@ -1,0 +1,7 @@
+- insert:
+    - id: agy-acp
+      name: '@xiaoxia/dsh-agy-acp'
+      config: {}
+    - id: agy-acp-themes
+      name: '@xiaoxia/dsh-agy-acp/themes'
+      config: {}

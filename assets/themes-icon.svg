@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="agyThemePrism" x1="6" y1="7" x2="30" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="55%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#D97757"/>
+    </linearGradient>
+    <mask id="agyThemeHole">
+      <rect width="36" height="36" fill="#FFFFFF"/>
+      <circle cx="22.5" cy="22" r="3.2" fill="#000000"/>
+    </mask>
+  </defs>
+  <path d="M18 6C11.37 6 6 11.37 6 18C6 24.63 11.37 30 18 30C20.3 30 22 28.4 22 26.3C22 25.3 21.6 24.4 21 23.8C20.4 23.1 20.1 22.3 20.4 21.5C20.8 20.5 21.8 19.9 22.9 19.9H25.2C27.9 19.9 30 17.8 30 15.1C30 9.9 24.6 6 18 6Z" fill="url(#agyThemePrism)" mask="url(#agyThemeHole)"/>
+  <circle cx="13.5" cy="14" r="1.9" fill="#FFFFFF"/>
+  <circle cx="19.5" cy="11.5" r="1.9" fill="#FFFFFF"/>
+  <circle cx="11.5" cy="20" r="1.9" fill="#FFFFFF"/>
+</svg>

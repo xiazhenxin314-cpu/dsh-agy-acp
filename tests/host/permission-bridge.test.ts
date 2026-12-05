@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { bridgeAcpPermission } from '../../lib/host/approval/permission-bridge.js'
+
+const agent = { id: 'agent-1' }
+
+function permissionOptions() {
+  return [
+    { optionId: 'allow-once', name: 'Once', kind: 'allow_once' },
+    { optionId: 'allow-always', name: 'Always', kind: 'allow_always' },
+    { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+    { optionId: 'reject-always', name: 'Never', kind: 'reject_always' },
+  ]
+}
+
+function permissionRequest(overrides: Record<string, unknown> = {}) {
+  return {
+    sessionId: 'acp-session-1',
+    toolCall: { toolCallId: 'call-1', title: 'Run tests', kind: 'execute' },
+    options: permissionOptions(),
+    ...overrides,
+  }
+}
+
+function ctxReturning(outcome: string) {
+  return { approval: { request: async () => outcome } }
+}
+
+test('returns cancelled before asking when the signal is already aborted', async () => {
+  let calls = 0
+  const ctx = {
+    approval: {
+      request: async () => {
+        calls += 1
+        return 'allowed-once'
+      },
+    },
+  }
+  const response = await bridgeAcpPermission(
+    ctx,
+    agent,
+    permissionRequest(),
+    AbortSignal.abort(),
+  )
+  assert.deepEqual(response, { outcome: { outcome: 'cancelled' } })
+  assert.equal(calls, 0)
+})
+
+test('fails closed to reject_once when the approval service is unavailable', async () => {
+  const response = await bridgeAcpPermission(
+    {},
+    agent,
+    permissionRequest(),
+    new AbortController().signal,
+  )
+  assert.deepEqual(response, { outcome: { outcome: 'selected', optionId: 'reject-once' } })
+})
+
+test('cancels when no rejection option exists and approval is unavailable', async () => {
+  const request = permissionRequest({
+    options: [{ optionId: 'allow-once', name: 'Once', kind: 'allow_once' }],
+  })
+  const response = await bridgeAcpPermission({}, agent, request, new AbortController().signal)
+  assert.deepEqual(response, { outcome: { outcome: 'cancelled' } })
+})
+
+test('maps allowed-once to the allow_once option and forwards the request', async () => {
+  let captured: any
+  const ctx = {
+    approval: {
+      request: async (req: any) => {
+        captured = req
+        return 'allowed-once'
+      },
+    },
+  }
+  const signal = new AbortController().signal
+  const response = await bridgeAcpPermission(ctx, agent, permissionRequest(), signal)
+  assert.deepEqual(response, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
+  assert.equal(captured.agent, agent)
+  assert.equal(captured.toolName, 'acp_execute')
+  assert.equal(captured.callId, 'call-1')
+  assert.equal(captured.signal, signal)
+  assert.equal(captured.reason, 'AGY ACP requests permission: Run tests')
+  assert.deepEqual(captured.displayReason, {
+    en: 'AGY ACP requests permission: Run tests',
+    zh: 'AGY ACP 请求执行权限：Run tests',
+  })
+})
+
+test('maps rejected and unavailable to reject_once', async () => {
+  for (const outcome of ['rejected', 'unavailable']) {
+    const response = await bridgeAcpPermission(
+      ctxReturning(outcome),
+      agent,
+      permissionRequest(),
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      response,
+      { outcome: { outcome: 'selected', optionId: 'reject-once' } },
+      `outcome ${outcome}`,
+    )
+  }
+})
+
+test('falls back to reject_always when reject_once is not offered', async () => {
+  const request = permissionRequest({
+    options: [{ optionId: 'never', name: 'Never', kind: 'reject_always' }],
+  })
+  const response = await bridgeAcpPermission(
+    ctxReturning('rejected'),
+    agent,
+    request,
+    new AbortController().signal,
+  )
+  assert.deepEqual(response, { outcome: { outcome: 'selected', optionId: 'never' } })
+})
+
+test('maps a cancelled outcome to an ACP cancellation', async () => {
+  const response = await bridgeAcpPermission(
+    ctxReturning('cancelled'),
+    agent,
+    permissionRequest(),
+    new AbortController().signal,
+  )
+  assert.deepEqual(response, { outcome: { outcome: 'cancelled' } })
+})
+
+test('treats a signal aborted while awaiting approval as cancelled', async () => {
+  const controller = new AbortController()
+  const ctx = {
+    approval: {
+      request: async () => {
+        controller.abort()
+        return 'allowed-once'
+      },
+    },
+  }
+  const response = await bridgeAcpPermission(ctx, agent, permissionRequest(), controller.signal)
+  assert.deepEqual(response, { outcome: { outcome: 'cancelled' } })
+})
+
+test('allowed-once without an allow option falls back to rejection, else cancels', async () => {
+  const rejectOnly = permissionRequest({
+    options: [{ optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }],
+  })
+  assert.deepEqual(
+    await bridgeAcpPermission(
+      ctxReturning('allowed-once'),
+      agent,
+      rejectOnly,
+      new AbortController().signal,
+    ),
+    { outcome: { outcome: 'selected', optionId: 'reject-once' } },
+  )
+
+  const noOptions = permissionRequest({ options: [] })
+  assert.deepEqual(
+    await bridgeAcpPermission(
+      ctxReturning('allowed-once'),
+      agent,
+      noOptions,
+      new AbortController().signal,
+    ),
+    { outcome: { outcome: 'cancelled' } },
+  )
+})
+
+test('derives the proxy tool and title fallbacks from an incomplete tool call', async () => {
+  let captured: any
+  const ctx = {
+    approval: {
+      request: async (req: any) => {
+        captured = req
+        return 'rejected'
+      },
+    },
+  }
+  const request = permissionRequest({
+    toolCall: { toolCallId: 'call-2', name: 'custom_tool' },
+    options: [{ optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }],
+  })
+  await bridgeAcpPermission(ctx, agent, request, new AbortController().signal)
+  assert.equal(captured.toolName, 'acp_other')
+  assert.equal(captured.reason, 'AGY ACP requests permission: custom_tool')
+})

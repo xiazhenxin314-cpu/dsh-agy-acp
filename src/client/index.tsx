@@ -1,0 +1,23 @@
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import { createEngineStore } from './features/engine-toggle/store.js'
+import { createThemeController } from './features/theme-engine/controller.js'
+import { installMessages } from './messages.js'
+import { registerToolSlot } from './slots/conversation-chat/register.js'
+import { registerInputSlot } from './slots/conversation-input/register.js'
+import { registerSettingsSlot } from './slots/settings/register.js'
+import { registerSidebarSlot } from './slots/sidebar-session/register.js'
+import { mountClientStyles } from './style.js'
+
+export const inject = ['slots', 'locale'] as const
+
+export function apply(ctx: Context): void {
+  installMessages(ctx)
+  ctx.effect(mountClientStyles, 'agy-acp: client stylesheet')
+  const engine = createEngineStore(ctx)
+  const themes = createThemeController(ctx, engine)
+  registerSidebarSlot(ctx, engine, themes)
+  registerToolSlot(ctx)
+  registerInputSlot(ctx)
+  registerSettingsSlot(ctx, themes)
+}
