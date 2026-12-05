@@ -40,7 +40,7 @@
   - Full theme engine activates only when the optional `@xiaoxia/dsh-agy-acp/themes` subpath plugin is enabled (exposed via `/api/agy-acp/status` -> `themesEnabled`).
   - **Independent Per-Engine Persistence**: `dshTheme` (default `'dsh-native'`) and `agyTheme` (default `'gemini-optical'`) persist independently so switching back and forth between DSH and Antigravity never corrupts or resets either engine's chosen skin.
   - **Authoritative Light/Dark Resolution (`ThemeRuntime`)**: Resolves host `colorScheme` authoritatively via `ctx.theme.mode` / DOM polarity classes instead of guessing with fragile media-query fallbacks.
-  - **Atomic Theme Switching (`theme:transitioning`)**: Coordinates `ctx.theme.overrideTokens(...)` and `html[data-agy-theme]` updates within a guarded transition window (`theme:transitioning`).
+  - **Atomic Theme Switching (`theme:transitioning`)**: Coordinates `ctx.theme.overrideTokens(...)` and `html[data-agy-theme]` updates within a guarded transition window (`html[data-agy-theme-transitioning="true"]` cleared on next animation frame).
 - **4 Theme Presets & 164 Tokens (`presets.ts`, `surface-css.ts`, `priority.ts`)**:
   - `dsh-native`, `gemini-optical` (default AGY theme), `prism-titanium`, `editorial-warm`.
   - Complete light + dark palette token sets audited for WCAG contrast fidelity (P0 light/dark contrast pairs closed; zero GPL-3.0 code copied from `refer/obsidian-prism`).

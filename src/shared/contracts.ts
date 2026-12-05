@@ -7,6 +7,7 @@ export interface AgyRuntimeProjectionView {
   readonly family: RuntimeFamily | null
   readonly lockedProvider: string | null
   readonly lockedModel: string | null
+  readonly reasoningEffort?: string | null
   readonly strictSingleModelLock: boolean
   readonly cordisEnabled: boolean
 }

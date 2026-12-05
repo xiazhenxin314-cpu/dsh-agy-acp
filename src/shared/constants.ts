@@ -21,10 +21,14 @@ export const AGY_PROJECTION_KEY = 'agyAcpRuntime' as const
 export const AGY_TELEMETRY_PROJECTION_NAME = 'agyAcpTelemetry' as const
 export const AGY_TELEMETRY_STATE_VERSION = 1
 
+/** Durable plugin-owned session event (marked ignorable: true) recording DSH vs AGY engine selection. */
+export const AGY_ENGINE_EVENT_TYPE = 'agy-acp/engine' as const
+
 export const API_PREFIX = '/api/agy-acp'
 export const API_STATUS_PATH = `${API_PREFIX}/status`
 export const API_CONFIG_PATH = `${API_PREFIX}/config`
 export const API_SESSION_OPTIONS_PATH = `${API_PREFIX}/session-options`
+export const API_SESSION_ENGINE_PATH = `${API_PREFIX}/session-engine`
 export const API_COMMANDS_PATH = `${API_PREFIX}/commands`
 export const API_WORKBENCH_PATH = `${API_PREFIX}/workbench`
 export const API_WORKBENCH_TRANSCRIPT_PATH = `${API_PREFIX}/workbench/transcript`
@@ -76,10 +80,44 @@ export const AGY_TURBO_PERMISSION_PRESETS = {
 
 export type AgyPermissionPresetId = keyof typeof AGY_TURBO_PERMISSION_PRESETS
 
+/**
+ * Local DSH tools that collide with Antigravity ACP's native execution tools
+ * (or PTC `run_code`) and must never be re-exported to AGY over MCP.
+ * Non-conflicting user-installed DSH plugin tools & external MCP tools are allowed.
+ */
 export const EXCLUDED_MCP_TOOL_NAMES = [
   'run_code',
+  'cua_run_code',
+  'bash',
+  'pwsh',
+  'read',
+  'edit',
+  'write',
+  'apply_patch',
+  'grep',
+  'glob',
+  'web_search',
+  'web_fetch',
+  'read_image',
 ] as const
 
+/** Native DSH tool names emitted by AcpAgentDriver into SessionEvent logs. */
+export const NATIVE_ACP_PROXY_TOOL_NAMES = [
+  'read',
+  'edit',
+  'write',
+  'bash',
+  'grep',
+  'glob',
+  'web_search',
+  'web_fetch',
+  'todo_write',
+  'acp_other',
+] as const
+
+export type NativeAcpProxyToolName = (typeof NATIVE_ACP_PROXY_TOOL_NAMES)[number]
+
+/** Legacy ACP proxy tool names retained for type compatibility. */
 export const ACP_PROXY_TOOL_NAMES = [
   'acp_read',
   'acp_edit',

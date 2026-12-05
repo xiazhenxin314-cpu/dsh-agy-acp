@@ -1,3 +1,4 @@
+/** Thin typed wrapper over `@agentclientprotocol/sdk` v1 `ClientConnection`. */
 import {
   AGENT_METHODS,
   CLIENT_METHODS,
@@ -31,220 +32,39 @@ import {
 } from '../../shared/constants.js'
 import type { AgyAdvertisedModel, AgyAvailableCommand } from '../../shared/contracts.js'
 
-export interface SessionCallbacks {
-  onUpdate(update: SessionUpdate): void
-  onPermission(req: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse>
-}
+import {
+  activeLinks,
+  clearObservedAgyTier,
+  extractCatalogFromConfigOptions,
+  extractTierFromMeta,
+  flattenSelectOptions,
+  normalizeAcpSessionMode,
+  normalizeAvailableCommands,
+  normalizeOpenOptions,
+  recordObservedTier,
+  setLastObservedCommands,
+  type AcpCatalogState,
+  type AgyTierInfo,
+  type SessionCallbacks,
+  type SessionOpenOptions,
+} from './agent-link-helpers.js'
+export {
+  clearObservedAgyTier,
+  closeAllActiveAcpLinks,
+  extractCatalogFromConfigOptions,
+  getAcpSessionAvailableModes,
+  getAcpSessionMode,
+  getActiveAcpLink,
+  getLatestAcpCommands,
+  getObservedAgyTier,
+  normalizeAcpSessionMode,
+  subscribeObservedAgyTier,
+  type AcpCatalogState,
+  type AgyTierInfo,
+  type SessionCallbacks,
+  type SessionOpenOptions,
+} from './agent-link-helpers.js'
 
-export interface AcpCatalogState {
-  models: readonly AgyAdvertisedModel[]
-  modelOptionId: string | null
-  thoughtOptionId: string | null
-  modeOptionId: string | null
-}
-
-export interface AgyTierInfo {
-  readonly id: string | null
-  readonly name: string | null
-}
-
-export interface SessionOpenOptions {
-  readonly mcpServers?: McpServer[]
-  readonly systemPromptAppend?: string
-  readonly signal?: AbortSignal
-}
-
-const activeLinks = new Set<AcpAgentLink>()
-const tierObservers = new Set<(tier: AgyTierInfo | null) => void>()
-let lastObservedTier: AgyTierInfo | null = null
-let lastObservedCommands: readonly AgyAvailableCommand[] = []
-
-export function getObservedAgyTier(): AgyTierInfo | null {
-  return lastObservedTier ? { ...lastObservedTier } : null
-}
-
-export function clearObservedAgyTier(): void {
-  lastObservedTier = null
-  for (const observer of [...tierObservers]) {
-    try {
-      observer(null)
-    } catch {
-      // isolate listener failures
-    }
-  }
-}
-
-export function subscribeObservedAgyTier(observer: (tier: AgyTierInfo | null) => void): () => void {
-  tierObservers.add(observer)
-  return () => {
-    tierObservers.delete(observer)
-  }
-}
-
-export function getActiveAcpLink(): AcpAgentLink | undefined {
-  for (const link of activeLinks) {
-    if (!link.closed) return link
-  }
-  return undefined
-}
-
-export function getLatestAcpCommands(acpSessionId?: string): readonly AgyAvailableCommand[] {
-  const link = getActiveAcpLink()
-  if (link) {
-    const cmds = acpSessionId ? link.getSessionCommands(acpSessionId) : link.getCachedAvailableCommands()
-    if (cmds.length > 0) return cmds
-  }
-  return lastObservedCommands
-}
-
-export function getAcpSessionMode(acpSessionId?: string): AcpSessionMode {
-  if (!acpSessionId) return 'default'
-  const link = getActiveAcpLink()
-  return link ? link.getSessionMode(acpSessionId) : 'default'
-}
-
-export function getAcpSessionAvailableModes(acpSessionId?: string): readonly AcpSessionMode[] {
-  const link = getActiveAcpLink()
-  if (link && acpSessionId) return link.getSessionAvailableModes(acpSessionId)
-  return [...ACP_SESSION_MODES]
-}
-
-export async function closeAllActiveAcpLinks(): Promise<void> {
-  await Promise.all([...activeLinks].map((link) => link.close().catch(() => {})))
-}
-
-function recordObservedTier(tier: AgyTierInfo): void {
-  lastObservedTier = tier
-  for (const observer of [...tierObservers]) {
-    try {
-      observer({ ...tier })
-    } catch {
-      // isolate listener failures
-    }
-  }
-}
-
-function extractTierFromMeta(meta: unknown): AgyTierInfo | undefined {
-  if (!meta || typeof meta !== 'object') return undefined
-  const agy = (meta as { antigravity?: unknown }).antigravity
-  if (!agy || typeof agy !== 'object') return undefined
-  const tier = (agy as { tier?: unknown }).tier
-  if (typeof tier === 'string') {
-    const trimmed = tier.trim()
-    return trimmed ? { id: null, name: trimmed } : undefined
-  }
-  if (!tier || typeof tier !== 'object') return undefined
-  const rawId = (tier as { id?: unknown }).id
-  const rawName = (tier as { name?: unknown }).name
-  const id = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : null
-  const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : null
-  return id !== null || name !== null ? { id, name } : undefined
-}
-
-function normalizeOpenOptions(
-  signalOrOptions?: AbortSignal | SessionOpenOptions,
-  maybeSignal?: AbortSignal,
-): SessionOpenOptions {
-  if (signalOrOptions && typeof signalOrOptions === 'object' && 'aborted' in signalOrOptions) {
-    return { signal: signalOrOptions as AbortSignal }
-  }
-  const opts = (signalOrOptions as SessionOpenOptions | undefined) ?? {}
-  const signal = opts.signal ?? maybeSignal
-  return signal ? { ...opts, signal } : opts
-}
-
-function flattenSelectOptions(
-  options: Array<SessionConfigSelectOption> | Array<SessionConfigSelectGroup>,
-): SessionConfigSelectOption[] {
-  const flat: SessionConfigSelectOption[] = []
-  for (const item of options) {
-    if ('options' in item && Array.isArray(item.options)) {
-      flat.push(...item.options)
-    } else if ('value' in item) {
-      flat.push(item as SessionConfigSelectOption)
-    }
-  }
-  return flat
-}
-
-export function normalizeAcpSessionMode(raw: unknown): AcpSessionMode {
-  if (typeof raw === 'string' && (ACP_SESSION_MODES as readonly string[]).includes(raw)) {
-    return raw as AcpSessionMode
-  }
-  return 'default'
-}
-
-function normalizeAvailableCommands(raw: readonly AvailableCommand[] | undefined | null): AgyAvailableCommand[] {
-  if (!Array.isArray(raw)) return []
-  const out: AgyAvailableCommand[] = []
-  const seen = new Set<string>()
-  for (const item of raw) {
-    if (!item || typeof item.name !== 'string') continue
-    const name = item.name.trim()
-    if (!name || seen.has(name)) continue
-    seen.add(name)
-    const description = typeof item.description === 'string' ? item.description.trim() : ''
-    const hint = typeof item.input?.hint === 'string' && item.input.hint.trim()
-      ? item.input.hint.trim()
-      : undefined
-    out.push({
-      name,
-      description,
-      ...(hint ? { inputHint: hint } : {}),
-    })
-  }
-  return out
-}
-
-export function extractCatalogFromConfigOptions(
-  configOptions: readonly SessionConfigOption[] | null | undefined,
-  knownWindows?: ReadonlyMap<string, number>,
-): AcpCatalogState {
-  if (!configOptions || configOptions.length === 0) {
-    return { models: [], modelOptionId: null, thoughtOptionId: null, modeOptionId: null }
-  }
-
-  let modelOpt: (SessionConfigOption & { type: 'select' }) | undefined
-  let thoughtOpt: (SessionConfigOption & { type: 'select' }) | undefined
-  let modeOpt: (SessionConfigOption & { type: 'select' }) | undefined
-
-  for (const opt of configOptions) {
-    if (opt.type !== 'select') continue
-    if (opt.category === 'model' || opt.id === 'model') modelOpt = opt
-    else if (opt.category === 'thought_level' || opt.id === 'thought_level') thoughtOpt = opt
-    else if (opt.category === 'mode' || opt.id === 'mode') modeOpt = opt
-  }
-
-  const efforts = thoughtOpt
-    ? flattenSelectOptions(thoughtOpt.options).map((o) => ({ id: o.value, name: o.name }))
-    : []
-  const defaultEffort = thoughtOpt?.currentValue
-
-  const models: AgyAdvertisedModel[] = modelOpt
-    ? flattenSelectOptions(modelOpt.options).map((o) => ({
-        id: o.value,
-        name: o.name,
-        ...(o.description ? { description: o.description } : {}),
-        contextWindow: knownWindows?.get(o.value) ?? contextWindowForAgyModel(o.value),
-        efforts,
-        ...(defaultEffort ? { defaultEffort } : {}),
-      }))
-    : []
-
-  return {
-    models,
-    modelOptionId: modelOpt?.id ?? null,
-    thoughtOptionId: thoughtOpt?.id ?? null,
-    modeOptionId: modeOpt?.id ?? null,
-  }
-}
-
-/**
- * Thin typed wrapper over `@agentclientprotocol/sdk` v1 `ClientConnection`.
- * Routes `session/update` synchronously in arrival order (capturing connection/session-level
- * commands & modes even before `session/new` resolves) and dispatches
- * `session/request_permission` to the active session handler.
- */
 export class AcpAgentLink {
   private readonly sessionHandlers = new Map<string, SessionCallbacks>()
   private readonly sessionCommands = new Map<string, readonly AgyAvailableCommand[]>()
@@ -388,7 +208,7 @@ export class AcpAgentLink {
       this.sessionCommands.set(acpSessionId, cmds)
       if (cmds.length > 0) {
         this.cachedAvailableCommands = cmds
-        lastObservedCommands = cmds
+        setLastObservedCommands(cmds)
       }
       return
     }

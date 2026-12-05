@@ -1,5 +1,9 @@
+/**
+ * Mounts client stylesheets into `<head>` with lightweight whitespace/comment minification.
+ *
+ * @module client/style
+ */
 import { PLUGIN_ID } from '../shared/constants.js'
-import { toolCardCss } from './features/acp-tool-cards/styles.js'
 import { engineCss } from './features/engine-toggle/styles.js'
 import { heroCordisCss } from './features/hero-cordis/styles.js'
 import { modelSelectorCss } from './features/model-selector/styles.js'
@@ -25,7 +29,6 @@ export function mountClientStyles() {
     surfaceCss,
     composerCss,
     glyphCss,
-    toolCardCss,
     heroCordisCss,
     sidebarSessionsCss,
     modelSelectorCss,

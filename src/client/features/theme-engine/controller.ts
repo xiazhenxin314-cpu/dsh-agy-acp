@@ -156,12 +156,19 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
         if (applied === target) return
         const remove = disposeTokens
         applied = target
+        root?.setAttribute('data-agy-theme-transitioning', 'true')
         try {
           disposeTokens = target === 'dsh-native' ? undefined : themeSvc.overrideTokens(PLUGIN_ID, presetTokens[target])
           if (target === 'dsh-native') root?.removeAttribute('data-agy-theme')
           else root?.setAttribute('data-agy-theme', target)
         } finally {
           remove?.()
+          const clearTransition = () => root?.removeAttribute('data-agy-theme-transitioning')
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(clearTransition)
+          } else {
+            clearTransition()
+          }
         }
       }
 

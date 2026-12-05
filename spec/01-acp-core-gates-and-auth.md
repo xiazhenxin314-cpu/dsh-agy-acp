@@ -1,47 +1,27 @@
 # Spec 01: ACP Core, Turn-1 Hard Gate, Commands, Sticky Models & Auth
 
-## 1. ACP Runtime & Stream Bridge (`src/host/acp/`, `src/host/adapter/`)
+## 1. Standalone ACP Agent Driver & Stream Bridge (`src/host/driver/`, `src/host/acp/`)
 
-- **Process Lifecycle (`process-pool.ts`)**: Spawns and pools `agy acp` (configurable via `agyBin`, default `'agy'`, recommended `>= 1.5.16`) scoped per DSH workspace / session `cwd` and runtime `DSH_HOME` environment. Emits `llm/models-updated` when capabilities/models refresh.
-- **Protocol Link (`agent-link.ts`)**: Wraps `@agentclientprotocol/sdk` `ndJsonStream` stdio JSON-RPC (`initialize`, `session/new`, `session/load`, `session/prompt`, `session/set_mode`, `session/cancel`, `session/request_permission`). Captures ACP `available_commands_update`, `usage_update`, `tool_call`, `tool_call_update`, agent text/thought deltas, and `PromptResponse.usage`.
-- **Session Store (`session-store.ts`)**: Persists `dshSessionId <-> acpSessionId` plus `family`, locked model ID, and ACP session metadata via `ctx.storageDomain`.
-- **Turn Bridge (`turn-bridge.ts`)**: Bridges a continuous single ACP `session/prompt` stream into DSH's discrete `llm/stream` steps without losing asynchronous permission pauses or multi-tool rounds.
-- **Compaction & Fork Guard (`compaction-guard.ts`)**:
-  - Checks `options.purpose` so auxiliary DSH tasks (title generation, compaction summaries, background helpers) never corrupt the primary interactive ACP session transcript.
-  - Detects `replaceGeneration` / message-history drift and reconstructs or isolates ACP session bindings when DSH compacts or forks history.
+- **Independent Driver (`AcpAgentDriver`, `driver-helpers.ts`, `driver-stream.ts`)**: `src/host/index.ts` intentionally omits `'llm'` and intercepts `SessionController.prompt` / `cancel` (`installAcpAgentDriver`). DSH sessions pass through untouched; AGY sessions run directly against `agy acp` and emit native DSH `SessionEvent`s (`turn/start`, `user/message`, `step/start`, `tool/call`, `tool/result`, `assistant/message`, `step/end`, `turn/end`) plus live `agent/status` and `agent/assistant-stream` frames (`AssistantStreamAttempt`) without entering `ReactLoopAgent`.
+- **Process & Protocol (`process-pool.ts`, `agent-link.ts`)**: Pools `agy acp` (`>= 1.5.16`) over `@agentclientprotocol/sdk` `ndJsonStream`, syncs `model` / `reasoningEffort` / `acpPermissionMode`, forwards real image/file attachments, and handles `replaceGeneration` compaction/fork sync (`compaction-guard.ts`).
 
 ---
 
-## 2. Proxy Tool Bridge & Rich Trajectory Cards (`src/host/tools/`, `src/client/features/acp-tool-cards/`)
+## 2. Native Tool Parity & Clickable File Mentions (`native-tool-bridge.ts`, `chat-file-mentions/`)
 
-To reuse DSH's native **Trajectory** UI (`tool/call` + `tool/result` + `tool.call.toolview`) while executing all tools natively inside `agy acp`:
+To reuse DSH's native `dsh-client-ui-tool` renderers cleanly instead of maintaining parallel UI cards:
 
-1. **`tool-mapper.ts` & `proxy-definitions.ts`**: Maps ACP tool kinds/events onto 7 zero-local-execution proxy tools:
-   - `acp_read`, `acp_edit`, `acp_execute`, `acp_search`, `acp_fetch`, `acp_think`, `acp_other`.
-   - Proxy tools do **not** execute locally; they suspend on the in-flight ACP `toolCallId` until ACP emits `completed` or `failed` via `tool_call_update`, then resolve with normalized structured output/diffs for DSH Trajectory persistence.
-2. **`proxy-registry.ts`**: Hooks `agent/created` and `session/event('model/selection')`:
-   - When the active family is `'agy-acp'`, captures the pre-restrict agent tools (feeding `McpToolCatalog`) and swaps active DSH tools to the 7 `acp_*` proxy definitions.
-   - When the active family is `'dsh'`, restores native DSH tools cleanly.
-3. **Client Tool Cards (`slots/conversation-chat/register.tsx`)**: Renders dedicated `tool.call.toolview` cards (`AcpReadCard`, `AcpEditCard`, `AcpExecuteCard`, `AcpOtherCard`) with file paths, unified line diffs, terminal command/exit status, and Antigravity status metadata.
+1. **`native-tool-bridge.ts`**: Unwraps `mcp_dsh_*` / `dsh::*` names and maps ACP `read`/`edit`/`write`/`bash`/`grep`/`glob`/`web_search`/`web_fetch`/`todo_write`/`acp_other` calls to native DSH tool names, args, and `presentationMeta` (`path`, `cwd`, `diffs`, `exitCode`).
+2. **`chat-file-mentions/register.ts`**: Wraps DSH `chatFileMentions` to resolve `file://` URIs, absolute paths, workspace-relative paths, and `:line`/`#Lline` suffixes into clickable file links.
 
 ---
 
-## 3. Turn-1 Hard Family Gate & Model Selector Isolation
+## 3. Turn-1 Hard Family Gate & Standalone AGY Model Picker
 
-**Safety Invariant**: DeepSeek Harness models (`family: 'dsh'`) and Antigravity ACP models (`family: 'agy-acp'`) are incompatible tool/context worlds. Once a session completes Turn 1 (first user prompt sent), cross-family switching in that session is **irreversibly locked**.
+**Safety Invariant**: DeepSeek Harness (`family: 'dsh'`) and Antigravity ACP (`family: 'agy-acp'`) cannot mix inside a session once Turn 1 begins.
 
-### Three-Layer Host Enforcement (`src/host/gate/`)
-1. **Layer 1 — Session Projection (`projection.ts`)**: Registers `agyAcpRuntime` (`ctx.sessionProjections.register`), folding session events and Turn-1 completion state (`lockedFamily`: `'dsh' | 'agy-acp' | null`, turn count, engine lock flags) pushed reactively to clients via `useProjection('agyAcpRuntime')`.
-2. **Layer 2 — RPC Interception (`rpc-gate.ts`)**: Wraps `selectModel` RPC and filters updates:
-   - Rejects cross-family model selection once `lockedFamily` is established (or intra-family switches if `strictSingleModelLock: true`).
-   - Prevents `agy-acp` selections from polluting DSH's global `agentDefaultModel` setting.
-3. **Layer 3 — Execution Backstops (`step-gate.ts`)**: Hooks `agent/pre-step` and `llm/stream` so even out-of-band or restored calls violating the Turn-1 family lock abort immediately before execution.
-
-### Client Model Menu Separation (`src/client/features/model-selector/styles.ts`)
-- Mirrors active engine state onto HTML attributes consumed by CSS `[data-model-menu]` rules:
-  - When **Antigravity** is active, non-AGY providers and the DSH-only **"智能体团队"** (Agent Team) option are hidden from the model picker.
-  - When **DSH** is active, `agy-acp` models are hidden from the model picker.
-  - Controlled cohesively by the top-left Dual-Engine Toggle.
+- **Server-Side Gate (`projection.ts`, `routes/api.ts`, `acp-agent-driver.ts`)**: `agyAcpRuntime` folds durable ignorable `agy-acp/engine` events alongside `turn/start`, `user/message`, and `request/header`. `POST /api/agy-acp/session-engine` returns `409` on cross-family changes after Turn 1 (or any change when `strictSingleModelLock: true`), while allowing intra-family AGY model/effort changes when `!strictSingleModelLock` and recording `defaultsTracker` sticky selections. `AcpAgentDriver` verifies `!runtime?.locked || runtime.family === 'agy-acp'` before driving any turn.
+- **Client Flow & Picker (`engine-toggle/store.ts`, `model-selector/AgyModelPicker.tsx`)**: Engine toggle routes `'agy-acp'` switches and model selections through `POST /api/agy-acp/session-engine` (never calling DSH `selectModel` on unregistered `'agy-acp'`); `'dsh'` switches reset engine state and call DSH `directoryFor(target).select(selection)`. When Antigravity is active, `AgyModelPicker` mounts in `conversation.input.right` (backed by `status.availableAgyModels`) while CSS hides the stock DSH `conversation.input.model` sibling.
 
 ---
 

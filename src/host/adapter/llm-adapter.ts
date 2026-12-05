@@ -1,3 +1,4 @@
+/** Antigravity ACP implementation of DSH `LlmAdapter`. */
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -29,7 +30,7 @@ import { getCapturedPromptSections, isMemoryPluginEnabled } from '../submodules/
 import { recordAgyContextUsage, recordAgyTurnTelemetry } from '../telemetry/projection.js'
 import type { McpToolCatalog } from '../tools/mcp-catalog.js'
 import type { AgyBrainReader } from '../workbench/brain-reader.js'
-import { buildAcpPromptForTurn, buildAuxiliaryPrompt } from './compaction-guard.js'
+import { buildAcpPromptForTurn } from './compaction-guard.js'
 import {
   buildForwardedSystemPromptParts,
   formatForwardedSystemPromptAppend,
@@ -42,38 +43,7 @@ export interface AgyAdapterDeps {
   readonly brainReader?: AgyBrainReader
 }
 
-const DEFAULT_FALLBACK_EFFORTS: readonly { readonly id: string; readonly name: string }[] = [
-  { id: 'low', name: 'Low' },
-  { id: 'medium', name: 'Medium' },
-  { id: 'high', name: 'High' },
-]
-
-const FALLBACK_MODELS: readonly AgyAdvertisedModel[] = [
-  {
-    id: 'gemini-4-hydrogen-high',
-    name: 'Gemini 4 Hydrogen (High)',
-    contextWindow: contextWindowForAgyModel('gemini-4-hydrogen-high'),
-    efforts: DEFAULT_FALLBACK_EFFORTS,
-    defaultEffort: 'medium',
-  },
-  {
-    id: 'gemini-4-neon-high',
-    name: 'Gemini 4 Neon (High)',
-    contextWindow: contextWindowForAgyModel('gemini-4-neon-high'),
-    efforts: DEFAULT_FALLBACK_EFFORTS,
-    defaultEffort: 'medium',
-  },
-]
-
-function toDshModelInfo(m: AgyAdvertisedModel): LlmModelInfo {
-  return {
-    provider: AGY_PROVIDER_ID,
-    id: m.id,
-    name: m.name,
-    ...(m.description ? { description: m.description } : {}),
-    inputModalities: ['text'],
-  }
-}
+import { DEFAULT_FALLBACK_EFFORTS, FALLBACK_MODELS, runAuxiliaryAcpStream, toDshModelInfo } from './auxiliary-stream.js'
 
 function buildSystemPromptAppend(
   dshSessionId: string | undefined,
@@ -305,7 +275,7 @@ export class AgyAcpLlmAdapter extends LlmAdapter {
       await this.applySessionPermissionMode(link, acpSessionId, dshSessionId, agent, options.signal)
 
       const prevSynced = isFreshAcpSession ? 0 : (saved?.syncedMessageCount ?? 0)
-      const forwardWorkspaceInstructions = this.deps.config?.forwardWorkspaceInstructions?.get?.() ?? false
+      const forwardWorkspaceInstructions = this.deps.config?.forwardWorkspaceInstructions?.get?.() ?? true
       const { blocks, nextSyncedCount } = buildAcpPromptForTurn(options.messages, prevSynced, isFreshAcpSession, {
         forwardWorkspaceInstructions,
       })
@@ -441,109 +411,12 @@ export class AgyAcpLlmAdapter extends LlmAdapter {
   /**
    * Isolated one-shot execution for auxiliary calls (`options.purpose`: 'session-title', 'compaction')
    * so main conversation ACP session state is never corrupted.
-   */
-  private async *streamAuxiliary(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    const link = await this.pool.ensureLink(options.signal)
-    const created = await link.newSession(process.cwd(), options.signal)
-    const acpSessionId = created.sessionId
-    await this.applyModelSelection(link, acpSessionId, options.model, options.reasoningEffort, options.signal)
-
-    const blocks = buildAuxiliaryPrompt({ system: options.system, messages: options.messages })
-    let textBuffer = ''
-    let index = 0
-    let started = false
-
-    const chunks: string[] = []
-    let wake: (() => void) | undefined
-    let finished = false
-    let promptError: unknown
-
-    const unregister = link.registerSession(acpSessionId, {
-      onUpdate: (upd) => {
-        if (upd.sessionUpdate === 'agent_message_chunk' && upd.content.type === 'text') {
-          chunks.push(upd.content.text)
-          const w = wake
-          wake = undefined
-          w?.()
-        }
-      },
-      onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+   */  private streamAuxiliary(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    return runAuxiliaryAcpStream(options, {
+      pool: this.pool,
+      applyModelSelection: (link, acpSessionId, model, effort, sig) =>
+        this.applyModelSelection(link, acpSessionId, model, effort, sig),
     })
-
-    void link.prompt(acpSessionId, blocks, options.signal).then(
-      () => {
-        finished = true
-        unregister()
-        const w = wake
-        wake = undefined
-        w?.()
-      },
-      (err) => {
-        promptError = err
-        finished = true
-        unregister()
-        const w = wake
-        wake = undefined
-        w?.()
-      },
-    )
-
-    const onAbort = (): void => {
-      const w = wake
-      wake = undefined
-      w?.()
-    }
-    options.signal?.addEventListener('abort', onAbort, { once: true })
-
-    try {
-      while (!finished || chunks.length > 0) {
-        if (options.signal?.aborted) {
-          await link.cancel(acpSessionId).catch(() => {})
-          if (started) {
-            yield { type: 'block-end', index: index - 1, block: { type: 'text', text: textBuffer } }
-          }
-          yield {
-            type: 'finish',
-            reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Auxiliary ACP call aborted' } },
-          }
-          return
-        }
-        const next = chunks.shift()
-        if (next !== undefined) {
-          if (!started) {
-            started = true
-            yield { type: 'block-start', index: index++, blockType: 'text' }
-          }
-          textBuffer += next
-          yield { type: 'text-delta', index: index - 1, text: next }
-          continue
-        }
-        await new Promise<void>((resolve) => {
-          wake = resolve
-        })
-      }
-
-      if (started) {
-        yield { type: 'block-end', index: index - 1, block: { type: 'text', text: textBuffer } }
-      }
-      if (promptError) {
-        yield {
-          type: 'finish',
-          reason: {
-            kind: 'error',
-            failure: {
-              code: 'ACP_AUX_ERROR',
-              message: promptError instanceof Error ? promptError.message : String(promptError),
-            },
-          },
-        }
-        return
-      }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    } finally {
-      options.signal?.removeEventListener('abort', onAbort)
-      unregister()
-    }
   }
 }
 

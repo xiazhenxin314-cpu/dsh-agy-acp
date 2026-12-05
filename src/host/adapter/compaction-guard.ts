@@ -1,11 +1,69 @@
+/**
+ * Incremental ACP turn prompt builder & compaction/fork context serializer.
+ *
+ * Preserves `time-context`, `agent-instructions` (enabled by default), and all
+ * user-defined post-user-prompt `<system-reminder>` blocks. For `runtime-context`
+ * messages, strips ONLY individual paragraphs matching unbridged DSH host-internal
+ * markers instead of dropping the entire message.
+ *
+ * @module host/adapter/compaction-guard
+ */
+
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import type { ContentBlock as DshContentBlock, RequestMessage } from '@deepseek-ai/dsh-llm'
 
-function renderDshContentToText(blocks: readonly DshContentBlock[]): string {
+const DROPPED_DSH_SKILL_SOURCE_KINDS = new Set([
+  'skill-catalog',
+  'skill-invocation',
+])
+
+const POLLUTING_RUNTIME_CONTEXT_MARKERS = [
+  'Image tools current default provider',
+  'sandboxPolicy',
+  'approvalPolicy',
+  'dsh-image-gen',
+  'Available plugin CLIs',
+  'webSurface',
+]
+
+const RUNTIME_CONTEXT_HEADER_PREFIX = 'Current runtime context.'
+
+export interface BuildAcpPromptOptions {
+  readonly forwardWorkspaceInstructions?: boolean
+}
+
+function readMessageSourceKind(msg: RequestMessage): string | undefined {
+  const source = (msg as unknown as { source?: { kind?: unknown } }).source
+  return typeof source?.kind === 'string' ? source.kind : undefined
+}
+
+function isPollutingParagraph(paragraph: string): boolean {
+  return POLLUTING_RUNTIME_CONTEXT_MARKERS.some((marker) => paragraph.includes(marker))
+}
+
+/**
+ * Strip only unbridged DSH host-internal paragraphs inside a `runtime-context`
+ * text block, keeping co-located time or user post-user-prompt reminders intact.
+ */
+export function sanitizeRuntimeContextText(text: string): string | null {
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  if (!isPollutingParagraph(trimmed)) return text
+
+  const paragraphs = trimmed.split(/\n{2,}/)
+  const kept = paragraphs.filter((para) => !isPollutingParagraph(para))
+  const nonHeaderKept = kept.filter((para) => !para.trim().startsWith(RUNTIME_CONTEXT_HEADER_PREFIX))
+  if (nonHeaderKept.length === 0) return null
+  return kept.join('\n\n')
+}
+
+function renderDshContentToText(blocks: readonly DshContentBlock[], sanitizeRuntime = false): string {
   const parts: string[] = []
   for (const b of blocks) {
-    if (b.type === 'text') parts.push(b.text)
-    else if (b.type === 'image') {
+    if (b.type === 'text') {
+      const value = sanitizeRuntime ? sanitizeRuntimeContextText(b.text) : b.text
+      if (value) parts.push(value)
+    } else if (b.type === 'image') {
       const att = b.attachment as { name?: string; path?: string } | undefined
       parts.push(`[image: ${att?.name ?? att?.path ?? 'attachment'}]`)
     } else if (b.type === 'file') {
@@ -16,11 +74,12 @@ function renderDshContentToText(blocks: readonly DshContentBlock[]): string {
   return parts.join('\n')
 }
 
-function toAcpBlocksFromUserMessage(blocks: readonly DshContentBlock[]): AcpContentBlock[] {
+function toAcpBlocksFromUserMessage(blocks: readonly DshContentBlock[], sanitizeRuntime = false): AcpContentBlock[] {
   const out: AcpContentBlock[] = []
   for (const b of blocks) {
     if (b.type === 'text' && b.text) {
-      out.push({ type: 'text', text: b.text })
+      const value = sanitizeRuntime ? sanitizeRuntimeContextText(b.text) : b.text
+      if (value) out.push({ type: 'text', text: value })
     } else if (b.type === 'image') {
       const att = b.attachment as { name?: string; path?: string; mimeType?: string } | undefined
       out.push({
@@ -38,31 +97,6 @@ function toAcpBlocksFromUserMessage(blocks: readonly DshContentBlock[]): AcpCont
   return out
 }
 
-const ALWAYS_DROPPED_USER_SOURCE_KINDS = new Set([
-  'skill-catalog',
-  'skill-invocation',
-  'time-context',
-])
-
-const POLLUTING_RUNTIME_CONTEXT_MARKERS = [
-  'Image tools current default provider',
-  'sandboxPolicy',
-  'approvalPolicy',
-  'dsh-image-gen',
-  'Available plugin CLIs',
-  'webSurface',
-]
-
-export interface BuildAcpPromptOptions {
-  readonly forwardWorkspaceInstructions?: boolean
-}
-
-function isNonPollutingRuntimeContext(msg: RequestMessage): boolean {
-  const text = renderDshContentToText(msg.content)
-  if (!text.trim()) return false
-  return !POLLUTING_RUNTIME_CONTEXT_MARKERS.some((marker) => text.includes(marker))
-}
-
 function isEligibleForAcp(
   msg: RequestMessage,
   forwardWorkspaceInstructions: boolean,
@@ -70,12 +104,13 @@ function isEligibleForAcp(
   if (msg.role === 'system') return false
   if (msg.role !== 'user') return true
 
-  const source = (msg as unknown as { source?: { kind?: unknown } }).source
-  const kind = typeof source?.kind === 'string' ? source.kind : undefined
-  if (kind === undefined || kind === 'user' || kind === 'followup') return true
-  if (ALWAYS_DROPPED_USER_SOURCE_KINDS.has(kind)) return false
+  const kind = readMessageSourceKind(msg)
+  if (kind === undefined || kind === 'user' || kind === 'followup' || kind === 'time-context') return true
+  if (DROPPED_DSH_SKILL_SOURCE_KINDS.has(kind)) return false
   if (kind === 'agent-instructions') return forwardWorkspaceInstructions
-  if (kind === 'runtime-context') return isNonPollutingRuntimeContext(msg)
+  if (kind === 'runtime-context') {
+    return renderDshContentToText(msg.content, true).trim().length > 0
+  }
   return true
 }
 
@@ -92,20 +127,19 @@ export function buildAcpPromptForTurn(
   isFreshAcpSession: boolean,
   options: BuildAcpPromptOptions = {},
 ): { blocks: AcpContentBlock[]; nextSyncedCount: number } {
-  const forwardWorkspaceInstructions = options.forwardWorkspaceInstructions === true
-  // Ignore leading system message and unbridged DSH <system-reminder> injections.
+  const forwardWorkspaceInstructions = options.forwardWorkspaceInstructions ?? true
   const nonSystem = messages.filter((m) => isEligibleForAcp(m, forwardWorkspaceInstructions))
   const startIndex = isFreshAcpSession ? 0 : Math.min(syncedMessageCount, nonSystem.length)
   const slice = nonSystem.slice(startIndex)
 
   const blocks: AcpContentBlock[] = []
   if (isFreshAcpSession && slice.length > 1) {
-    // Replaying/rebuilding after compaction or restart: fold prior turns into one context prefix.
     const prior = slice.slice(0, -1)
     const transcriptLines: string[] = []
     for (const msg of prior) {
       if (msg.role === 'user') {
-        const text = renderDshContentToText(msg.content)
+        const sanitize = readMessageSourceKind(msg) === 'runtime-context'
+        const text = renderDshContentToText(msg.content, sanitize)
         if (text) transcriptLines.push(`User: ${text}`)
       } else if (msg.role === 'assistant') {
         const text = msg.content
@@ -123,22 +157,24 @@ export function buildAcpPromptForTurn(
     }
     const latest = slice[slice.length - 1]
     if (latest && latest.role === 'user') {
-      blocks.push(...toAcpBlocksFromUserMessage(latest.content))
+      const sanitize = readMessageSourceKind(latest) === 'runtime-context'
+      blocks.push(...toAcpBlocksFromUserMessage(latest.content, sanitize))
     }
   } else {
     for (const msg of slice) {
       if (msg.role === 'user') {
-        blocks.push(...toAcpBlocksFromUserMessage(msg.content))
+        const sanitize = readMessageSourceKind(msg) === 'runtime-context'
+        blocks.push(...toAcpBlocksFromUserMessage(msg.content, sanitize))
       }
     }
   }
 
   if (blocks.length === 0) {
-    // Fallback: locate the last user message.
     for (let i = nonSystem.length - 1; i >= 0; i--) {
       const m = nonSystem[i]
       if (m && m.role === 'user') {
-        blocks.push(...toAcpBlocksFromUserMessage(m.content))
+        const sanitize = readMessageSourceKind(m) === 'runtime-context'
+        blocks.push(...toAcpBlocksFromUserMessage(m.content, sanitize))
         break
       }
     }

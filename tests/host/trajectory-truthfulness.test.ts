@@ -294,7 +294,7 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
 
     // Native DSH tools are immediately restricted BEFORE Turn 1 ToolStep.capture().
     assert.deepEqual(restrictedAllow, [])
-    assert.equal(registeredProxyNames.includes('acp_read'), true)
+    assert.equal(registeredProxyNames.includes('read'), true)
 
     const config = {
       soulMemoryEnabled: createVolatile(true),

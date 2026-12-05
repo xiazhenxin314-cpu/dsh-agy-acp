@@ -11,9 +11,9 @@ import { Window } from 'happy-dom'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import ts from 'typescript'
-import { toolCardCss } from '../../src/client/features/acp-tool-cards/styles.ts'
 import { engineCss } from '../../src/client/features/engine-toggle/styles.ts'
 import { heroCordisCss } from '../../src/client/features/hero-cordis/styles.ts'
+import { modelSelectorCss } from '../../src/client/features/model-selector/styles.ts'
 import { settingsPanelCss } from '../../src/client/features/settings-panel/styles.ts'
 import { telemetryCss } from '../../src/client/features/telemetry/styles.ts'
 import { composerCss } from '../../src/client/features/theme-engine/composer-css.ts'
@@ -1362,12 +1362,12 @@ test('CSS boundary rules hold across all stylesheets and zero body[data-ds-dark-
     composerCss,
     glyphCss,
     themeCss,
-    toolCardCss,
     telemetryCss,
     settingsPanelCss,
     WORKBENCH_STYLES,
     engineCss,
     heroCordisCss,
+    modelSelectorCss,
   } as const
 
   for (const [name, css] of Object.entries(sheets)) {

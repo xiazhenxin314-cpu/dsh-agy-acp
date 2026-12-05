@@ -1,13 +1,14 @@
 /**
- * `<system-reminder>` decontamination for `agy-acp` sessions.
+ * Surgical `agent/pre-step` filter for `agy-acp` sessions.
  *
- * Suppresses unbridged optional `systemPrompt.context` entries (such as
- * `dsh-image-gen:image-defaults`, `dsh-image-gen:canvas`, `sandboxPolicy`,
- * `approvalPolicy`) via `agent.ctx.systemPrompt.suppressRuntimeContext()`,
- * and strips DSH-only `<system-reminder>` user messages (`skill-catalog`,
- * `skill-invocation`, `time-context`, and `agent-instructions` unless
- * `forwardWorkspaceInstructions` is enabled) at `agent/pre-step` so
- * DSH Trajectory and the prompt sent to `agy acp` stay 100% consistent.
+ * Strips ONLY DSH-exclusive skill-catalog/skill-invocation injections (which conflict
+ * with Antigravity's native `~/.gemini/config/skills`) and optionally workspace
+ * `agent-instructions` when `forwardWorkspaceInstructions` is explicitly set to `false`.
+ *
+ * Deliberately does NOT call `systemPrompt.suppressRuntimeContext()` and does NOT strip
+ * `time-context`, `agent-instructions` (enabled by default), or user-defined
+ * post-user-prompt `<system-reminder>` messages, so they remain preserved in both
+ * DSH Trajectory and the prompt forwarded to `agy acp`.
  *
  * @module host/adapter/pre-step-filter
  */
@@ -19,10 +20,9 @@ import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import type { AgyAcpPluginConfig } from '../config.js'
 import { getOptionalService } from '../service-lookup.js'
 
-const ALWAYS_STRIP_SOURCE_KINDS = new Set([
+const STRIP_DSH_SKILL_SOURCE_KINDS = new Set([
   'skill-catalog',
   'skill-invocation',
-  'time-context',
 ])
 
 function readSourceKind(message: UserMessage): string | undefined {
@@ -30,13 +30,13 @@ function readSourceKind(message: UserMessage): string | undefined {
   return typeof src?.kind === 'string' ? src.kind : undefined
 }
 
-function shouldKeepPreStepMessage(
+export function shouldKeepPreStepMessage(
   message: UserMessage,
   forwardWorkspaceInstructions: boolean,
 ): boolean {
   const kind = readSourceKind(message)
   if (!kind) return true
-  if (ALWAYS_STRIP_SOURCE_KINDS.has(kind)) return false
+  if (STRIP_DSH_SKILL_SOURCE_KINDS.has(kind)) return false
   if (kind === 'agent-instructions' && !forwardWorkspaceInstructions) return false
   return true
 }
@@ -45,8 +45,6 @@ export function installAntigravityPreStepFilter(
   ctx: Context,
   config: AgyAcpPluginConfig,
 ): () => void {
-  const agentLookup = new Map<string, Agent>()
-  const suppressedByAgent = new Map<string, () => void>()
   const hookCleanups = new Map<string, () => void>()
 
   const resolveDefaultProvider = (): string | undefined => {
@@ -60,46 +58,8 @@ export function installAntigravityPreStepFilter(
     return agent.model.current()?.provider ?? resolveDefaultProvider()
   }
 
-  const clearSuppression = (agentId: string): void => {
-    const dispose = suppressedByAgent.get(agentId)
-    if (!dispose) return
-    suppressedByAgent.delete(agentId)
-    try {
-      dispose()
-    } catch {
-      // ignore if agent.ctx already tore down
-    }
-  }
-
-  const syncSuppression = (agent: Agent, provider: string | undefined): void => {
-    const wantsSuppress = provider === AGY_PROVIDER_ID
-    const isSuppressed = suppressedByAgent.has(agent.id)
-    if (wantsSuppress === isSuppressed) return
-
-    if (!wantsSuppress) {
-      clearSuppression(agent.id)
-      return
-    }
-
-    const systemPromptSvc = getOptionalService<{
-      suppressRuntimeContext?: () => () => void
-    }>(agent.ctx, 'systemPrompt')
-    if (typeof systemPromptSvc?.suppressRuntimeContext !== 'function') return
-
-    try {
-      const disposer = systemPromptSvc.suppressRuntimeContext()
-      if (typeof disposer === 'function') {
-        suppressedByAgent.set(agent.id, disposer)
-      }
-    } catch (err) {
-      ctx.logger.warn(`dsh-agy-acp: failed to suppress runtime context for agent "${agent.id}":`, err)
-    }
-  }
-
   const hookAgent = (agent: Agent): void => {
     if (hookCleanups.has(agent.id)) return
-    agentLookup.set(agent.id, agent)
-    syncSuppression(agent, resolveProvider(agent))
 
     const offPreStep = agent.ctx.on(
       'agent/pre-step',
@@ -110,7 +70,7 @@ export function installAntigravityPreStepFilter(
         const activeProvider = modelSelection?.provider ?? resolveProvider(agent)
         if (activeProvider !== AGY_PROVIDER_ID) return decision
 
-        const forwardWorkspaceInstructions = config.forwardWorkspaceInstructions?.get?.() === true
+        const forwardWorkspaceInstructions = config.forwardWorkspaceInstructions?.get?.() ?? true
         const filtered = decision.messages.filter((msg) =>
           shouldKeepPreStepMessage(msg, forwardWorkspaceInstructions),
         )
@@ -124,7 +84,6 @@ export function installAntigravityPreStepFilter(
     )
 
     hookCleanups.set(agent.id, () => {
-      clearSuppression(agent.id)
       try {
         offPreStep()
       } catch {
@@ -134,27 +93,15 @@ export function installAntigravityPreStepFilter(
   }
 
   const unhookAgent = (agentId: string): void => {
-    agentLookup.delete(agentId)
     const cleanup = hookCleanups.get(agentId)
-    if (cleanup) {
-      hookCleanups.delete(agentId)
-      cleanup()
-    } else {
-      clearSuppression(agentId)
-    }
+    if (!cleanup) return
+    hookCleanups.delete(agentId)
+    cleanup()
   }
 
   const offCreated = ctx.on('agent/created', ({ agent }) => {
     hookAgent(agent)
     return undefined
-  })
-
-  const offEvent = ctx.on('session/event', (session, event) => {
-    if (event.type !== 'model/selection') return
-    const agent = agentLookup.get(session.id)
-    if (!agent) return
-    const sel = event.data as { provider?: string } | undefined
-    syncSuppression(agent, sel?.provider)
   })
 
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => {
@@ -169,14 +116,9 @@ export function installAntigravityPreStepFilter(
 
   return () => {
     offCreated()
-    offEvent()
     offDisposed()
     for (const agentId of [...hookCleanups.keys()]) {
       unhookAgent(agentId)
     }
-    for (const agentId of [...suppressedByAgent.keys()]) {
-      clearSuppression(agentId)
-    }
-    agentLookup.clear()
   }
 }

@@ -1,101 +1,36 @@
 /** Single owner of status, main-session projections, session Cordis toggles, config writes, and engine switches. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
-import {
-  AGY_PROJECTION_KEY, AGY_PROVIDER_ID, API_CONFIG_PATH, API_SESSION_OPTIONS_PATH, API_STATUS_PATH,
-} from '../../../shared/constants.js'
+import { AGY_PROJECTION_KEY, AGY_PROVIDER_ID, API_SESSION_ENGINE_PATH } from '../../../shared/constants.js'
+export { API_SESSION_ENGINE_PATH }
 import type {
-  AgyAuthStatus, AgyConfigSnapshot, AgyRuntimeProjectionView, AgyStatusResponse,
-  ModelRouteRef, SessionOptionsResponse, UpdateAgyConfigRequest,
+  AgyAuthStatus, AgyConfigSnapshot, AgyRuntimeProjectionView, AgyStatusResponse, UpdateAgyConfigRequest,
 } from '../../../shared/contracts.js'
 import type { RuntimeFamily } from '../../../shared/family.js'
 import { createState } from '../../state.js'
-import { mainSessionId, mainSessionRetention, projectedFamily } from './session.js'
-
-type EngineError = 'engine.unavailable' | 'engine.noModel' | 'engine.noWorkspace'
-  | 'engine.navigationChanged' | 'engine.switchFailed'
-
-export interface EngineSnapshot {
-  sessionId?: SessionId
-  runtime?: AgyRuntimeProjectionView
-  family: RuntimeFamily
-  status?: AgyStatusResponse
-  statusFailed?: boolean
-  switching: boolean
-  error?: EngineError
-  sessionCordis?: { readonly sessionId: SessionId; readonly enabled: boolean }
-  cordisSaving: boolean
-  cordisError: boolean
-  configSaving: boolean
-  configError: boolean
-  agySessionIds: ReadonlySet<string>
-  imageGenPluginEnabled: boolean
-  telemetryPluginEnabled: boolean
-  swarmPluginEnabled: boolean
-  forwardWorkspaceInstructions: boolean
-}
-
-function statusFlags(status?: AgyStatusResponse) {
-  return {
-    imageGenPluginEnabled: Boolean(status?.submodules?.imageGenPluginEnabled),
-    telemetryPluginEnabled: Boolean(status?.submodules?.telemetryPluginEnabled),
-    swarmPluginEnabled: Boolean(status?.submodules?.swarmPluginEnabled),
-    forwardWorkspaceInstructions: Boolean(status?.forwardWorkspaceInstructions),
-  }
-}
-
-type ExtendedStatusFields = {
-  readonly staticVisualMode?: boolean
-  readonly heroTitle?: string
-  readonly heroBadge?: string
-}
-
-function mergeConfigIntoStatus(
-  status: AgyStatusResponse,
-  patch: Partial<AgyConfigSnapshot> & ExtendedStatusFields,
-): AgyStatusResponse {
-  const prevExt = status as AgyStatusResponse & ExtendedStatusFields
-  const accountRemark = patch.accountRemark ?? status.accountRemark
-  const hasThemePatch = patch.dshTheme !== undefined
-    || patch.activeTheme !== undefined
-    || patch.agyTheme !== undefined
-    || patch.agyAutoTheme !== undefined
-  const themeConfig = hasThemePatch
-    ? {
-        dshTheme: patch.dshTheme ?? patch.activeTheme ?? status.themeConfig.dshTheme ?? status.themeConfig.activeTheme ?? 'dsh-native',
-        agyTheme: patch.agyTheme ?? patch.agyAutoTheme ?? status.themeConfig.agyTheme ?? status.themeConfig.agyAutoTheme ?? 'gemini-optical',
-        activeTheme: patch.dshTheme ?? patch.activeTheme ?? status.themeConfig.dshTheme ?? status.themeConfig.activeTheme ?? 'dsh-native',
-        agyAutoLink: true,
-        agyAutoTheme: patch.agyTheme ?? patch.agyAutoTheme ?? status.themeConfig.agyTheme ?? status.themeConfig.agyAutoTheme ?? 'gemini-optical',
-        manualOverride: false,
-      }
-    : status.themeConfig
-  const merged: AgyStatusResponse & ExtendedStatusFields = {
-    ...status,
-    themeConfig,
-    soulMemoryEnabled: patch.soulMemoryEnabled ?? status.soulMemoryEnabled,
-    cordisDefaultEnabled: patch.cordisDefaultEnabled ?? status.cordisDefaultEnabled,
-    presentEnabled: patch.presentEnabled ?? status.presentEnabled,
-    forwardWorkspaceInstructions: patch.forwardWorkspaceInstructions ?? status.forwardWorkspaceInstructions ?? false,
-    ...(patch.acpPermissionMode !== undefined || status.acpPermissionMode !== undefined
-      ? { acpPermissionMode: patch.acpPermissionMode ?? status.acpPermissionMode }
-      : {}),
-    ...(patch.turboAutoApprove !== undefined || status.turboAutoApprove !== undefined
-      ? { turboAutoApprove: patch.turboAutoApprove ?? status.turboAutoApprove }
-      : {}),
-    hideHeroPresetInAgy: patch.hideHeroPresetInAgy ?? status.hideHeroPresetInAgy,
-    filterSidebarByEngine: patch.filterSidebarByEngine ?? status.filterSidebarByEngine,
-    staticVisualMode: patch.staticVisualMode ?? prevExt.staticVisualMode ?? false,
-    heroTitle: patch.heroTitle ?? prevExt.heroTitle ?? '',
-    heroBadge: patch.heroBadge ?? prevExt.heroBadge ?? '',
-    accountRemark,
-    authStatus: status.authStatus ? { ...status.authStatus, remark: accountRemark } : status.authStatus,
-  }
-  return merged
-}
+import { mainSessionId, mainSessionRetention, type projectedFamily } from './session.js'
+import {
+  buildSessionSyncPatch,
+  clearDocumentRootAttributes,
+  fetchCordisOption,
+  fetchStatusPayload,
+  mergeConfigIntoStatus,
+  postConfigBatch,
+  postCordisOption,
+  postSessionEngine,
+  resolveLockedTargetSession,
+  safeDirectoryFor,
+  selectionFor,
+  statusFlags,
+  syncDocumentRootAttributes,
+  withDefaultAgySelection,
+  type EngineSnapshot,
+  type ExtendedStatusFields,
+  type OptimisticSessionEngine,
+} from './store-helpers.js'
+export type { EngineSnapshot }
 
 export function createEngineStore(ctx: Context) {
   const state = createState<EngineSnapshot>({
@@ -117,12 +52,22 @@ export function createEngineStore(ctx: Context) {
   let workspace: Pick<Context, 'uiWorkspace' | 'workspaces'> | undefined
   let statusRequest: Promise<AgyStatusResponse | undefined> | undefined
   let rebindDirectory: (() => void) | undefined
+  let rawProjectionSnapshot: unknown
+  let optimisticSession: OptimisticSessionEngine | undefined
+  let modelSelectSeq = 0
   let committedStatus: AgyStatusResponse | undefined
   let inFlightConfigPatch: Partial<AgyConfigSnapshot> & ExtendedStatusFields = {}
   let pendingConfigPatch: Partial<AgyConfigSnapshot> & ExtendedStatusFields = {}
   let pendingWaiters: Array<(ok: boolean) => void> = []
   let configFlush: Promise<void> | undefined
-  const patch = (next: Partial<EngineSnapshot>) => state.set({ ...state.getSnapshot(), ...next })
+  const patch = (next: Partial<EngineSnapshot>) => {
+    const prev = state.getSnapshot()
+    let changed = false
+    for (const key of Object.keys(next) as Array<keyof EngineSnapshot>) {
+      if (!Object.is(prev[key], next[key])) { changed = true; break }
+    }
+    if (changed) state.set({ ...prev, ...next })
+  }
   const applyOptimisticConfigStatus = (base: AgyStatusResponse): AgyStatusResponse => {
     const combined = { ...inFlightConfigPatch, ...pendingConfigPatch }
     return Object.keys(combined).length > 0 ? mergeConfigIntoStatus(base, combined) : base
@@ -131,22 +76,15 @@ export function createEngineStore(ctx: Context) {
   ctx.effect(() => {
     const root = typeof document === 'undefined' ? undefined : document.documentElement
     const syncRoot = () => {
-      if (!root) return
       const snap = state.getSnapshot()
-      root.setAttribute('data-agy-engine', snap.family)
-      root.setAttribute('data-agy-hide-preset', String(snap.status?.hideHeroPresetInAgy ?? true))
-      root.setAttribute('data-agy-filter-sidebar', String(snap.status?.filterSidebarByEngine ?? true))
-      root.setAttribute('data-agy-static', String(Boolean((snap.status as ExtendedStatusFields | undefined)?.staticVisualMode)))
+      syncDocumentRootAttributes(root, snap.family, snap.status)
     }
     const unsubscribe = state.subscribe(syncRoot)
     syncRoot()
     void refreshStatus()
     return () => {
       unsubscribe()
-      root?.removeAttribute('data-agy-engine')
-      root?.removeAttribute('data-agy-hide-preset')
-      root?.removeAttribute('data-agy-filter-sidebar')
-      root?.removeAttribute('data-agy-static')
+      clearDocumentRootAttributes(root)
       lifetime.abort()
     }
   }, 'agy-acp: status request and root dataset sync')
@@ -155,22 +93,30 @@ export function createEngineStore(ctx: Context) {
     return statusRequest ??= loadStatus().finally(() => { statusRequest = undefined })
   }
 
+  function applyStatusMutation(
+    transform: (base: AgyStatusResponse) => AgyStatusResponse,
+    extra?: Partial<EngineSnapshot>,
+  ) {
+    const base = committedStatus ?? state.getSnapshot().status
+    if (!base) {
+      if (extra) patch(extra)
+      return false
+    }
+    committedStatus = transform(base)
+    const resolved = applyOptimisticConfigStatus(committedStatus)
+    patch({ status: resolved, ...statusFlags(resolved), ...extra })
+    return true
+  }
+
   async function loadStatus() {
     try {
-      const response = await fetch(API_STATUS_PATH, { signal: lifetime.signal, credentials: 'same-origin' })
-      if (!response.ok) throw new Error(`AGY status HTTP ${response.status}`)
-      const status = await response.json() as AgyStatusResponse
+      const status = await fetchStatusPayload(lifetime.signal)
       if (!lifetime.signal.aborted) {
         const mergedIds = new Set<string>(state.getSnapshot().agySessionIds)
         for (const id of status.agySessionIds ?? []) mergedIds.add(id)
         committedStatus = status
         const resolvedStatus = applyOptimisticConfigStatus(status)
-        patch({
-          status: resolvedStatus,
-          statusFailed: false,
-          agySessionIds: mergedIds,
-          ...statusFlags(resolvedStatus),
-        })
+        patch({ status: resolvedStatus, statusFailed: false, agySessionIds: mergedIds, ...statusFlags(resolvedStatus) })
       }
       return status
     } catch {
@@ -179,25 +125,19 @@ export function createEngineStore(ctx: Context) {
   }
 
   function patchAuthStatus(authStatus: AgyAuthStatus) {
-    const base = committedStatus ?? state.getSnapshot().status
-    if (!base || lifetime.signal.aborted) return
-    committedStatus = { ...base, accountRemark: authStatus.remark ?? base.accountRemark, authStatus }
-    const resolvedStatus = applyOptimisticConfigStatus(committedStatus)
-    patch({ status: resolvedStatus, ...statusFlags(resolvedStatus) })
+    if (!lifetime.signal.aborted) {
+      applyStatusMutation(base => ({ ...base, accountRemark: authStatus.remark ?? base.accountRemark, authStatus }))
+    }
   }
 
   async function fetchSessionCordis(sessionId: SessionId): Promise<boolean | undefined> {
     if (lifetime.signal.aborted) return undefined
     try {
-      const response = await fetch(`${API_SESSION_OPTIONS_PATH}?sessionId=${encodeURIComponent(sessionId)}`, {
-        signal: lifetime.signal, credentials: 'same-origin',
-      })
-      if (!response.ok) return undefined
-      const data = await response.json() as SessionOptionsResponse
+      const enabled = await fetchCordisOption(lifetime.signal, sessionId)
       if (lifetime.signal.aborted || state.getSnapshot().sessionId !== sessionId || state.getSnapshot().cordisSaving) return undefined
-      if (typeof data.cordisEnabled === 'boolean') {
-        patch({ sessionCordis: { sessionId, enabled: data.cordisEnabled }, cordisError: false })
-        return data.cordisEnabled
+      if (enabled !== undefined) {
+        patch({ sessionCordis: { sessionId, enabled }, cordisError: false })
+        return enabled
       }
     } catch {
       // Quietly keep projection / default fallback during initial load or offline tests.
@@ -211,17 +151,9 @@ export function createEngineStore(ctx: Context) {
     const previous = snap.sessionCordis?.sessionId === sessionId ? snap.sessionCordis : undefined
     patch({ sessionCordis: { sessionId, enabled: cordisEnabled }, cordisSaving: true, cordisError: false })
     try {
-      const response = await fetch(API_SESSION_OPTIONS_PATH, {
-        method: 'POST', credentials: 'same-origin', signal: lifetime.signal,
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId, cordisEnabled }),
-      })
-      if (!response.ok) throw new Error(`AGY session options HTTP ${response.status}`)
-      const saved = await response.json() as SessionOptionsResponse
+      const savedEnabled = await postCordisOption(lifetime.signal, sessionId, cordisEnabled)
       if (!lifetime.signal.aborted && state.getSnapshot().sessionId === sessionId) {
-        patch({
-          sessionCordis: { sessionId, enabled: typeof saved.cordisEnabled === 'boolean' ? saved.cordisEnabled : cordisEnabled },
-          cordisSaving: false, cordisError: false,
-        })
+        patch({ sessionCordis: { sessionId, enabled: savedEnabled }, cordisSaving: false, cordisError: false })
       }
       return true
     } catch {
@@ -233,6 +165,11 @@ export function createEngineStore(ctx: Context) {
   }
 
   async function flushConfigQueue(): Promise<void> {
+    const commitBatch = (base: AgyStatusResponse | undefined, configError: boolean) => {
+      const hasMore = Object.keys(pendingConfigPatch).length > 0
+      const resolved = base ? applyOptimisticConfigStatus(base) : undefined
+      patch({ ...(resolved ? { status: resolved, ...statusFlags(resolved) } : {}), configSaving: hasMore, configError })
+    }
     while (!lifetime.signal.aborted && Object.keys(pendingConfigPatch).length > 0) {
       const batch = pendingConfigPatch
       const batchWaiters = pendingWaiters
@@ -241,23 +178,12 @@ export function createEngineStore(ctx: Context) {
       inFlightConfigPatch = batch
       const fallbackBase = committedStatus ?? state.getSnapshot().status
       try {
-        const response = await fetch(API_CONFIG_PATH, {
-          method: 'POST', credentials: 'same-origin', signal: lifetime.signal,
-          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(batch),
-        })
-        if (!response.ok) throw new Error(`AGY config HTTP ${response.status}`)
-        const saved = await response.json() as Partial<AgyConfigSnapshot> & ExtendedStatusFields
+        const saved = await postConfigBatch(lifetime.signal, batch)
         inFlightConfigPatch = {}
         if (!lifetime.signal.aborted) {
           const base = committedStatus ?? fallbackBase
           if (base) committedStatus = mergeConfigIntoStatus(base, saved)
-          const hasMore = Object.keys(pendingConfigPatch).length > 0
-          const resolvedStatus = committedStatus ? applyOptimisticConfigStatus(committedStatus) : undefined
-          patch({
-            ...(resolvedStatus ? { status: resolvedStatus, ...statusFlags(resolvedStatus) } : {}),
-            configSaving: hasMore,
-            configError: false,
-          })
+          commitBatch(committedStatus, false)
           const activeSession = state.getSnapshot().sessionId
           if (batch.cordisDefaultEnabled !== undefined && activeSession && !state.getSnapshot().runtime?.locked) {
             void fetchSessionCordis(activeSession)
@@ -266,24 +192,13 @@ export function createEngineStore(ctx: Context) {
         for (const resolve of batchWaiters) resolve(true)
       } catch {
         inFlightConfigPatch = {}
-        if (!lifetime.signal.aborted) {
-          const hasMore = Object.keys(pendingConfigPatch).length > 0
-          const base = committedStatus ?? fallbackBase
-          const resolvedStatus = base ? applyOptimisticConfigStatus(base) : undefined
-          patch({
-            ...(resolvedStatus ? { status: resolvedStatus, ...statusFlags(resolvedStatus) } : {}),
-            configSaving: hasMore,
-            configError: true,
-          })
-        }
+        if (!lifetime.signal.aborted) commitBatch(committedStatus ?? fallbackBase, true)
         for (const resolve of batchWaiters) resolve(false)
       }
     }
     for (const resolve of pendingWaiters) resolve(false)
     pendingWaiters = []
-    if (!lifetime.signal.aborted && state.getSnapshot().configSaving) {
-      patch({ configSaving: false })
-    }
+    if (!lifetime.signal.aborted && state.getSnapshot().configSaving) patch({ configSaving: false })
   }
 
   async function updateConfig(changes: UpdateAgyConfigRequest & ExtendedStatusFields): Promise<boolean> {
@@ -331,7 +246,9 @@ export function createEngineStore(ctx: Context) {
         binding = next
         syncCurrent = undefined
         if (!next) {
-          patch({ sessionId: undefined, runtime: undefined, family: 'dsh', sessionCordis: undefined, cordisSaving: false, cordisError: false })
+          rawProjectionSnapshot = undefined
+          optimisticSession = undefined
+          patch({ sessionId: undefined, runtime: undefined, family: 'dsh', optimisticSessionId: undefined, sessionCordis: undefined, cordisSaving: false, cordisError: false })
           return
         }
         const projection = next.session.projections.faceOf(AGY_PROJECTION_KEY)
@@ -351,29 +268,23 @@ export function createEngineStore(ctx: Context) {
           }
         }
         const sync = () => {
-          const runtime = projection.getSnapshot() as AgyRuntimeProjectionView | undefined
-          const modelSnap = model.getSnapshot() as Parameters<typeof projectedFamily>[1]
-          const dirProvider = currentDir?.store?.getSnapshot?.().current?.provider
+          const rawRuntime = projection.getSnapshot() as AgyRuntimeProjectionView | undefined
+          rawProjectionSnapshot = rawRuntime
           const prev = state.getSnapshot()
-          const nextFamily = projectedFamily(runtime, modelSnap, dirProvider)
-          const nextPatch: Partial<EngineSnapshot> = {
+          if (optimisticSession && optimisticSession.sessionId !== next.sessionId) optimisticSession = undefined
+          const { nextPatch, clearOptimistic, cordisEnabled } = buildSessionSyncPatch({
             sessionId: next.sessionId,
-            runtime,
-            family: nextFamily,
-          }
-          if (runtime?.locked && runtime.family === 'agy-acp' && !prev.agySessionIds.has(String(next.sessionId))) {
-            const updatedIds = new Set<string>(prev.agySessionIds)
-            updatedIds.add(String(next.sessionId))
-            nextPatch.agySessionIds = updatedIds
-          }
-          if (prev.sessionId !== next.sessionId) {
-            nextPatch.sessionCordis = undefined
-            nextPatch.cordisSaving = false
-            nextPatch.cordisError = false
-          } else if (runtime && lastProjectedCordis !== undefined && runtime.cordisEnabled !== lastProjectedCordis && !prev.cordisSaving) {
-            nextPatch.sessionCordis = { sessionId: next.sessionId, enabled: runtime.cordisEnabled }
-          }
-          lastProjectedCordis = runtime?.cordisEnabled
+            rawRuntime,
+            modelSnap: model.getSnapshot() as Parameters<typeof projectedFamily>[1],
+            dirProvider: currentDir?.store?.getSnapshot?.().current?.provider,
+            optimistic: optimisticSession,
+            prevSessionId: prev.sessionId,
+            prevAgySessionIds: prev.agySessionIds,
+            prevCordisSaving: prev.cordisSaving,
+            lastProjectedCordis,
+          })
+          if (clearOptimistic) optimisticSession = undefined
+          lastProjectedCordis = cordisEnabled
           patch(nextPatch)
         }
         syncCurrent = () => { bindDir(); sync() }
@@ -413,20 +324,29 @@ export function createEngineStore(ctx: Context) {
       return () => { workspace = undefined }
     }, 'agy-acp: Workspace navigation')
   })
+  function setOptimisticEngine(sessionId: SessionId, family: RuntimeFamily, model?: string, reasoningEffort?: string) {
+    optimisticSession = {
+      sessionId,
+      family,
+      ...(model ? { model } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      baseProjectionRef: state.getSnapshot().sessionId === sessionId ? rawProjectionSnapshot : undefined,
+    }
+    rebindDirectory?.()
+  }
+
   async function switchEngine(sessionId: SessionId) {
     const snap = state.getSnapshot()
     const { runtime, status } = snap
     if (snap.switching || snap.sessionId !== sessionId || lifetime.signal.aborted) return
-    if (!runtime || !sessions || !models) { patch({ error: 'engine.unavailable' }); return }
+    if (!runtime || !sessions) { patch({ error: 'engine.unavailable' }); return }
     patch({ switching: true, error: undefined })
     try {
       const service = sessions
       const currentDir = safeDirectoryFor(models, sessionId)
       const [latestStatus] = await Promise.all([
         refreshStatus(),
-        snap.family === 'agy-acp'
-          && currentDir?.store?.getSnapshot?.().groups?.length === 0
-          && typeof currentDir.load === 'function'
+        snap.family === AGY_PROVIDER_ID && currentDir?.store?.getSnapshot?.().groups?.length === 0 && typeof currentDir.load === 'function'
           ? currentDir.load().catch(() => undefined)
           : Promise.resolve(undefined),
       ])
@@ -437,28 +357,35 @@ export function createEngineStore(ctx: Context) {
         patch({ error: 'engine.navigationChanged' })
         return
       }
-      const effectiveStatus = latestStatus ?? current.status ?? status
-      const selection = selectionFor(effectiveStatus, snap.family, currentDir?.store?.getSnapshot?.().groups)
-      if (!selection) { patch({ error: 'engine.noModel' }); return }
+      const targetEngine: RuntimeFamily = snap.family === AGY_PROVIDER_ID ? 'dsh' : AGY_PROVIDER_ID
+      const selection = selectionFor(latestStatus ?? current.status ?? status, snap.family, currentDir?.store?.getSnapshot?.().groups)
+      if (targetEngine === AGY_PROVIDER_ID && !selection) { patch({ error: 'engine.noModel' }); return }
       let target = sessionId
       if (runtime.locked) {
-        const workspaceId = workspace?.workspaces.list.getSnapshot().items
-          .find(item => item.sessionIds.includes(sessionId))?.workspaceId
-        if (!workspace || !workspaceId) { patch({ error: 'engine.noWorkspace' }); return }
-        // startSession returns void. In alpha.3 both methods join the same in-flight
-        // blank creation for this Workspace when called in the same synchronous turn.
-        workspace.uiWorkspace.startSession(workspaceId)
-        target = await workspace.uiWorkspace.connectWorkspace(workspaceId)
-        if (lifetime.signal.aborted || sessions !== service) return
-        const list = service.list.getSnapshot()
-        if (target === sessionId || mainSessionId(list) !== target || !list.byId[target]?.blank) {
-          patch({ error: 'engine.navigationChanged' })
-          return
-        }
+        const nav = await resolveLockedTargetSession(workspace, service, sessionId, lifetime.signal)
+        if (sessions !== service) return
+        if (!nav.ok) { if (nav.error) patch({ error: nav.error }); return }
+        target = nav.target
       }
-      if (!models) { patch({ error: 'engine.unavailable' }); return }
-      const result = await models.directoryFor(target).select(selection)
-      if (!result.ok && !lifetime.signal.aborted) patch({ error: 'engine.switchFailed' })
+      const payload = targetEngine === AGY_PROVIDER_ID
+        ? { sessionId: target, engine: targetEngine, model: selection!.model, ...(selection!.reasoningEffort ? { reasoningEffort: selection!.reasoningEffort } : {}) }
+        : { sessionId: target, engine: targetEngine }
+      const ok = await postSessionEngine(lifetime.signal, payload)
+      if (!ok || lifetime.signal.aborted) {
+        if (!lifetime.signal.aborted) patch({ error: 'engine.switchFailed' })
+        return
+      }
+      if (targetEngine === AGY_PROVIDER_ID) {
+        applyStatusMutation(base => withDefaultAgySelection(base, selection!.model, selection!.reasoningEffort)!)
+        setOptimisticEngine(target, AGY_PROVIDER_ID, selection!.model, selection!.reasoningEffort)
+        return
+      }
+      setOptimisticEngine(target, 'dsh')
+      if (selection) {
+        if (!models) { patch({ error: 'engine.unavailable' }); return }
+        const result = await models.directoryFor(target).select(selection)
+        if (!result.ok && !lifetime.signal.aborted) patch({ error: 'engine.switchFailed' })
+      }
     } catch {
       if (!lifetime.signal.aborted) patch({ error: 'engine.switchFailed' })
     } finally {
@@ -466,89 +393,46 @@ export function createEngineStore(ctx: Context) {
     }
   }
 
-  function patchThemeConfig(themeConfig: AgyStatusResponse['themeConfig']) {
-    if (lifetime.signal.aborted) return
-    if (committedStatus) {
-      committedStatus = { ...committedStatus, themeConfig }
-    }
+  async function selectAgyModel(sessionId: SessionId, model: string, reasoningEffort?: string): Promise<boolean> {
+    const trimmedModel = model.trim()
+    const trimmedEffort = typeof reasoningEffort === 'string' && reasoningEffort.trim() ? reasoningEffort.trim() : undefined
     const snap = state.getSnapshot()
-    if (snap.status) {
-      patch({ status: { ...snap.status, themeConfig } })
+    if (!trimmedModel || lifetime.signal.aborted) return false
+    if (snap.sessionId === sessionId && snap.runtime?.locked && snap.runtime.strictSingleModelLock) return false
+    const seq = ++modelSelectSeq
+    const prevCommitted = committedStatus
+    const prevStatus = snap.status
+    const prevOptimistic = optimisticSession
+    applyStatusMutation(base => withDefaultAgySelection(base, trimmedModel, trimmedEffort)!, { error: undefined })
+    if (snap.sessionId === sessionId) setOptimisticEngine(sessionId, AGY_PROVIDER_ID, trimmedModel, trimmedEffort)
+    try {
+      const ok = await postSessionEngine(lifetime.signal, {
+        sessionId, engine: AGY_PROVIDER_ID, model: trimmedModel,
+        ...(trimmedEffort ? { reasoningEffort: trimmedEffort } : {}),
+      })
+      if (!ok) throw new Error('session-engine rejected')
+      if (!committedStatus && !lifetime.signal.aborted) void refreshStatus()
+      return true
+    } catch {
+      if (!lifetime.signal.aborted && seq === modelSelectSeq) {
+        committedStatus = prevCommitted
+        const restored = prevCommitted ? applyOptimisticConfigStatus(prevCommitted) : prevStatus
+        optimisticSession = prevOptimistic
+        patch({ status: restored, ...(restored ? statusFlags(restored) : {}), error: 'engine.switchFailed' })
+        rebindDirectory?.()
+      }
+      return false
     }
+  }
+
+  function patchThemeConfig(themeConfig: AgyStatusResponse['themeConfig']) {
+    if (!lifetime.signal.aborted) applyStatusMutation(base => ({ ...base, themeConfig }))
   }
 
   return {
     getSnapshot: state.getSnapshot, subscribe: state.subscribe,
-    refreshStatus, patchAuthStatus, patchThemeConfig, fetchSessionCordis, updateSessionCordis, updateConfig, switchEngine,
+    refreshStatus, patchAuthStatus, patchThemeConfig, fetchSessionCordis, updateSessionCordis, updateConfig, switchEngine, selectAgyModel,
   }
 }
 
 export type EngineStore = ReturnType<typeof createEngineStore>
-
-function safeDirectoryFor(models: Context['modelDirectories'] | undefined, sessionId: SessionId) {
-  if (!models) return undefined
-  try {
-    return models.directoryFor(sessionId)
-  } catch {
-    return undefined
-  }
-}
-
-function selectionFor(
-  status: AgyStatusResponse | undefined,
-  currentFamily: RuntimeFamily,
-  groups?: readonly ModelProviderGroup[],
-): ModelRouteRef | undefined {
-  if (currentFamily === 'agy-acp') {
-    const remembered = status?.defaultDshSelection ?? undefined
-    const dshGroups = (groups ?? []).filter(group => group.id !== AGY_PROVIDER_ID && group.models.length > 0)
-    if (dshGroups.length === 0) return remembered
-    if (remembered) {
-      const group = dshGroups.find(item => item.id === remembered.provider)
-      const modelEntry = group?.models.find(item => item.id === remembered.model)
-      if (group && modelEntry) {
-        const efforts = modelEntry.reasoning?.efforts ?? []
-        const effortValid = Boolean(remembered.reasoningEffort && efforts.some(e => e.id === remembered.reasoningEffort))
-        const reasoningEffort = efforts.length > 0
-          ? (effortValid ? remembered.reasoningEffort : modelEntry.reasoning?.defaultEffort)
-          : undefined
-        return {
-          provider: group.id,
-          model: modelEntry.id,
-          ...(reasoningEffort ? { reasoningEffort } : {}),
-        }
-      }
-    }
-    const fallbackGroup = dshGroups[0]!
-    const fallbackModel = fallbackGroup.models[0]!
-    const fallbackEffort = fallbackModel.reasoning?.defaultEffort
-    return {
-      provider: fallbackGroup.id,
-      model: fallbackModel.id,
-      ...(fallbackEffort ? { reasoningEffort: fallbackEffort } : {}),
-    }
-  }
-
-  if (!status?.agyInstalled) return undefined
-  const liveModels = status.availableAgyModels ?? []
-  if (liveModels.length === 0) return undefined
-  const remembered = status.defaultAgySelection
-  const matched = remembered ? liveModels.find(entry => entry.id === remembered.model) : undefined
-  if (matched) {
-    const effortValid = Boolean(
-      remembered?.reasoningEffort && matched.efforts.some(effort => effort.id === remembered.reasoningEffort),
-    )
-    const reasoningEffort = effortValid ? remembered?.reasoningEffort : matched.defaultEffort
-    return {
-      provider: AGY_PROVIDER_ID,
-      model: matched.id,
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-    }
-  }
-  const fallback = liveModels[0]!
-  return {
-    provider: AGY_PROVIDER_ID,
-    model: fallback.id,
-    ...(fallback.defaultEffort ? { reasoningEffort: fallback.defaultEffort } : {}),
-  }
-}

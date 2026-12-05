@@ -62,6 +62,8 @@ test('emits each tool batch as its own tool-calls step and settles tools across 
     kind: 'read',
     status: 'pending',
     rawInput: { path: 'a.ts' },
+    nativeToolName: 'read',
+    path: 'a.ts',
   })
 
   const step1 = collect(turn.pumpStep())
@@ -72,16 +74,15 @@ test('emits each tool batch as its own tool-calls step and settles tools across 
     .map((c) => ({ name: c.block.name, args: JSON.parse(c.block.arguments) }))
   assert.deepEqual(calls1, [
     {
-      name: 'acp_execute',
+      name: 'bash',
       args: {
-        acpToolCallId: 'call-A',
-        title: 'Run tests',
-        input: { command: 'npm test', cwd: '/repo' },
+        command: 'npm test',
+        workdir: '/repo',
       },
     },
     {
-      name: 'acp_read',
-      args: { acpToolCallId: 'call-B', title: 'Read config', input: { path: 'a.ts' } },
+      name: 'read',
+      args: { file_path: 'a.ts' },
     },
   ])
   assert.deepEqual(chunks1.at(-1), { type: 'finish', reason: { kind: 'tool-calls' } })
@@ -93,6 +94,7 @@ test('emits each tool batch as its own tool-calls step and settles tools across 
     toolCallId: 'call-A',
     status: 'completed',
     rawOutput: 'all green',
+    nativeToolName: 'bash',
   })
   turn.onUpdate({
     sessionUpdate: 'tool_call_update',
@@ -111,6 +113,7 @@ test('emits each tool batch as its own tool-calls step and settles tools across 
     outputText: 'all green',
     rawInput: { command: 'npm test', cwd: '/repo' },
     rawOutput: 'all green',
+    nativeToolName: 'bash',
   })
   assert.deepEqual(await metaB, {
     proxyTool: 'acp_read',
@@ -120,6 +123,8 @@ test('emits each tool batch as its own tool-calls step and settles tools across 
     status: 'failed',
     outputText: 'missing file',
     rawInput: { path: 'a.ts' },
+    nativeToolName: 'read',
+    path: 'a.ts',
   })
 
   // A tool first seen through tool_call_update is emitted as a fresh tool call.
@@ -137,7 +142,7 @@ test('emits each tool batch as its own tool-calls step and settles tools across 
     .filter((c) => c.type === 'block-end')
     .map((c) => ({ name: c.block.name, args: JSON.parse(c.block.arguments) }))
   assert.deepEqual(calls2, [
-    { name: 'acp_search', args: { acpToolCallId: 'call-C', title: 'Find symbol', input: {} } },
+    { name: 'grep', args: { pattern: 'Find symbol' } },
   ])
   assert.deepEqual(chunks2.at(-1), { type: 'finish', reason: { kind: 'tool-calls' } })
 
@@ -147,6 +152,7 @@ test('emits each tool batch as its own tool-calls step and settles tools across 
     toolCallId: 'call-C',
     status: 'completed',
     rawOutput: { hits: 2 },
+    nativeToolName: 'grep',
   })
   assert.deepEqual(await metaC, {
     proxyTool: 'acp_search',
@@ -156,6 +162,7 @@ test('emits each tool batch as its own tool-calls step and settles tools across 
     status: 'completed',
     outputText: '{\n  "hits": 2\n}',
     rawOutput: { hits: 2 },
+    nativeToolName: 'grep',
   })
 
   await assert.rejects(

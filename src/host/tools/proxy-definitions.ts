@@ -4,18 +4,24 @@ import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attach
 import type { ContentBlock, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
-import { ACP_PROXY_TOOL_NAMES, type AcpProxyToolName } from '../../shared/constants.js'
+import {
+  NATIVE_ACP_PROXY_TOOL_NAMES,
+  type NativeAcpProxyToolName,
+} from '../../shared/constants.js'
 import type { AcpToolPresentationMeta } from '../../shared/contracts.js'
 import type { TurnBridgeManager } from '../acp/turn-bridge.js'
 import { getOptionalService } from '../service-lookup.js'
 
-const DESCRIPTIONS: Record<AcpProxyToolName, string> = {
-  acp_read: 'Read-only file inspection executed natively by Antigravity ACP.',
-  acp_edit: 'File modification or patch executed natively by Antigravity ACP.',
-  acp_execute: 'Shell or process command executed natively by Antigravity ACP.',
-  acp_search: 'Codebase or symbol search executed natively by Antigravity ACP.',
-  acp_fetch: 'Web or external resource fetch executed natively by Antigravity ACP.',
-  acp_think: 'Structured reasoning step executed natively by Antigravity ACP.',
+const NATIVE_DESCRIPTIONS: Record<NativeAcpProxyToolName, string> = {
+  read: 'Read file content executed natively by Antigravity ACP.',
+  edit: 'Edit file content executed natively by Antigravity ACP.',
+  write: 'Write file content executed natively by Antigravity ACP.',
+  bash: 'Execute shell command natively by Antigravity ACP.',
+  grep: 'Search codebase contents natively by Antigravity ACP.',
+  glob: 'Find files by pattern natively by Antigravity ACP.',
+  web_search: 'Search the web natively by Antigravity ACP.',
+  web_fetch: 'Fetch web resource natively by Antigravity ACP.',
+  todo_write: 'Update task checklist natively by Antigravity ACP.',
   acp_other: 'General agent action executed natively by Antigravity ACP.',
 }
 
@@ -45,7 +51,7 @@ export interface ProxyResourceArtifact {
 
 interface ProxyOutputValue {
   readonly ok: boolean
-  readonly meta: AcpToolPresentationMeta
+  readonly meta: AcpToolPresentationMeta & Record<string, unknown>
   readonly attachments?: readonly ImageAttachmentRef[]
   readonly resources?: readonly ProxyResourceArtifact[]
 }
@@ -131,7 +137,7 @@ function extractImagesFromMeta(meta: AcpToolPresentationMeta): ProxyImageArtifac
     }
     if (Array.isArray(ro.content)) {
       for (const item of ro.content) {
-        if (item && typeof item === 'object' && (item as Record<string, unknown>).type === 'image') {
+        if (item && typeof item === 'object' && (item as { type?: unknown }).type === 'image') {
           pushImage(item)
         }
       }
@@ -142,74 +148,31 @@ function extractImagesFromMeta(meta: AcpToolPresentationMeta): ProxyImageArtifac
 }
 
 function extractResourcesFromMeta(meta: AcpToolPresentationMeta): ProxyResourceArtifact[] {
-  const rawMeta = meta as unknown as { resources?: unknown; rawOutput?: unknown }
+  const rawMeta = meta as unknown as { resources?: unknown }
+  if (!Array.isArray(rawMeta.resources)) return []
   const out: ProxyResourceArtifact[] = []
   const seen = new Set<string>()
-
-  const pushResource = (item: unknown): void => {
-    if (!item || typeof item !== 'object') return
+  for (const item of rawMeta.resources) {
+    if (!item || typeof item !== 'object') continue
     const rec = item as Record<string, unknown>
-    const nested = rec.resource && typeof rec.resource === 'object'
-      ? rec.resource as Record<string, unknown>
-      : undefined
-    const uri = typeof rec.uri === 'string'
-      ? rec.uri
-      : typeof nested?.uri === 'string'
-        ? nested.uri
-        : undefined
-    if (!uri) return
-    const title = typeof rec.title === 'string' ? rec.title : undefined
-    const name = typeof rec.name === 'string' ? rec.name : undefined
-    const mimeType = typeof rec.mimeType === 'string'
-      ? rec.mimeType
-      : typeof nested?.mimeType === 'string'
-        ? nested.mimeType
-        : undefined
-    const path = typeof rec.path === 'string' ? rec.path : undefined
-    const text = typeof rec.text === 'string'
-      ? rec.text
-      : typeof nested?.text === 'string'
-        ? nested.text
-        : undefined
-    if (seen.has(uri)) return
-    seen.add(uri)
+    if (typeof rec.uri !== 'string' || !rec.uri.trim()) continue
+    if (seen.has(rec.uri)) continue
+    seen.add(rec.uri)
     out.push({
-      uri,
-      ...(title ? { title } : {}),
-      ...(name ? { name } : {}),
-      ...(mimeType ? { mimeType } : {}),
-      ...(path ? { path } : {}),
-      ...(text ? { text } : {}),
+      uri: rec.uri,
+      ...(typeof rec.title === 'string' ? { title: rec.title } : {}),
+      ...(typeof rec.name === 'string' ? { name: rec.name } : {}),
+      ...(typeof rec.mimeType === 'string' ? { mimeType: rec.mimeType } : {}),
+      ...(typeof rec.path === 'string' ? { path: rec.path } : {}),
+      ...(typeof rec.text === 'string' ? { text: rec.text } : {}),
     })
   }
-
-  if (Array.isArray(rawMeta.resources)) {
-    for (const item of rawMeta.resources) pushResource(item)
-  }
-
-  const rawOutput = rawMeta.rawOutput
-  if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) {
-    const ro = rawOutput as Record<string, unknown>
-    if (Array.isArray(ro.resources)) {
-      for (const item of ro.resources) pushResource(item)
-    }
-    if (Array.isArray(ro.content)) {
-      for (const item of ro.content) {
-        if (!item || typeof item !== 'object') continue
-        const t = (item as Record<string, unknown>).type
-        if (t === 'resource_link' || t === 'resource') {
-          pushResource(item)
-        }
-      }
-    }
-  }
-
   return out
 }
 
-function resolveLocalPath(uriOrPath: string | undefined): string | undefined {
-  if (!uriOrPath) return undefined
-  const trimmed = uriOrPath.trim()
+function resolveLocalPath(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
   if (!trimmed) return undefined
   if (trimmed.startsWith('file://')) {
     try {
@@ -281,23 +244,17 @@ function maybeAppendDeliverables(
   }
 }
 
-export function createAcpProxyTools(
+function buildSingleProxyTool(
+  toolName: string,
+  description: string,
+  parameters: Record<string, unknown>,
   turnBridge: TurnBridgeManager,
   hostCtx?: Context,
-): ToolDefinition[] {
-  return ACP_PROXY_TOOL_NAMES.map((toolName): ToolDefinition => ({
+): ToolDefinition {
+  return {
     name: toolName,
-    description: DESCRIPTIONS[toolName],
-    parameters: {
-      type: 'object',
-      properties: {
-        acpToolCallId: { type: 'string', description: 'ACP toolCallId correlation id.' },
-        title: { type: 'string', description: 'Human-readable action summary.' },
-        input: { description: 'Raw input payload from ACP tool_call.' },
-      },
-      required: ['acpToolCallId'],
-      additionalProperties: true,
-    },
+    description,
+    parameters,
     output: {
       schema: {
         type: 'object',
@@ -313,12 +270,18 @@ export function createAcpProxyTools(
       render(_args, value) {
         const v = value as unknown as ProxyOutputValue | undefined
         const meta = v?.meta
-        if (!meta) return [{ type: 'text', text: `[${toolName}] settled` }]
+        if (!meta) return [{ type: 'text', text: '' }]
 
-        const statusPrefix = meta.status === 'failed' ? '[failed] ' : ''
-        const header = `${statusPrefix}${meta.title}`
-        const body = meta.outputText?.trim()
-        const textLines: string[] = [body ? `${header}\n${body}` : header]
+        const body = meta.outputText?.trim() ?? ''
+        const textLines: string[] = []
+
+        if (toolName === 'read' && typeof meta.path === 'string' && body && !body.startsWith('<path>')) {
+          textLines.push(`<path>${meta.path}</path>\n<type>file</type>\n<content>\n${body}\n</content>`)
+        } else if (body) {
+          textLines.push(body)
+        } else if (meta.title) {
+          textLines.push(meta.status === 'failed' ? `[failed] ${meta.title}` : meta.title)
+        }
 
         const resources = v?.resources ?? extractResourcesFromMeta(meta)
         for (const res of resources) {
@@ -326,14 +289,14 @@ export function createAcpProxyTools(
           const line = res.mimeType
             ? `[resource] ${label} (${res.mimeType}): ${res.uri}`
             : `[resource] ${label}: ${res.uri}`
-          if (!body?.includes(res.uri)) {
+          if (!body.includes(res.uri)) {
             textLines.push(line)
           }
         }
 
         const images = extractImagesFromMeta(meta)
         for (const img of images) {
-          if (img.savedPath && !body?.includes(img.savedPath)) {
+          if (img.savedPath && !body.includes(img.savedPath)) {
             textLines.push(`[image saved] ${img.savedPath}`)
           }
         }
@@ -399,10 +362,55 @@ export function createAcpProxyTools(
 
       return {
         ok: meta.status !== 'failed',
-        meta,
+        meta: meta as AcpToolPresentationMeta & Record<string, unknown>,
         ...(savedAttachments.length > 0 ? { attachments: savedAttachments } : {}),
         ...(resources.length > 0 ? { resources } : {}),
       }
     },
-  }))
+  }
+}
+
+/**
+ * Creates zero-execution ACP replay proxy tools registered under native DSH tool names
+ * plus any captured MCP-bridged DSH tool names so chat & trajectory stay 100% native.
+ */
+export function createAcpProxyTools(
+  turnBridge: TurnBridgeManager,
+  hostCtx?: Context,
+  capturedMcpTools?: ReadonlyMap<string, ToolDefinition>,
+): ToolDefinition[] {
+  const seen = new Set<string>()
+  const tools: ToolDefinition[] = []
+
+  const permissiveSchema: Record<string, unknown> = {
+    type: 'object',
+    properties: {},
+    additionalProperties: true,
+  }
+
+  for (const name of NATIVE_ACP_PROXY_TOOL_NAMES) {
+    seen.add(name)
+    tools.push(buildSingleProxyTool(name, NATIVE_DESCRIPTIONS[name], permissiveSchema, turnBridge, hostCtx))
+  }
+
+  if (capturedMcpTools) {
+    for (const [name, def] of capturedMcpTools) {
+      if (seen.has(name)) continue
+      seen.add(name)
+      const params = def.parameters && typeof def.parameters === 'object'
+        ? (def.parameters as Record<string, unknown>)
+        : permissiveSchema
+      tools.push(
+        buildSingleProxyTool(
+          name,
+          def.description || `DSH tool "${name}" bridged via Antigravity ACP MCP.`,
+          params,
+          turnBridge,
+          hostCtx,
+        ),
+      )
+    }
+  }
+
+  return tools
 }

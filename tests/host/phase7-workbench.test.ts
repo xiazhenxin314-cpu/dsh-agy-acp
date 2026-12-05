@@ -135,7 +135,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
       {},
       { ok: true, meta: { title: 'Plain output', status: 'completed', kind: 'other', outputText: 'hello' } } as any,
     )
-    assert.deepEqual(pureTextBlocks, [{ type: 'text', text: 'Plain output\nhello' }])
+    assert.deepEqual(pureTextBlocks, [{ type: 'text', text: 'hello' }])
   })
 
   it('reads synthetic temp-dir plan.json, members.json, board.jsonl, transcript.jsonl and rejects path traversal + symlink escapes', async () => {

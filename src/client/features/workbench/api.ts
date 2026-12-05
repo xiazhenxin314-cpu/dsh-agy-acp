@@ -368,3 +368,15 @@ function subagentsEqual(
   }
   return true
 }
+
+export function resolveCardBarText(
+  node: WorkbenchAgentNode,
+  t: (key: string) => string,
+): string {
+  const activity = node.lastActivity?.trim()
+  const stateWord = t(statusLabelKey(node.statusTone))
+  if (node.statusTone === 'waiting' || node.statusTone === 'failed') {
+    return activity ? `${stateWord} · ${activity}` : stateWord
+  }
+  return activity || stateWord
+}

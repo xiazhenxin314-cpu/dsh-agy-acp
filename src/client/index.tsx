@@ -26,7 +26,7 @@ export function apply(ctx: Context): void {
   registerSidebarSessionSlots(ctx, engine)
   registerHeroSlot(ctx, engine, themes)
   registerToolSlot(ctx)
-  registerInputSlot(ctx, themes)
+  registerInputSlot(ctx, themes, engine)
   registerConversationDockSlot(ctx, engine)
   registerWorkbenchRightSidebar(ctx, engine)
   registerSettingsSlot(ctx, engine, themes, auth)

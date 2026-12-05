@@ -11,10 +11,12 @@ import {
   workbenchSnapshotsEqual,
   type WorkbenchAgentNode,
 } from './api.js'
+import { JobsDrawer } from './JobsDrawer.js'
 import { SwarmBoardView, SwarmMembersView } from './SwarmBoardView.js'
+import { TasksGraphView, type TasksViewMode } from './TasksGraphView.js'
 import { TranscriptDrawer } from './TranscriptDrawer.js'
 
-export type WorkbenchTabId = 'tree' | 'board' | 'members'
+export type WorkbenchTabId = 'topology' | 'board' | 'members'
 
 export interface WorkbenchPanelProps {
   readonly sessionId: string | undefined
@@ -43,7 +45,9 @@ export function WorkbenchPanel({
   const swarmEnabled = isSwarmPluginEnabled(engineSnap)
   const statusLoaded = engineSnap.status !== undefined || Boolean(engineSnap.statusFailed)
 
-  const [activeTab, setActiveTab] = useState<WorkbenchTabId>('tree')
+  const [activeTab, setActiveTab] = useState<WorkbenchTabId>('topology')
+  const [viewMode, setViewMode] = useState<TasksViewMode>('graph')
+  const [folded, setFolded] = useState(true)
   const [snapshot, setSnapshot] = useState<AgyWorkbenchSnapshot | undefined>(undefined)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -55,6 +59,7 @@ export function WorkbenchPanel({
     setSnapshot(undefined)
     setError(null)
     setSelectedNode(null)
+    setActiveTab('topology')
   }, [sessionId])
 
   const loadSnapshot = useCallback(
@@ -178,6 +183,11 @@ export function WorkbenchPanel({
     )
   }
 
+  const hasSwarmActivity = Boolean(
+    snapshot
+    && (snapshot.mode === 'swarm' || snapshot.board.length > 0 || snapshot.members.length > 0),
+  )
+
   const isCompletelyIdle =
     snapshot !== undefined
     && snapshot.mode === 'idle'
@@ -189,7 +199,7 @@ export function WorkbenchPanel({
     <div className="agy-wb-root">
       <div className="agy-wb-header">
         <div className="agy-wb-header-title">
-          <GeminiAuroraIcon size={16} />
+          <GeminiAuroraIcon size={15} />
           <span className="agy-wb-header-name">
             {snapshot?.swarmTitle?.trim() || t('workbench.tabTitle')}
           </span>
@@ -218,91 +228,104 @@ export function WorkbenchPanel({
         </div>
       </div>
 
-      <div className="agy-wb-tabs" role="tablist" aria-label={t('workbench.tabTitle')}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'tree'}
-          className="agy-wb-tab-btn"
-          onClick={() => setActiveTab('tree')}
-        >
-          <span>{t('workbench.tabTree')}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'board'}
-          className="agy-wb-tab-btn"
-          onClick={() => setActiveTab('board')}
-        >
-          <span>{t('workbench.tabBoard')}</span>
-          {snapshot && snapshot.board.length > 0 && (
-            <span className="agy-wb-tab-count">{snapshot.board.length}</span>
-          )}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'members'}
-          className="agy-wb-tab-btn"
-          onClick={() => setActiveTab('members')}
-        >
-          <span>{t('workbench.tabMembers')}</span>
-          {counts.total > 0 && (
-            <span className="agy-wb-tab-count">{counts.total}</span>
-          )}
-        </button>
-      </div>
+      {/* Zero-noise Swarm strip: hidden on ordinary sessions, revealed when Swarm is active */}
+      {hasSwarmActivity && (
+        <div className="agy-wb-tabs" role="tablist" aria-label={t('workbench.tabTitle')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'topology'}
+            className="agy-wb-tab-btn"
+            onClick={() => setActiveTab('topology')}
+          >
+            <span>{viewMode === 'graph' ? 'Graph' : t('workbench.tabTree')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'board'}
+            className="agy-wb-tab-btn"
+            onClick={() => setActiveTab('board')}
+          >
+            <span>{t('workbench.tabBoard')}</span>
+            {snapshot && snapshot.board.length > 0 && (
+              <span className="agy-wb-tab-count">{snapshot.board.length}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'members'}
+            className="agy-wb-tab-btn"
+            onClick={() => setActiveTab('members')}
+          >
+            <span>{t('workbench.tabMembers')}</span>
+            {snapshot && snapshot.members.length > 0 && (
+              <span className="agy-wb-tab-count">{snapshot.members.length}</span>
+            )}
+          </button>
+        </div>
+      )}
 
-      <div className="agy-wb-scroll">
-        {error && (
-          <div className="agy-wb-banner" role="alert">
-            <span>{t('workbench.errorLoad')}</span>
-            <button
-              type="button"
-              className="agy-wb-text-btn"
-              onClick={() => void loadSnapshot()}
-            >
-              {t('workbench.retry')}
-            </button>
-          </div>
-        )}
+      {error && (
+        <div className="agy-wb-error-banner" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="agy-wb-retry-btn"
+            onClick={() => void loadSnapshot()}
+          >
+            {t('workbench.refresh')}
+          </button>
+        </div>
+      )}
 
-        {loading && !snapshot ? (
+      <div className="agy-wb-body">
+        {!snapshot ? (
           <div className="agy-wb-empty">
             <p className="agy-wb-empty-desc">{t('workbench.loading')}</p>
           </div>
-        ) : !snapshot || (isCompletelyIdle && activeTab === 'tree') ? (
+        ) : isCompletelyIdle ? (
           <div className="agy-wb-empty">
             <div className="agy-wb-empty-icon">
               <GeminiAuroraIcon size={20} />
             </div>
-            <h3 className="agy-wb-empty-title">{t('workbench.emptyTitle')}</h3>
-            <p className="agy-wb-empty-desc">{t('workbench.emptyDesc')}</p>
+            <p className="agy-wb-empty-title">{t('workbench.idleTitle')}</p>
+            <p className="agy-wb-empty-desc">{t('workbench.idleDesc')}</p>
           </div>
-        ) : activeTab === 'tree' ? (
-          <AgentTreeView
+        ) : activeTab === 'board' && hasSwarmActivity ? (
+          <SwarmBoardView snapshot={snapshot} onSelectNode={setSelectedNode} t={t} />
+        ) : activeTab === 'members' && hasSwarmActivity ? (
+          <SwarmMembersView snapshot={snapshot} selectedNodeKey={null} onSelectNode={setSelectedNode} t={t} />
+        ) : viewMode === 'graph' ? (
+          <TasksGraphView
             snapshot={snapshot}
-            selectedNodeKey={null}
-            onSelectNode={setSelectedNode}
-            onOpenBoard={() => setActiveTab('board')}
-            t={t}
-          />
-        ) : activeTab === 'board' ? (
-          <SwarmBoardView
-            snapshot={snapshot}
+            folded={folded}
+            onToggleFold={() => setFolded((f) => !f)}
+            onSwitchMode={setViewMode}
             onSelectNode={setSelectedNode}
             t={t}
           />
         ) : (
-          <SwarmMembersView
+          <AgentTreeView
             snapshot={snapshot}
-            selectedNodeKey={null}
+            folded={folded}
+            onToggleFold={() => setFolded((f) => !f)}
+            onSwitchMode={setViewMode}
             onSelectNode={setSelectedNode}
             t={t}
           />
         )}
       </div>
+
+      {snapshot && !isCompletelyIdle && (
+        <JobsDrawer
+          snapshot={snapshot}
+          agentCount={counts.total}
+          onSelectNode={setSelectedNode}
+          t={t}
+        />
+      )}
     </div>
   )
 }

@@ -114,7 +114,7 @@ export const Config = z.object({
     .description('Expose the native DSH present deliverable tool over MCP.'),
   forwardWorkspaceInstructions: z
     .boolean()
-    .default(false)
+    .default(true)
     .volatile()
     .description('Forward DSH workspace instructions (AGENTS.md / CLAUDE.md) to Antigravity ACP.'),
   acpPermissionMode: z

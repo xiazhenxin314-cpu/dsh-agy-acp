@@ -11,8 +11,8 @@
   - **L1 Protocol**: Official `@agentclientprotocol/sdk` (`^2.12.1`) over `ndJsonStream` stdio against local `agy acp` (recommended `>= 1.5.16`).
   - **L3/L4 Native Cordis Layering**: Strict `/dsh-plugin-standard` separation across `src/shared/` (zero Node/DOM), `src/host/` (Node Cordis runtime -> `lib/host/*.js`), and `src/client/` (React Web runtime -> `lib/client.js` via `tsdown` native `window.__ModuleLoader__.load`).
   - **Core Pillars**:
-    1. Honest, native DSH **Trajectory** projection (`tool/call`, `tool/result`, thinking, and verbatim forwarded system prompt parity).
-    2. **Turn-1 Hard Family Gate**: Once Turn 1 executes under DSH or Antigravity, cross-engine switching in that session is permanently locked at UI, RPC, `agent/pre-step`, and `llm/stream` layers.
+    1. Honest, native DSH **Trajectory** projection (`tool/call`, `tool/result`, `agent/assistant-stream`, and verbatim forwarded system prompt parity) driven directly via `AcpAgentDriver`.
+    2. **Turn-1 Hard Family Gate**: Once Turn 1 executes under DSH or Antigravity, cross-engine switching in that session is permanently locked at UI, `POST /api/agy-acp/session-engine`, Projection, and `AcpAgentDriver` layers.
     3. **Multi-Preset Frontend Theme Engine** (4 presets including `dsh-native` and `gemini-optical`) with independent per-engine persistence (`dshTheme` / `agyTheme`), Thunder Rainbow Composer Neon Flow, `superellipse(1.5)` corner parity, and `0-GPU` static fallback.
     4. **Left-Sidebar Dual-Engine Toggle** (`sidebar.session.action`, Deep Blue -> Neon slider with DeepSeek Whale vs. Gemini 4-color Aurora SVG icons).
     5. **Optional Clean Subpath Ecosystem**: 7 opt-in subpath plugins (`./themes`, `./memory`, `./cordis`, `./present`, `./image-gen`, `./telemetry`, `./swarm`) bridged via loopback Bearer HTTP+SSE MCP or session projections.
@@ -51,7 +51,7 @@ These constraints are non-negotiable across all future edits, audits, and subage
 7. **Antigravity Copy & `/coding-guidelines` Size Budget**:
    - User-facing copy must prefer `Antigravity` over raw `AGY` (except unavoidable technical identifiers).
    - Root `README.md` remains Path-A compliant (`verify_dsh_plugin.py` enforces zero relative markdown links and no HTML layout blocks in `README.md`).
-   - Source modules should target `<= 300` lines and hard-cap `< 500` lines unless decomposed (see `spec/04-verification-and-backlog.md` for the 12 oversized files queued for remediation).
+   - Source modules enforce `<= 500` lines and `src/client/slots/**` `<= 80` lines deterministically via `scripts/check-invariants.mjs` (`pnpm run verify`).
 
 ---
 

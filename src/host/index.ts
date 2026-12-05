@@ -1,28 +1,23 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-llm'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import { AGY_PROVIDER_ID } from '../shared/constants.js'
 import type { AgyPersistedModelSelection, AgyTelemetryProjectionState } from '../shared/contracts.js'
 import { closeAllActiveAcpLinks } from './acp/agent-link.js'
 import { AgyAuthManager } from './acp/auth-manager.js'
 import { AgyProcessPool } from './acp/process-pool.js'
 import { AcpSessionStore } from './acp/session-store.js'
-import { TurnBridgeManager } from './acp/turn-bridge.js'
-import { AgyAcpLlmAdapter } from './adapter/llm-adapter.js'
-import { installAntigravityPreStepFilter } from './adapter/pre-step-filter.js'
 import { installAntigravityTrajectoryPromptFilter } from './adapter/trajectory-prompt.js'
 import {
   getSessionDesiredAcpMode,
   installAcpCommandBridge,
 } from './commands/acp-command-bridge.js'
 import { Config, type AgyAcpPluginConfig } from './config.js'
+import { AcpAgentDriver, installAcpAgentDriver } from './driver/acp-agent-driver.js'
 import {
   createAgyRuntimeProjectionDefinition,
   type AgyRuntimeProjectionState,
 } from './gate/projection.js'
-import { FamilyDefaultTracker, installRpcModelGate } from './gate/rpc-gate.js'
-import { installExecutionBackstopGate } from './gate/step-gate.js'
+import { FamilyDefaultTracker } from './gate/rpc-gate.js'
 import { McpBridge } from './mcp/mcp-bridge.js'
 import { registerAgyWebRoutes } from './routes/api.js'
 import { getOptionalService } from './service-lookup.js'
@@ -32,12 +27,15 @@ import {
   createAgyTelemetryProjectionDefinition,
 } from './telemetry/projection.js'
 import { McpToolCatalog } from './tools/mcp-catalog.js'
-import { installAcpProxyToolRegistry } from './tools/proxy-registry.js'
 import { AgyBrainReader } from './workbench/brain-reader.js'
 
 export { Config }
 export const name = 'agy-acp'
-export const inject = ['llm', 'agents', 'sessionProjections'] as const
+/**
+ * Intentionally omits `'llm'`: Antigravity ACP runs as an independent ACP Client
+ * via `AcpAgentDriver` and NEVER registers as a raw DSH `ctx.llm` model provider.
+ */
+export const inject = ['agents', 'sessionProjections'] as const
 
 function parsePersistedSelection(raw: unknown): AgyPersistedModelSelection | null {
   if (typeof raw !== 'string' || !raw.trim()) return null
@@ -62,7 +60,6 @@ function parsePersistedSelection(raw: unknown): AgyPersistedModelSelection | nul
 
 export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
   const sessionStore = new AcpSessionStore(ctx)
-  const turnBridge = new TurnBridgeManager()
   const brainReader = new AgyBrainReader(sessionStore)
 
   let persistQueue: Promise<void> = Promise.resolve()
@@ -92,13 +89,7 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
   })
   const mcpCatalog = new McpToolCatalog(ctx, config)
 
-  const pool = new AgyProcessPool(
-    ctx,
-    () => config.agyBin,
-    () => {
-      ctx.emit('llm/models-updated', AGY_PROVIDER_ID)
-    },
-  )
+  const pool = new AgyProcessPool(ctx, () => config.agyBin, () => {})
 
   const authManager = new AgyAuthManager({
     getAgyBin: () => config.agyBin,
@@ -118,13 +109,13 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
     logger: ctx.logger,
     recyclePool: async () => {
       await closeAllActiveAcpLinks()
-      ctx.emit('llm/models-updated', AGY_PROVIDER_ID)
     },
   })
 
-  // Warm binary probe & model discovery asynchronously without blocking Fiber activation.
+  // Warm binary probe, model discovery & auth cache asynchronously without blocking Fiber activation.
   void pool.probeBinary().then((info) => {
     if (info.installed) {
+      void authManager.getStatus().catch(() => {})
       return pool.discoverModels(process.cwd()).catch(() => {})
     }
     return undefined
@@ -151,21 +142,21 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
     return Boolean(state.locked || state.turnStarted)
   }
 
-  const adapter = new AgyAcpLlmAdapter(ctx, pool, sessionStore, turnBridge, {
+  const driver = new AcpAgentDriver({
+    ctx,
+    pool,
+    sessionStore,
     mcpBridge,
     mcpCatalog,
     config,
     brainReader,
+    defaultsTracker,
+    getRuntimeProjectionHandle: () => projectionHandle,
   })
-  ctx.effect(() => ctx.llm.registerAdapter([AGY_PROVIDER_ID], adapter), 'dsh-agy-acp: llm adapter')
-  ctx.effect(() => installAcpProxyToolRegistry(ctx, turnBridge, isSessionLocked), 'dsh-agy-acp: proxy tool registry')
+
   ctx.effect(
     () => installAntigravityTrajectoryPromptFilter(ctx, config, mcpCatalog),
     'dsh-agy-acp: trajectory prompt filter',
-  )
-  ctx.effect(
-    () => installAntigravityPreStepFilter(ctx, config),
-    'dsh-agy-acp: pre-step decontamination filter',
   )
   ctx.effect(
     () => installAcpCommandBridge({
@@ -211,6 +202,7 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
         sessionStore,
         brainReader,
         getTelemetryProjectionHandle: () => telemetryProjectionHandle,
+        getRuntimeProjectionHandle: () => projectionHandle,
         getDesiredModeForSession: (sessionId) => {
           const agentsSvc = getOptionalService<{ get?(id: unknown): Agent | undefined }>(ctx, 'agents')
           return getSessionDesiredAcpMode(sessionId, agentsSvc?.get?.(sessionId), config)
@@ -223,19 +215,19 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
   })
 
   // Clean up any active ACP turn when DSH turn stops, errors, or agent disposes.
-  ctx.on('agent/turn-stopping', ({ agent }) => turnBridge.cancelSession(agent.id))
+  ctx.on('agent/turn-stopping', ({ agent }) => {
+    void driver.cancelSession(agent.id)
+  })
   ctx.on('agent/error', ({ agent }) => {
-    void turnBridge.cancelSession(agent.id)
+    void driver.cancelSession(agent.id)
   })
   ctx.on('agent/disposed', ({ agent }) => {
-    void turnBridge.cancelSession(agent.id)
-    adapter.releaseSession(agent.id)
+    driver.releaseSession(agent.id)
     clearSubmoduleSessionState(agent.id)
     clearLiveAgyTelemetry(agent.id)
     brainReader.clearSession(agent.id)
   })
 
-  // Register Turn-1 projection + Gate 1 (even if sessionController mounts late) & Gate 2.
   const projectionDef = createAgyRuntimeProjectionDefinition(
     () => config.strictSingleModelLock,
     () => config.cordisDefaultEnabled?.get?.() ?? false,
@@ -265,12 +257,12 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
       telemetryProjectionHandle = undefined
       void th.dispose()
     }
-    adapter.dispose()
+    driver.dispose()
     void mcpBridge.close()
     void authManager.dispose()
     void pool.dispose()
     void sessionStore.close()
-  }, 'dsh-agy-acp: gates, pool and store teardown')
+  }, 'dsh-agy-acp: driver, pool and store teardown')
 
   void ctx.sessionProjections.register(projectionDef).then((handle) => {
     if (disposed) {
@@ -278,12 +270,11 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
       return
     }
     projectionHandle = handle
-    gateDisposers.push(installExecutionBackstopGate(ctx, handle, () => config.strictSingleModelLock))
     const injectScope = ctx.inject(['sessionController', 'agents'], (scopedCtx) => {
       if (disposed) return
       scopedCtx.effect(
-        () => installRpcModelGate(scopedCtx, handle, () => config.strictSingleModelLock, defaultsTracker),
-        'dsh-agy-acp: gate 1 rpc',
+        () => installAcpAgentDriver(scopedCtx, driver),
+        'dsh-agy-acp: standalone acp agent driver router',
       )
     })
     gateDisposers.push(() => {

@@ -14,23 +14,15 @@ import {
 import { createAcpProxyTools } from './proxy-definitions.js'
 
 /**
- * Dynamically mounts/unmounts synthetic ACP proxy tools + `NativeToolRegistry` +
- * `tools.restrict({ allow: [] })` on each `agent.ctx` whenever the session selects
- * `agy-acp` (including blank-session pre-Turn-1 toggling before `ToolStep.capture()` runs).
- *
- * Installing `NativeToolRegistry('agy-acp')` via `setRoot` overrides any parent PTC
- * `PtcToolRegistry` so:
- * 1. `ToolStep.capture()` sees ONLY `acp_*` proxy tools (zero `run_code`),
- * 2. `tools:ptc-only` / `tools:sdk` prompt sections automatically stop injecting, and
- * 3. `snapshotAllowedTools()` discovers real `memory_*`, `cordis_*`, `present`, and
- *    `dsh-image-gen` tools BEFORE `restrict({ allow: [] })`, even on PTC profiles.
+ * Dynamically mounts/unmounts zero-execution ACP replay proxy tools (registered under
+ * native DSH tool names + captured MCP tool names) + `NativeToolRegistry` +
+ * `tools.restrict({ allow: [] })` on each `agent.ctx` whenever the session selects `agy-acp`.
  */
 export function installAcpProxyToolRegistry(
   ctx: Context,
   turnBridge: TurnBridgeManager,
   isSessionLocked?: (sessionId: string) => boolean,
 ): () => void {
-  const proxyTools = createAcpProxyTools(turnBridge, ctx)
   const mountedByAgent = new Map<string, () => void>()
   const fallbackRootsByAgent = new Map<string, () => void>()
   const hadRootOverrideByAgent = new Set<string>()
@@ -129,6 +121,7 @@ export function installAcpProxyToolRegistry(
       setCapturedAgentTools(agent.id, captured)
 
       disposers.push(toolsService.restrict({ allow: [] }))
+      const proxyTools = createAcpProxyTools(turnBridge, ctx, captured)
       for (const tool of proxyTools) {
         disposers.push(toolsService.register(tool))
       }
@@ -220,7 +213,6 @@ export function installAcpProxyToolRegistry(
     unmountFor(agent.id, false)
   })
 
-  // Handle any agents already alive if plugin hot-reloaded.
   const agentsService = getOptionalService<{ list?: () => readonly Agent[] }>(ctx, 'agents')
   for (const existing of agentsService?.list?.() ?? []) {
     agentLookup.set(existing.id, existing)

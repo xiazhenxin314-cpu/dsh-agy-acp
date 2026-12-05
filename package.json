@@ -110,7 +110,8 @@
     "build:client": "tsdown --config tsdown.client.config.mjs",
     "build": "pnpm run build:host && pnpm run build:client",
     "test": "node --experimental-strip-types --test tests/**/*.test.ts",
-    "verify": "python3 /home/ubuntu/.agents/skills/dsh-plugin-standard/scripts/verify_dsh_plugin.py ."
+    "verify": "node scripts/check-invariants.mjs",
+    "verify:plugin": "python3 \"${DSH_VERIFY_SCRIPT:-$HOME/.agents/skills/dsh-plugin-standard/scripts/verify_dsh_plugin.py}\" ."
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.1"

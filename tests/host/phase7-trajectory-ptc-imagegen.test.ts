@@ -140,14 +140,14 @@ describe('Module 4 (PTC NativeToolRegistry, <system-reminder>, ./image-gen, prom
     // Under AGY: NativeToolRegistry('agy-acp') overrides PtcToolRegistry -> getAll() & ToolStep have ONLY acp_*, ZERO run_code!
     const agyExposedNames = rootTools.getAll(fakeAgent as any).map((x) => x.name)
     assert.equal(agyExposedNames.includes('run_code'), false)
-    assert.equal(agyExposedNames.includes('acp_read'), true)
-    assert.equal(agyExposedNames.length, 7)
+    assert.equal(agyExposedNames.includes('read'), true)
+    assert.equal(agyExposedNames.length, 12)
 
     // ToolStep.capture(rootTools, fakeAgent) produces ZERO run_code!
     const step = ToolStep.capture(rootTools, fakeAgent as any)
     const capturedDefs = step.declarations
     assert.equal(capturedDefs.some((d) => d.name === 'run_code'), false)
-    assert.equal(capturedDefs.some((d) => d.name === 'acp_execute'), true)
+    assert.equal(capturedDefs.some((d) => d.name === 'bash'), true)
 
     // Meanwhile, McpToolCatalog snapshot BEFORE restrict() found real tools even under PTC!
     const catalog = new McpToolCatalog(facadeCtx as any, {
@@ -168,11 +168,10 @@ describe('Module 4 (PTC NativeToolRegistry, <system-reminder>, ./image-gen, prom
     assert.doesNotThrow(() => rootTools.getAll(fakeAgent as any))
   })
 
-  it('installAntigravityPreStepFilter suppresses runtime context and strips <system-reminder> messages by config', async () => {
+  it('installAntigravityPreStepFilter never suppresses runtimeContext and preserves time-context, AGENTS.md, and user post-prompt reminders', async () => {
     const rootListeners = new Map<string, Array<(...args: any[]) => any>>()
     const agentListeners: Array<{ listener: any; prepend: boolean }> = []
     let suppressCount = 0
-    let unsuppressCount = 0
 
     const agent = {
       id: 'prestep-agent-1',
@@ -182,9 +181,7 @@ describe('Module 4 (PTC NativeToolRegistry, <system-reminder>, ./image-gen, prom
         systemPrompt: {
           suppressRuntimeContext() {
             suppressCount += 1
-            return () => {
-              unsuppressCount += 1
-            }
+            return () => {}
           },
         },
         on(event: string, listener: any, opts?: { prepend?: boolean }) {
@@ -197,7 +194,7 @@ describe('Module 4 (PTC NativeToolRegistry, <system-reminder>, ./image-gen, prom
       },
     }
 
-    const forwardWorkspaceInstructions = createVolatile(false)
+    const forwardWorkspaceInstructions = createVolatile(true)
     const rootCtx = {
       logger: { debug() {}, info() {}, warn() {} },
       agents: { list: () => [agent] },
@@ -210,7 +207,8 @@ describe('Module 4 (PTC NativeToolRegistry, <system-reminder>, ./image-gen, prom
     }
 
     const dispose = installAntigravityPreStepFilter(rootCtx as any, { forwardWorkspaceInstructions } as any)
-    assert.equal(suppressCount, 1)
+    // Never blanket-suppress DSH runtimeContext
+    assert.equal(suppressCount, 0)
 
     const sampleMessages = [
       { role: 'user', content: [{ type: 'text', text: 'Real prompt' }], source: { kind: 'user' } },
@@ -218,6 +216,7 @@ describe('Module 4 (PTC NativeToolRegistry, <system-reminder>, ./image-gen, prom
       { role: 'user', content: [{ type: 'text', text: 'Skill invoke' }], source: { kind: 'skill-invocation' } },
       { role: 'user', content: [{ type: 'text', text: 'Current time' }], source: { kind: 'time-context' } },
       { role: 'user', content: [{ type: 'text', text: 'AGENTS.md' }], source: { kind: 'agent-instructions' } },
+      { role: 'user', content: [{ type: 'text', text: 'Post-user reminder' }], source: { kind: 'custom-post-prompt' } },
     ]
 
     const runPreStep = async (provider: string) => {
@@ -228,56 +227,57 @@ describe('Module 4 (PTC NativeToolRegistry, <system-reminder>, ./image-gen, prom
       )
     }
 
-    // Default forwardWorkspaceInstructions=false strips skill-catalog, skill-invocation, time-context, AND agent-instructions
+    // Default forwardWorkspaceInstructions=true strips ONLY skill-catalog & skill-invocation
     const resDefault = await runPreStep('agy-acp')
-    assert.equal(resDefault.messages.length, 1)
-    assert.equal(resDefault.messages[0].content[0].text, 'Real prompt')
-
-    // With forwardWorkspaceInstructions=true, agent-instructions is preserved while skill/time stay stripped
-    forwardWorkspaceInstructions.set(true)
-    const resForwardWs = await runPreStep('agy-acp')
-    assert.equal(resForwardWs.messages.length, 2)
     assert.deepEqual(
-      resForwardWs.messages.map((m: any) => m.source.kind),
-      ['user', 'agent-instructions'],
+      resDefault.messages.map((m: any) => m.source.kind),
+      ['user', 'time-context', 'agent-instructions', 'custom-post-prompt'],
+    )
+
+    // When forwardWorkspaceInstructions=false, agent-instructions is omitted while time & custom reminders stay
+    forwardWorkspaceInstructions.set(false)
+    const resNoWs = await runPreStep('agy-acp')
+    assert.deepEqual(
+      resNoWs.messages.map((m: any) => m.source.kind),
+      ['user', 'time-context', 'custom-post-prompt'],
     )
 
     // DSH turns pass untouched
     const resDsh = await runPreStep('deepseek')
-    assert.equal(resDsh.messages.length, 5)
-
-    // Switch away clears suppression
-    for (const l of rootListeners.get('session/event') ?? []) {
-      l(agent.session, { type: 'model/selection', data: { provider: 'deepseek', model: 'v4' } })
-    }
-    assert.equal(unsuppressCount, 1)
+    assert.equal(resDsh.messages.length, 6)
     dispose()
   })
 
-  it('buildAcpPromptForTurn drops skill/time/polluting-runtime-context and respects forwardWorkspaceInstructions', () => {
+  it('buildAcpPromptForTurn preserves time-context, AGENTS.md, and co-located user reminders while stripping only polluting runtime-context paragraphs', () => {
     const messages: any[] = [
       { role: 'system', content: [{ type: 'text', text: 'DSH system' }] },
       { role: 'user', content: [{ type: 'text', text: 'Skills' }], source: { kind: 'skill-catalog' } },
-      { role: 'user', content: [{ type: 'text', text: 'Time' }], source: { kind: 'time-context' } },
+      { role: 'user', content: [{ type: 'text', text: 'Current time: 2026-12-05' }], source: { kind: 'time-context' } },
       { role: 'user', content: [{ type: 'text', text: 'Image tools current default provider: chatgpt-sub' }], source: { kind: 'runtime-context' } },
+      {
+        role: 'user',
+        content: [{ type: 'text', text: 'Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\nsandboxPolicy: read-only\n\nUser post-prompt reminder: stay concise.' }],
+        source: { kind: 'runtime-context' },
+      },
       { role: 'user', content: [{ type: 'text', text: 'Workspace AGENTS.md' }], source: { kind: 'agent-instructions' } },
-      { role: 'user', content: [{ type: 'text', text: 'Session-specific note' }], source: { kind: 'runtime-context' } },
       { role: 'user', content: [{ type: 'text', text: 'Hello AGY' }], source: { kind: 'user' } },
     ]
 
-    const defaultPrompt = buildAcpPromptForTurn(messages, 0, false, { forwardWorkspaceInstructions: false })
+    const defaultPrompt = buildAcpPromptForTurn(messages, 0, false)
     const defaultText = defaultPrompt.blocks.map((b: any) => b.text).join('\n')
     assert.equal(defaultText.includes('Skills'), false)
-    assert.equal(defaultText.includes('Time'), false)
+    assert.equal(defaultText.includes('Current time: 2026-12-05'), true)
     assert.equal(defaultText.includes('chatgpt-sub'), false)
-    assert.equal(defaultText.includes('Workspace AGENTS.md'), false)
-    assert.equal(defaultText.includes('Session-specific note'), true)
+    assert.equal(defaultText.includes('sandboxPolicy'), false)
+    assert.equal(defaultText.includes('User post-prompt reminder: stay concise.'), true)
+    assert.equal(defaultText.includes('Workspace AGENTS.md'), true)
     assert.equal(defaultText.includes('Hello AGY'), true)
 
-    const withWs = buildAcpPromptForTurn(messages, 0, false, { forwardWorkspaceInstructions: true })
-    const withWsText = withWs.blocks.map((b: any) => b.text).join('\n')
-    assert.equal(withWsText.includes('Workspace AGENTS.md'), true)
-    assert.equal(withWsText.includes('chatgpt-sub'), false)
+    const withoutWs = buildAcpPromptForTurn(messages, 0, false, { forwardWorkspaceInstructions: false })
+    const withoutWsText = withoutWs.blocks.map((b: any) => b.text).join('\n')
+    assert.equal(withoutWsText.includes('Workspace AGENTS.md'), false)
+    assert.equal(withoutWsText.includes('Current time: 2026-12-05'), true)
+    assert.equal(withoutWsText.includes('User post-prompt reminder: stay concise.'), true)
   })
 
   it('exposes ./image-gen tools only when enabled, transcodes image attachments via readImage, and gates chatgpt-sub guidance', async (t) => {

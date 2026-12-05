@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { dirname, resolve } from 'node:path'
 import { setImmediate as drain } from 'node:timers/promises'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import { Window } from 'happy-dom'
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import ts from 'typescript'
+import { modelSelectorCss } from '../../src/client/features/model-selector/styles.ts'
 import { createFixture, createNavigation, findAllElements, findElement, status, type Element } from './bundle-fixture.ts'
 
 const code = await readFile(new URL('../../lib/client.js', import.meta.url), 'utf8')
@@ -376,8 +385,9 @@ test('Module 3: workbench right sidebar degrades gracefully without sidebarRight
   const treeText = collectText(populatedTree)
   assert.match(treeText, /Phase 7 Swarm/)
   assert.match(treeText, /worker-1/)
-  assert.match(treeText, /workbench\.imagesCount/)
-  assert.equal(findAllElements(populatedTree, el => typeof el.props.className === 'string' && el.props.className.includes('agy-wb-node-card')).length, 2)
+  assert.match(treeText, /Background Tasks & Outputs/)
+  assert.match(treeText, /snap\.png/)
+  assert.equal(findAllElements(populatedTree, el => el.props['data-tg-card'] === 'true').length, 3)
 })
 
 test('Module 3 & 4: AcpOtherCard renders subagent/swarm/images/resources, Settings shows 3 submodules + forwardWorkspaceInstructions, and surface CSS hides PTC badge', async t => {
@@ -395,35 +405,8 @@ test('Module 3 & 4: AcpOtherCard renders subagent/swarm/images/resources, Settin
   assert.match(cssJoined, /html\[data-agy-engine="agy-acp"\]/)
   assert.match(cssJoined, /@deepseek-ai\/dsh-client-ui-agent-preset/)
 
-  // AcpOtherCard renders invoke_subagent + image + resource_link
-  const otherCard = [...fixture.registrations].find(r => r.options.name === 'tool.call.toolview' && r.options.key === 'acp_other')!
-  const opened: string[] = []
-  const cardTree = renderTree(() => otherCard.render({
-    phase: 'result',
-    toolName: 'acp_other',
-    t: (k: string) => k,
-    openFile: (p: string) => opened.push(p),
-    loadImage: () => 'blob:mock-img',
-    block: {
-      args: { value: () => undefined, textPrefix: () => undefined },
-      content: [
-        { type: 'image', attachment: { attachmentId: 'att-1', mediaType: 'image/png' } },
-      ],
-      meta: {
-        toolName: 'invoke_subagent',
-        title: 'Run verifier',
-        status: 'completed',
-        kind: 'other',
-        rawInput: { subagentType: 'verifier', task: 'Check build' },
-        images: [{ savedPath: '/tmp/out.png', mimeType: 'image/png', name: 'out.png' }],
-        resources: [{ uri: 'file:///tmp/report.md', title: 'Report', path: '/tmp/report.md' }],
-      },
-    },
-  }))
-  const cardText = collectText(cardTree)
-  assert.match(cardText, /subagent · verifier/)
-  assert.match(cardText, /Check build/)
-  assert.match(cardText, /Report/)
+  // Native tool rendering: no custom acp_other toolview overrides native DSH tool cards
+  assert.equal([...fixture.registrations].some(r => r.options.name === 'tool.call.toolview' && r.options.key === 'acp_other'), false)
 
   // Settings tab shows 3 new submodule rows and forwardWorkspaceInstructions switch
   const settingsTab = [...fixture.registrations].find(r => r.options.name === 'settings.section')!
@@ -469,10 +452,13 @@ test('Module 5: switchEngine refreshes status (no stale cache), preserves valid 
   const fixture = createFixture(
     services,
     staleStatus,
-    async (path) => {
+    async (path, init) => {
       if (path === '/api/agy-acp/status') {
         fetchCount += 1
         return { ok: true, status: 200, json: async () => (fetchCount === 1 ? staleStatus : freshStatus) }
+      }
+      if (path === '/api/agy-acp/session-engine' && init.method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
       }
       return { ok: false, status: 404, json: async () => ({}) }
     },
@@ -490,11 +476,241 @@ test('Module 5: switchEngine refreshes status (no stale cache), preserves valid 
   click()
   await drain()
 
-  // switchEngine MUST call refreshStatus() (fetchCount === 2) and fall back to fresh model + defaultEffort
+  // switchEngine MUST call refreshStatus() (fetchCount === 2) and post fresh model + defaultEffort via /api/agy-acp/session-engine
   assert.equal(fetchCount, 2)
-  assert.deepEqual(structuredClone(calls), [[
-    'select',
-    'source',
-    { provider: 'agy-acp', model: 'gemini-4-hydrogen-high', reasoningEffort: 'medium' },
-  ]])
+  assert.deepEqual(structuredClone(calls), [])
+  const enginePost = fixture.requests.find(r => r.path === '/api/agy-acp/session-engine' && r.method === 'POST')
+  assert.ok(enginePost)
+  assert.deepEqual(JSON.parse(enginePost.body ?? '{}'), {
+    sessionId: 'source',
+    engine: 'agy-acp',
+    model: 'gemini-4-hydrogen-high',
+    reasoningEffort: 'medium',
+  })
+})
+
+function loadClientModule<T = Record<string, unknown>>(relPathFromRepo: string): T {
+  const __dirname = dirname(fileURLToPath(import.meta.url))
+  const repoRoot = resolve(__dirname, '../..')
+  const baseRequire = createRequire(import.meta.url)
+  const cache = new Map<string, { exports: unknown }>()
+  function resolveModulePath(fromFile: string, specifier: string): string {
+    if (!specifier.startsWith('.')) return specifier
+    const raw = resolve(dirname(fromFile), specifier)
+    for (const candidate of [raw, raw.replace(/\.js$/, '.ts'), raw.replace(/\.js$/, '.tsx'), `${raw}.ts`, `${raw}.tsx`]) {
+      try { readFileSync(candidate, 'utf8'); return candidate } catch { /* next */ }
+    }
+    return raw
+  }
+  function loadFile(absPath: string): unknown {
+    const cached = cache.get(absPath)
+    if (cached) return cached.exports
+    const source = readFileSync(absPath, 'utf8')
+    const transpiled = ts.transpileModule(source, {
+      fileName: absPath,
+      compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+    })
+    const mod = { exports: {} as unknown }
+    cache.set(absPath, mod)
+    const localRequire = (specifier: string) => specifier.startsWith('.') ? loadFile(resolveModulePath(absPath, specifier)) : baseRequire(specifier)
+    new Function('require', 'module', 'exports', transpiled.outputText)(localRequire, mod, mod.exports)
+    return mod.exports
+  }
+  return loadFile(resolve(repoRoot, relPathFromRepo)) as T
+}
+
+function createPickerDomEnv() {
+  const win = new Window({ url: 'https://localhost:3080/' })
+  const prev = new Map<string, PropertyDescriptor | undefined>()
+  const keys = ['IS_REACT_ACT_ENVIRONMENT', 'window', 'document', 'navigator', 'Node', 'Element', 'HTMLElement', 'SVGElement', 'KeyboardEvent', 'Event'] as const
+  for (const key of keys) prev.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+  const assign = (k: string, v: unknown) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+  assign('IS_REACT_ACT_ENVIRONMENT', true)
+  assign('window', win)
+  assign('document', win.document)
+  assign('navigator', win.navigator)
+  assign('Node', win.Node)
+  assign('Element', win.Element)
+  assign('HTMLElement', win.HTMLElement)
+  assign('SVGElement', win.SVGElement)
+  assign('KeyboardEvent', win.KeyboardEvent)
+  assign('Event', win.Event)
+  const roots: Root[] = []
+  return {
+    win,
+    mount(node: React.ReactNode) {
+      const container = win.document.createElement('div')
+      win.document.body.appendChild(container)
+      const root = createRoot(container as unknown as globalThis.Element)
+      roots.push(root)
+      act(() => { root.render(node) })
+      return { container, root }
+    },
+    cleanup() {
+      for (const root of roots) act(() => { root.unmount() })
+      for (const [k, d] of prev) {
+        if (d) Object.defineProperty(globalThis, k, d)
+        else Reflect.deleteProperty(globalThis, k)
+      }
+      win.close()
+    },
+  }
+}
+
+test('AgyModelPicker renders only in agy-acp, switches models & efforts with instant defaultAgySelection sync, and disables on strict lock', async t => {
+  const { load, renderTree } = createStatefulHarness()
+  const multiModelsStatus = {
+    ...status,
+    availableAgyModels: [
+      {
+        id: 'gemini-3-pro',
+        name: 'Gemini 3 Pro',
+        contextWindow: 1_048_576,
+        efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+        defaultEffort: 'low',
+      },
+      {
+        id: 'claude-4-sonnet',
+        name: 'Claude 4 Sonnet',
+        contextWindow: 200_000,
+        efforts: [{ id: 'medium', name: 'Medium' }, { id: 'max', name: 'Max' }],
+        defaultEffort: 'medium',
+      },
+    ],
+    defaultAgySelection: { provider: 'agy-acp', model: 'gemini-3-pro', reasoningEffort: 'low' },
+  }
+
+  // 1. Built bundle slot conversation.input.right hides in dsh and renders in agy-acp
+  const { services, sourceProjection } = createNavigation(false)
+  const slotFix = createFixture(services, multiModelsStatus)
+  t.after(slotFix.stop)
+  load(slotFix.globals).apply(slotFix.context)
+  await drain()
+
+  const rightSlot = [...slotFix.registrations].find(r => r.options.name === 'conversation.input.right')
+  assert.ok(rightSlot)
+  const dshTree = renderTree(() => rightSlot.render({
+    sessionId: 'source',
+    t: (k: string) => k,
+    useProjection: () => ({ locked: false, family: 'dsh', lockedProvider: null, lockedModel: null, strictSingleModelLock: false, cordisEnabled: false }),
+  }))
+  assert.equal(findElement(dshTree, el => el.props['data-agy-model-picker'] === 'true'), undefined)
+
+  const agyTree = renderTree(() => rightSlot.render({
+    sessionId: 'source',
+    t: (k: string) => k,
+    useProjection: () => ({ locked: false, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini-3-pro', strictSingleModelLock: false, cordisEnabled: false }),
+  }))
+  assert.ok(findElement(agyTree, el => el.props['data-agy-model-picker'] === 'true'))
+  void sourceProjection
+
+  // 2. Real DOM mount via happy-dom verifies model + effort switching, keyboard Escape, rollback, and strictSingleModelLock
+  const dom = createPickerDomEnv()
+  t.after(dom.cleanup)
+  const { AgyModelPicker } = loadClientModule<{ AgyModelPicker: React.FC<Record<string, unknown>> }>('src/client/features/model-selector/AgyModelPicker.tsx')
+
+  let currentSnap: Record<string, unknown> = {
+    sessionId: 'source',
+    family: 'agy-acp',
+    runtime: {
+      locked: false,
+      family: 'agy-acp',
+      lockedProvider: 'agy-acp',
+      lockedModel: null,
+      strictSingleModelLock: false,
+      cordisEnabled: false,
+    },
+    status: structuredClone(multiModelsStatus),
+    error: undefined,
+  }
+  const listeners = new Set<() => void>()
+  const selectCalls: Array<[string, string, string | undefined]> = []
+  let failNextSelect = false
+  const engine = {
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+    getSnapshot: () => currentSnap,
+    selectAgyModel: async (sessionId: string, model: string, reasoningEffort?: string) => {
+      selectCalls.push([sessionId, model, reasoningEffort])
+      if (failNextSelect) {
+        currentSnap = { ...currentSnap, error: 'engine.switchFailed' }
+        for (const fn of listeners) fn()
+        return false
+      }
+      const prevStatus = currentSnap.status as typeof multiModelsStatus
+      const prevRuntime = currentSnap.runtime as Record<string, unknown>
+      currentSnap = {
+        ...currentSnap,
+        error: undefined,
+        status: { ...prevStatus, defaultAgySelection: { provider: 'agy-acp', model, ...(reasoningEffort ? { reasoningEffort } : {}) } },
+        runtime: { ...prevRuntime, lockedModel: model, reasoningEffort: reasoningEffort ?? null },
+      }
+      for (const fn of listeners) fn()
+      return true
+    },
+  }
+
+  const { container, root } = dom.mount(React.createElement(AgyModelPicker, { sessionId: 'source', engine, t: (k: string) => k }))
+  const trigger = container.querySelector('button.agy-acp-model-trigger') as unknown as HTMLButtonElement
+  assert.ok(trigger)
+  assert.match(trigger.textContent ?? '', /Gemini 3 Pro/)
+  assert.match(trigger.textContent ?? '', /Low/)
+
+  // Open via ArrowDown, switch to Claude 4 Sonnet, then click Max effort chip
+  await act(async () => {
+    trigger.dispatchEvent(new dom.win.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }) as unknown as Event)
+    await drain()
+  })
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+
+  const claudeBtn = container.querySelector('button[data-model-id="claude-4-sonnet"]') as unknown as HTMLButtonElement
+  assert.ok(claudeBtn)
+  await act(async () => {
+    claudeBtn.click()
+    await drain()
+  })
+  assert.deepEqual(selectCalls[0], ['source', 'claude-4-sonnet', 'medium'])
+  assert.match(trigger.textContent ?? '', /Claude 4 Sonnet/)
+  assert.match(trigger.textContent ?? '', /Medium/)
+
+  const maxChip = container.querySelector('button[data-effort-id="max"]') as unknown as HTMLButtonElement
+  assert.ok(maxChip)
+  await act(async () => {
+    maxChip.click()
+    await drain()
+  })
+  assert.deepEqual(selectCalls[1], ['source', 'claude-4-sonnet', 'max'])
+  assert.match(trigger.textContent ?? '', /Max/)
+
+  // Failed switch displays error inline
+  failNextSelect = true
+  const lowOrMed = container.querySelector('button[data-effort-id="medium"]') as unknown as HTMLButtonElement
+  await act(async () => {
+    lowOrMed.click()
+    await drain()
+  })
+  assert.equal(container.querySelector('.agy-acp-model-error')?.textContent, 'engine.switchFailed')
+
+  // Escape closes popover and returns focus to trigger
+  await act(async () => {
+    dom.win.document.dispatchEvent(new dom.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }) as unknown as Event)
+    await drain()
+  })
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  assert.equal(dom.win.document.activeElement, trigger)
+
+  // Strict single-model lock disables picker & closes popover
+  act(() => {
+    currentSnap = {
+      ...currentSnap,
+      runtime: { ...(currentSnap.runtime as object), locked: true, strictSingleModelLock: true },
+    }
+    for (const fn of listeners) fn()
+    root.render(React.createElement(AgyModelPicker, { sessionId: 'source', engine, t: (k: string) => k }))
+  })
+  assert.equal(trigger.disabled, true)
+  assert.equal(trigger.getAttribute('data-locked'), 'true')
+
+  // Verify modelSelectorCss hides stock conversation.input.model in Antigravity mode while keeping [data-model-menu] rules
+  assert.match(modelSelectorCss, /html\[data-agy-engine="agy-acp"\] \[data-slot="conversation\.input\.model"\]/)
+  assert.match(modelSelectorCss, /\[data-slot="conversation\.input\.right"\]:has\(\[data-agy-model-picker\]\) ~ \[data-slot="conversation\.input\.model"\]/)
 })

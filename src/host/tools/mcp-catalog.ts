@@ -47,7 +47,8 @@ const EXCLUDED_TOOL_SET = new Set<string>(EXCLUDED_MCP_TOOL_NAMES)
 const capturedAgentTools = new Map<string, ReadonlyMap<string, ToolDefinition>>()
 
 export function isAllowedMcpToolName(name: string): boolean {
-  return ALLOWED_TOOL_SET.has(name) && !EXCLUDED_TOOL_SET.has(name)
+  if (!name || !name.trim()) return false
+  return !EXCLUDED_TOOL_SET.has(name)
 }
 
 export function setCapturedAgentTools(agentId: string, tools: ReadonlyMap<string, ToolDefinition>): void {

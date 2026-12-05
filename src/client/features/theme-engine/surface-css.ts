@@ -7,6 +7,12 @@
  */
 export const surfaceCss = `
 /* ── Optical top-edge specular hairline & subtle conversation ambient wash (theme-gated) ── */
+html[data-agy-theme-transitioning="true"] *,
+html[data-agy-theme-transitioning="true"] *::before,
+html[data-agy-theme-transitioning="true"] *::after {
+  transition-duration: 0ms !important;
+}
+
 html[data-agy-theme]::after {
   content: "";
   position: fixed;
@@ -52,6 +58,7 @@ html[data-agy-engine="agy-acp"] [data-slot="conversation.session.header.actions"
 }
 
 html[data-agy-theme] .agy-acp-hero-aurora {
+  contain: layout paint style;
   position: absolute;
   inset: 0;
   z-index: 0;

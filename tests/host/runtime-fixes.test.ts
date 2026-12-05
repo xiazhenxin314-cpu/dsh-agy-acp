@@ -53,12 +53,12 @@ describe('host code-review regression fixes', () => {
 
     const dispose = installAcpProxyToolRegistry(fakeCtx as any, {} as any)
     assert.deepEqual(restricted, [{ allow: [] }])
-    assert.equal(registered.length, 7)
+    assert.equal(registered.length, 10)
 
     // Toggle back to DSH before Turn 1 and confirm agent effect + tools + restriction all dispose.
     bus.get('session/event')?.(agent.session, { type: 'model/selection', data: { provider: 'deepseek', model: 'v4' } })
     assert.equal(restrictionDisposed, 1)
-    assert.equal(toolDisposed, 7)
+    assert.equal(toolDisposed, 10)
     assert.equal(agentEffectDisposed, 1)
 
     dispose()
@@ -125,7 +125,7 @@ describe('host code-review regression fixes', () => {
 
   it('host plugin inject declares only real Cordis services and activates cleanly with optional services deferred', async () => {
     assert.equal(Array.isArray(inject), true)
-    assert.deepEqual([...inject], ['llm', 'agents', 'sessionProjections'])
+    assert.deepEqual([...inject], ['agents', 'sessionProjections'])
     assert.equal((inject as readonly string[]).includes('required'), false)
     assert.equal((inject as readonly string[]).includes('optional'), false)
 
@@ -175,7 +175,7 @@ describe('host code-review regression fixes', () => {
     apply(fakeCtx as any, { agyBin: '/nonexistent/agy', strictSingleModelLock: false } as any)
     await new Promise((resolve) => setTimeout(resolve, 20))
 
-    assert.equal(registeredAdapters, 1)
+    assert.equal(registeredAdapters, 0)
     assert.equal(registeredProjectionKeys.length, 2)
     assert.deepEqual(registeredProjectionKeys.sort(), ['agyAcpRuntime', 'agyAcpTelemetry'])
     assert.equal(

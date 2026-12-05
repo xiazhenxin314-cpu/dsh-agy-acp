@@ -1,26 +1,14 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
-import { ACP_PROXY_TOOL_NAMES, type AcpProxyToolName } from '../../../shared/constants.js'
-import { AcpReadCard } from '../../features/acp-tool-cards/AcpReadCard.js'
-import { AcpEditCard } from '../../features/acp-tool-cards/AcpEditCard.js'
-import { AcpExecuteCard } from '../../features/acp-tool-cards/AcpExecuteCard.js'
-import { AcpOtherCard } from '../../features/acp-tool-cards/AcpOtherCard.js'
-import { LOCALE_NS } from '../../messages.js'
+import { registerChatFileMentions } from '../../features/chat-file-mentions/register.js'
 
-const cards = {
-  acp_read: AcpReadCard, acp_edit: AcpEditCard, acp_execute: AcpExecuteCard,
-  acp_search: AcpOtherCard, acp_fetch: AcpOtherCard, acp_think: AcpOtherCard, acp_other: AcpOtherCard,
-} satisfies Record<AcpProxyToolName, typeof AcpOtherCard>
-
-export function registerToolSlot(ctx: Context) {
-  ctx.slots.inject('tool.call.toolview', function* () {
-    for (const key of ACP_PROXY_TOOL_NAMES) {
-      try {
-        yield ctx.slots.register({ name: 'tool.call.toolview', key, locale: LOCALE_NS }, cards[key])
-      } catch (error) {
-        // A conflicting occupant for one keyed slot must not retire the other keys.
-        ctx.logger.warn(`agy-acp: could not register ${key}: ${String(error)}`)
-      }
-    }
-  })
+/**
+ * Conversation chat slot wiring:
+ * - ACP & MCP tools now emit native DSH tool names, native arguments, and native
+ *   `presentationMeta` (`path`, `cwd`, `diffs`, `exitCode`), so DSH's own
+ *   `dsh-client-ui-tool` views and `GenericToolCard` render them with 100% native parity.
+ * - Registers the `chatFileMentions` wrapper so file paths and `file://` URIs in AGY
+ *   assistant prose are clickable with native file context menus.
+ */
+export function registerToolSlot(ctx: Context): void {
+  registerChatFileMentions(ctx)
 }
