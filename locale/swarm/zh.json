@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP 子代理与 Swarm 看板",
+    "description": "在 DSH 右侧栏提供统一的 AGY 运行台页签，用于实时查看内置子代理、Swarm 公告板、成员花名册、对话转写与产出图片。"
+  }
+}

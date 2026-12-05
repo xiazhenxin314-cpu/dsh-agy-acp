@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP image-gen",
+    "description": "Bridges DSH image generation tools (dsh-image-gen) to AGY ACP over loopback MCP across PTC and non-PTC profiles, with attachment image encoding and symmetric prompt guidance."
+  }
+}

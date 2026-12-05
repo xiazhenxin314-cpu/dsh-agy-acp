@@ -51,4 +51,41 @@ export const toolCardCss = `
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 13%, transparent);
 }
 .agy-acp-tool-diff [data-change="gap"] { color: var(--dsw-alias-label-tertiary); }
+.agy-acp-tool-summary {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0;
+}
+.agy-acp-tool-badge {
+  flex: none; padding: 1px 7px; border-radius: 999px; corner-shape: round;
+  font-size: 11px; font-weight: 600;
+  background: color-mix(in srgb, var(--dsw-alias-link) 12%, transparent);
+  color: var(--dsw-alias-link);
+}
+.agy-acp-tool-summary-text {
+  color: var(--dsw-alias-label-secondary); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.agy-acp-tool-images {
+  display: flex; flex-wrap: wrap; gap: 8px; min-width: 0;
+}
+.agy-acp-tool-thumb-btn {
+  padding: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; corner-shape: round;
+  background: var(--dsw-alias-bg-layer-2); overflow: hidden; cursor: pointer;
+}
+.agy-acp-tool-thumb-btn:disabled { cursor: default; }
+.agy-acp-tool-thumb-btn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
+.agy-acp-tool-thumb {
+  display: block; max-width: 180px; max-height: 128px; object-fit: cover;
+}
+.agy-acp-tool-resources {
+  display: flex; flex-wrap: wrap; gap: 6px; min-width: 0;
+}
+.agy-acp-tool-resource-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 2px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; corner-shape: round;
+  background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-link);
+  font: inherit; font-size: 11px; text-decoration: none; cursor: pointer;
+}
+span.agy-acp-tool-resource-chip { color: var(--dsw-alias-label-secondary); cursor: default; }
+.agy-acp-tool-resource-mime {
+  color: var(--dsw-alias-label-tertiary); font-size: 10px;
+}
 `

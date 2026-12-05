@@ -38,6 +38,47 @@ function toAcpBlocksFromUserMessage(blocks: readonly DshContentBlock[]): AcpCont
   return out
 }
 
+const ALWAYS_DROPPED_USER_SOURCE_KINDS = new Set([
+  'skill-catalog',
+  'skill-invocation',
+  'time-context',
+])
+
+const POLLUTING_RUNTIME_CONTEXT_MARKERS = [
+  'Image tools current default provider',
+  'sandboxPolicy',
+  'approvalPolicy',
+  'dsh-image-gen',
+  'Available plugin CLIs',
+  'webSurface',
+]
+
+export interface BuildAcpPromptOptions {
+  readonly forwardWorkspaceInstructions?: boolean
+}
+
+function isNonPollutingRuntimeContext(msg: RequestMessage): boolean {
+  const text = renderDshContentToText(msg.content)
+  if (!text.trim()) return false
+  return !POLLUTING_RUNTIME_CONTEXT_MARKERS.some((marker) => text.includes(marker))
+}
+
+function isEligibleForAcp(
+  msg: RequestMessage,
+  forwardWorkspaceInstructions: boolean,
+): boolean {
+  if (msg.role === 'system') return false
+  if (msg.role !== 'user') return true
+
+  const source = (msg as unknown as { source?: { kind?: unknown } }).source
+  const kind = typeof source?.kind === 'string' ? source.kind : undefined
+  if (kind === undefined || kind === 'user' || kind === 'followup') return true
+  if (ALWAYS_DROPPED_USER_SOURCE_KINDS.has(kind)) return false
+  if (kind === 'agent-instructions') return forwardWorkspaceInstructions
+  if (kind === 'runtime-context') return isNonPollutingRuntimeContext(msg)
+  return true
+}
+
 /**
  * Derive the incremental ACP prompt blocks for a session turn without duplicating
  * history already held by the stateful ACP session.
@@ -49,9 +90,11 @@ export function buildAcpPromptForTurn(
   messages: readonly RequestMessage[],
   syncedMessageCount: number,
   isFreshAcpSession: boolean,
+  options: BuildAcpPromptOptions = {},
 ): { blocks: AcpContentBlock[]; nextSyncedCount: number } {
-  // Ignore leading system message (ACP agent uses its own system instructions).
-  const nonSystem = messages.filter((m) => m.role !== 'system')
+  const forwardWorkspaceInstructions = options.forwardWorkspaceInstructions === true
+  // Ignore leading system message and unbridged DSH <system-reminder> injections.
+  const nonSystem = messages.filter((m) => isEligibleForAcp(m, forwardWorkspaceInstructions))
   const startIndex = isFreshAcpSession ? 0 : Math.min(syncedMessageCount, nonSystem.length)
   const slice = nonSystem.slice(startIndex)
 

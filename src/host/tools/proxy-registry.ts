@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import type { TurnBridgeManager } from '../acp/turn-bridge.js'
 import { getOptionalService } from '../service-lookup.js'
@@ -13,20 +14,26 @@ import {
 import { createAcpProxyTools } from './proxy-definitions.js'
 
 /**
- * Dynamically mounts/unmounts synthetic ACP proxy tools + `tools.restrict({ allow: [] })`
- * on each `agent.ctx` whenever the session selects `agy-acp` (including blank-session
- * pre-Turn-1 toggling before `ToolStep.capture()` runs).
+ * Dynamically mounts/unmounts synthetic ACP proxy tools + `NativeToolRegistry` +
+ * `tools.restrict({ allow: [] })` on each `agent.ctx` whenever the session selects
+ * `agy-acp` (including blank-session pre-Turn-1 toggling before `ToolStep.capture()` runs).
  *
- * Snapshots whitelisted DSH tools (`memory_*`, `cordis_*`, `present`, never `run_code`)
- * BEFORE restricting `agent.ctx.tools` so the MCP bridge can invoke them.
+ * Installing `NativeToolRegistry('agy-acp')` via `setRoot` overrides any parent PTC
+ * `PtcToolRegistry` so:
+ * 1. `ToolStep.capture()` sees ONLY `acp_*` proxy tools (zero `run_code`),
+ * 2. `tools:ptc-only` / `tools:sdk` prompt sections automatically stop injecting, and
+ * 3. `snapshotAllowedTools()` discovers real `memory_*`, `cordis_*`, `present`, and
+ *    `dsh-image-gen` tools BEFORE `restrict({ allow: [] })`, even on PTC profiles.
  */
 export function installAcpProxyToolRegistry(
   ctx: Context,
   turnBridge: TurnBridgeManager,
   isSessionLocked?: (sessionId: string) => boolean,
 ): () => void {
-  const proxyTools = createAcpProxyTools(turnBridge)
+  const proxyTools = createAcpProxyTools(turnBridge, ctx)
   const mountedByAgent = new Map<string, () => void>()
+  const fallbackRootsByAgent = new Map<string, () => void>()
+  const hadRootOverrideByAgent = new Set<string>()
   const agentLookup = new Map<string, Agent>()
   let syncDepth = 0
 
@@ -44,7 +51,39 @@ export function installAcpProxyToolRegistry(
     return true
   }
 
-  const unmountFor = (sessionId: string): void => {
+  const clearFallbackRoot = (sessionId: string): void => {
+    const disposeFallback = fallbackRootsByAgent.get(sessionId)
+    if (!disposeFallback) return
+    fallbackRootsByAgent.delete(sessionId)
+    syncDepth += 1
+    try {
+      disposeFallback()
+    } catch {
+      // ignore if agent.ctx already tore down
+    } finally {
+      syncDepth -= 1
+    }
+  }
+
+  const restoreFallbackRoot = (sessionId: string): void => {
+    if (!hadRootOverrideByAgent.has(sessionId)) return
+    const agent = agentLookup.get(sessionId)
+    if (!agent) return
+    const toolsService = getOptionalService<Context['tools'] & ToolsServiceLike>(agent.ctx, 'tools')
+    if (!toolsService || typeof toolsService.setRoot !== 'function') return
+    clearFallbackRoot(sessionId)
+    syncDepth += 1
+    try {
+      const disposeFallback = toolsService.setRoot(new NativeToolRegistry('dsh-restored'))
+      fallbackRootsByAgent.set(sessionId, disposeFallback)
+    } catch {
+      // ignore if agent.ctx is tearing down or already owns another root
+    } finally {
+      syncDepth -= 1
+    }
+  }
+
+  const unmountFor = (sessionId: string, restoreFallback = false): void => {
     clearCapturedAgentTools(sessionId)
     const dispose = mountedByAgent.get(sessionId)
     if (dispose) {
@@ -56,6 +95,11 @@ export function installAcpProxyToolRegistry(
         syncDepth -= 1
       }
     }
+    if (restoreFallback) {
+      restoreFallbackRoot(sessionId)
+    } else {
+      clearFallbackRoot(sessionId)
+    }
   }
 
   const syncForAgent = (agent: Agent, provider: string | undefined): void => {
@@ -64,20 +108,26 @@ export function installAcpProxyToolRegistry(
     if (wantsProxy === isMounted) return
 
     if (!wantsProxy) {
-      unmountFor(agent.id)
+      unmountFor(agent.id, true)
       return
     }
 
     const toolsService = getOptionalService<Context['tools'] & ToolsServiceLike>(agent.ctx, 'tools')
     if (!toolsService) return
 
-    const rootTools = getOptionalService<ToolsServiceLike>(ctx, 'tools')
-    const captured = snapshotAllowedTools(toolsService, rootTools, agent)
-    setCapturedAgentTools(agent.id, captured)
+    clearFallbackRoot(agent.id)
 
     const disposers: Array<() => void> = []
     syncDepth += 1
     try {
+      if (typeof toolsService.setRoot === 'function') {
+        disposers.push(toolsService.setRoot(new NativeToolRegistry('agy-acp')))
+        hadRootOverrideByAgent.add(agent.id)
+      }
+      const rootTools = getOptionalService<ToolsServiceLike>(ctx, 'tools')
+      const captured = snapshotAllowedTools(toolsService, rootTools, agent)
+      setCapturedAgentTools(agent.id, captured)
+
       disposers.push(toolsService.restrict({ allow: [] }))
       for (const tool of proxyTools) {
         disposers.push(toolsService.register(tool))
@@ -91,6 +141,7 @@ export function installAcpProxyToolRegistry(
           // ignore rollback error
         }
       }
+      restoreFallbackRoot(agent.id)
       ctx.logger.warn(`dsh-agy-acp: failed to mount proxy tools for agent "${agent.id}":`, err)
       return
     } finally {
@@ -155,7 +206,7 @@ export function installAcpProxyToolRegistry(
         if (!mountedByAgent.has(agent.id)) continue
         if (resolveInitialProvider(agent) !== AGY_PROVIDER_ID) continue
         if (!isAgentUnlocked(agent)) continue
-        unmountFor(agent.id)
+        unmountFor(agent.id, false)
         syncForAgent(agent, AGY_PROVIDER_ID)
       }
     } finally {
@@ -165,7 +216,8 @@ export function installAcpProxyToolRegistry(
 
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => {
     agentLookup.delete(agent.id)
-    unmountFor(agent.id)
+    hadRootOverrideByAgent.delete(agent.id)
+    unmountFor(agent.id, false)
   })
 
   // Handle any agents already alive if plugin hot-reloaded.
@@ -181,8 +233,12 @@ export function installAcpProxyToolRegistry(
     offToolsChange()
     offDisposed()
     for (const sessionId of [...mountedByAgent.keys()]) {
-      unmountFor(sessionId)
+      unmountFor(sessionId, false)
     }
+    for (const sessionId of [...fallbackRootsByAgent.keys()]) {
+      clearFallbackRoot(sessionId)
+    }
+    hadRootOverrideByAgent.clear()
     agentLookup.clear()
   }
 }

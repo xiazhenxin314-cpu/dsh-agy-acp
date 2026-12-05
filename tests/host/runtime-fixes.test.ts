@@ -132,7 +132,7 @@ describe('host code-review regression fixes', () => {
     const injectedServices: string[][] = []
     const effectTeardowns: Array<() => void> = []
     let registeredAdapters = 0
-    let registeredProjections = 0
+    const registeredProjectionKeys: string[] = []
 
     const fakeCtx = {
       logger: { debug() {}, info() {}, warn() {}, error() {} },
@@ -160,8 +160,8 @@ describe('host code-review regression fixes', () => {
       },
       agents: { list: () => [] },
       sessionProjections: {
-        async register() {
-          registeredProjections += 1
+        async register(def: { key: string }) {
+          registeredProjectionKeys.push(def.key)
           return {
             async get() {
               return undefined
@@ -176,7 +176,8 @@ describe('host code-review regression fixes', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
 
     assert.equal(registeredAdapters, 1)
-    assert.equal(registeredProjections, 1)
+    assert.equal(registeredProjectionKeys.length, 2)
+    assert.deepEqual(registeredProjectionKeys.sort(), ['agyAcpRuntime', 'agyAcpTelemetry'])
     assert.equal(
       injectedServices.some((deps) => deps.includes('webServer')),
       true,

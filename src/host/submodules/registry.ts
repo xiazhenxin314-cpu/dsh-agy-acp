@@ -1,6 +1,6 @@
 import type { AgySubmodulesStatus } from '../../shared/contracts.js'
 
-export type SubmoduleKind = 'memory' | 'cordis' | 'present'
+export type SubmoduleKind = 'memory' | 'cordis' | 'present' | 'image-gen' | 'telemetry' | 'swarm'
 
 export interface CapturedPromptSections {
   readonly soul: string | null
@@ -27,7 +27,8 @@ function normalizeSectionText(value: string | null | undefined): string | null {
 
 /**
  * Concurrency-safe in-process registry shared by `@xiaoxia/dsh-agy-acp` and its
- * optional subpath plugins (`./memory`, `./cordis`, `./present`).
+ * optional subpath plugins (`./memory`, `./cordis`, `./present`, `./image-gen`,
+ * `./telemetry`, `./swarm`).
  *
  * Tracks reference-counted plugin activation, per-agent captured `deployment:soul`
  * and `deployment:memory` prompt sections, per-session `cordisEnabled` overrides,
@@ -38,6 +39,9 @@ export class SubmoduleRegistry {
     memory: 0,
     cordis: 0,
     present: 0,
+    'image-gen': 0,
+    telemetry: 0,
+    swarm: 0,
   }
   private readonly promptSections = new Map<string, CapturedPromptSections>()
   private readonly sessionCordisOverrides = new Map<string, boolean>()
@@ -72,12 +76,15 @@ export class SubmoduleRegistry {
     return this.pluginCounts[kind] > 0
   }
 
-  /** Snapshot of all optional MCP subpath plugin activation flags. */
+  /** Snapshot of all optional subpath plugin activation flags. */
   getSubmodulesStatus(): AgySubmodulesStatus {
     return {
       memoryPluginEnabled: this.pluginCounts.memory > 0,
       cordisPluginEnabled: this.pluginCounts.cordis > 0,
       presentPluginEnabled: this.pluginCounts.present > 0,
+      imageGenPluginEnabled: this.pluginCounts['image-gen'] > 0,
+      telemetryPluginEnabled: this.pluginCounts.telemetry > 0,
+      swarmPluginEnabled: this.pluginCounts.swarm > 0,
     }
   }
 
@@ -196,6 +203,18 @@ export function isCordisPluginEnabled(): boolean {
 
 export function isPresentPluginEnabled(): boolean {
   return submoduleRegistry.isPluginEnabled('present')
+}
+
+export function isImageGenPluginEnabled(): boolean {
+  return submoduleRegistry.isPluginEnabled('image-gen')
+}
+
+export function isTelemetryPluginEnabled(): boolean {
+  return submoduleRegistry.isPluginEnabled('telemetry')
+}
+
+export function isSwarmPluginEnabled(): boolean {
+  return submoduleRegistry.isPluginEnabled('swarm')
 }
 
 export function getSubmodulesStatus(): AgySubmodulesStatus {

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP 生图桥接",
+    "description": "通过回环 MCP 将 DSH 生图工具（dsh-image-gen）桥接到 AGY ACP（兼容 PTC 与非 PTC 预设），支持附件图片编码与对称提示词引导。"
+  }
+}

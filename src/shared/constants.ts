@@ -5,18 +5,30 @@ export const THEMES_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/themes'
 export const MEMORY_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/memory'
 export const CORDIS_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/cordis'
 export const PRESENT_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/present'
+export const IMAGE_GEN_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/image-gen'
+export const TELEMETRY_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/telemetry'
+export const SWARM_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/swarm'
 
 export const MEMORY_SUBMODULE_NAME = 'agy-acp-memory'
 export const CORDIS_SUBMODULE_NAME = 'agy-acp-cordis'
 export const PRESENT_SUBMODULE_NAME = 'agy-acp-present'
+export const IMAGE_GEN_SUBMODULE_NAME = 'agy-acp-image-gen'
+export const TELEMETRY_SUBMODULE_NAME = 'agy-acp-telemetry'
+export const SWARM_SUBMODULE_NAME = 'agy-acp-swarm'
 
 export const AGY_PROVIDER_ID = 'agy-acp'
 export const AGY_PROJECTION_KEY = 'agyAcpRuntime' as const
+export const AGY_TELEMETRY_PROJECTION_NAME = 'agyAcpTelemetry' as const
+export const AGY_TELEMETRY_STATE_VERSION = 1
 
 export const API_PREFIX = '/api/agy-acp'
 export const API_STATUS_PATH = `${API_PREFIX}/status`
 export const API_CONFIG_PATH = `${API_PREFIX}/config`
 export const API_SESSION_OPTIONS_PATH = `${API_PREFIX}/session-options`
+export const API_COMMANDS_PATH = `${API_PREFIX}/commands`
+export const API_WORKBENCH_PATH = `${API_PREFIX}/workbench`
+export const API_WORKBENCH_TRANSCRIPT_PATH = `${API_PREFIX}/workbench/transcript`
+export const API_WORKBENCH_ARTIFACT_PATH = `${API_PREFIX}/workbench/artifact`
 export const API_AUTH_STATUS_PATH = `${API_PREFIX}/auth/status`
 export const API_AUTH_LOGIN_PATH = `${API_PREFIX}/auth/login`
 export const API_AUTH_CALLBACK_PATH = `${API_PREFIX}/auth/callback`
@@ -39,6 +51,30 @@ export const CORDIS_MCP_TOOL_NAMES = [
 export const PRESENT_MCP_TOOL_NAMES = [
   'present',
 ] as const
+
+export const IMAGE_GEN_TOOL_NAMES = [
+  'generate_image',
+  'generate_images',
+  'edit_image',
+  'find_inspiration',
+  'canvas_state',
+  'view_canvas',
+] as const
+
+export type ImageGenToolName = (typeof IMAGE_GEN_TOOL_NAMES)[number]
+
+export const ACP_SESSION_MODES = ['default', 'accept-edits', 'plan'] as const
+
+export type AcpSessionMode = (typeof ACP_SESSION_MODES)[number]
+
+export const AGY_TURBO_PERMISSION_PRESETS = {
+  default: { acpMode: 'default', autoApprove: false },
+  'accept-edits': { acpMode: 'accept-edits', autoApprove: false },
+  turbo: { acpMode: 'accept-edits', autoApprove: true },
+  plan: { acpMode: 'plan', autoApprove: false },
+} as const
+
+export type AgyPermissionPresetId = keyof typeof AGY_TURBO_PERMISSION_PRESETS
 
 export const EXCLUDED_MCP_TOOL_NAMES = [
   'run_code',
@@ -67,4 +103,15 @@ export type ThemePresetId = (typeof THEME_IDS)[number]
 
 export const DEFAULT_AGY_AUTO_THEME: ThemePresetId = 'gemini-optical'
 export const DEFAULT_CONTEXT_WINDOW = 1_000_000
+export const GEMINI_CONTEXT_WINDOW = 1_048_576
+export const CLAUDE_CONTEXT_WINDOW = 1_000_000
 export const MIN_RECOMMENDED_AGY_VERSION = '1.5.16'
+
+/** Resolve expected context window tokens for an Antigravity ACP model ID. */
+export function contextWindowForAgyModel(modelId: string | undefined | null): number {
+  const id = typeof modelId === 'string' ? modelId.trim().toLowerCase() : ''
+  if (!id) return DEFAULT_CONTEXT_WINDOW
+  if (id.includes('gemini')) return GEMINI_CONTEXT_WINDOW
+  if (id.includes('claude')) return CLAUDE_CONTEXT_WINDOW
+  return DEFAULT_CONTEXT_WINDOW
+}

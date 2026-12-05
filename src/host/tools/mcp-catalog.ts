@@ -16,6 +16,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import {
   CORDIS_MCP_TOOL_NAMES,
   EXCLUDED_MCP_TOOL_NAMES,
+  IMAGE_GEN_TOOL_NAMES,
   MEMORY_MCP_TOOL_NAMES,
   PRESENT_MCP_TOOL_NAMES,
 } from '../../shared/constants.js'
@@ -23,6 +24,7 @@ import type { AgyAcpPluginConfig } from '../config.js'
 import type { McpBridgeCallResult, McpBridgeContent, McpBridgeToolDescriptor } from '../mcp/mcp-bridge.js'
 import { getOptionalService } from '../service-lookup.js'
 import {
+  isImageGenPluginEnabled,
   isMemoryPluginEnabled,
   isPresentPluginEnabled,
   isSessionCordisEnabled,
@@ -32,11 +34,13 @@ export const ALLOWED_MCP_TOOL_NAMES: readonly string[] = [
   ...MEMORY_MCP_TOOL_NAMES,
   ...CORDIS_MCP_TOOL_NAMES,
   ...PRESENT_MCP_TOOL_NAMES,
+  ...IMAGE_GEN_TOOL_NAMES,
 ]
 
 const MEMORY_TOOL_SET = new Set<string>(MEMORY_MCP_TOOL_NAMES)
 const CORDIS_TOOL_SET = new Set<string>(CORDIS_MCP_TOOL_NAMES)
 const PRESENT_TOOL_SET = new Set<string>(PRESENT_MCP_TOOL_NAMES)
+const IMAGE_GEN_TOOL_SET = new Set<string>(IMAGE_GEN_TOOL_NAMES)
 const ALLOWED_TOOL_SET = new Set<string>(ALLOWED_MCP_TOOL_NAMES)
 const EXCLUDED_TOOL_SET = new Set<string>(EXCLUDED_MCP_TOOL_NAMES)
 
@@ -95,15 +99,52 @@ function toMcpDescriptor(tool: ToolDefinition): McpBridgeToolDescriptor {
   }
 }
 
-function renderBlocksToMcpContent(blocks: readonly ContentBlock[]): McpBridgeContent[] {
+interface AttachmentStoreLike {
+  readImage?(ref: unknown, signal?: AbortSignal): Promise<{ ref?: { mediaType?: string }; data: Uint8Array }>
+}
+
+async function renderBlocksToMcpContent(
+  ctx: Context,
+  blocks: readonly ContentBlock[],
+  signal?: AbortSignal,
+): Promise<McpBridgeContent[]> {
   const out: McpBridgeContent[] = []
+  const attachments = getOptionalService<AttachmentStoreLike>(ctx, 'attachments')
+
   for (const block of blocks) {
     if (block.type === 'text') {
       out.push({ type: 'text', text: block.text })
     } else if (block.type === 'image') {
-      const img = block as unknown as { data?: unknown; mimeType?: unknown }
+      const img = block as unknown as {
+        data?: unknown
+        mimeType?: unknown
+        attachment?: { attachmentId?: unknown; mediaType?: unknown }
+      }
       if (typeof img.data === 'string' && typeof img.mimeType === 'string') {
         out.push({ type: 'image', data: img.data, mimeType: img.mimeType })
+      } else if (img.attachment && typeof img.attachment === 'object') {
+        let converted = false
+        if (typeof attachments?.readImage === 'function') {
+          try {
+            const stored = await attachments.readImage(img.attachment, signal)
+            if (stored?.data && stored.data.byteLength > 0) {
+              const base64 = Buffer.from(stored.data).toString('base64')
+              const mimeType =
+                (typeof stored.ref?.mediaType === 'string' && stored.ref.mediaType)
+                || (typeof img.attachment.mediaType === 'string' && img.attachment.mediaType)
+                || 'image/png'
+              out.push({ type: 'image', data: base64, mimeType })
+              converted = true
+            }
+          } catch {
+            // Fall through to concise text fallback when attachment read fails.
+          }
+        }
+        if (!converted) {
+          const attId = typeof img.attachment.attachmentId === 'string' ? img.attachment.attachmentId : 'unknown'
+          const mime = typeof img.attachment.mediaType === 'string' ? img.attachment.mediaType : 'image'
+          out.push({ type: 'text', text: `[image attachment: ${attId} (${mime})]` })
+        }
       } else {
         out.push({ type: 'text', text: JSON.stringify(block) })
       }
@@ -114,12 +155,18 @@ function renderBlocksToMcpContent(blocks: readonly ContentBlock[]): McpBridgeCon
   return out
 }
 
-function formatToolResult(tool: ToolDefinition, args: Record<string, unknown>, value: unknown): McpBridgeCallResult {
+async function formatToolResult(
+  ctx: Context,
+  tool: ToolDefinition,
+  args: Record<string, unknown>,
+  value: unknown,
+  signal?: AbortSignal,
+): Promise<McpBridgeCallResult> {
   if (typeof tool.output?.render === 'function') {
     try {
       const rendered = tool.output.render(args, value as JsonValue)
       if (Array.isArray(rendered) && rendered.length > 0) {
-        return { content: renderBlocksToMcpContent(rendered) }
+        return { content: await renderBlocksToMcpContent(ctx, rendered, signal) }
       }
     } catch {
       // Fallback to JSON stringification when custom renderer fails.
@@ -221,7 +268,34 @@ export class McpToolCatalog {
     if (PRESENT_TOOL_SET.has(name)) {
       return isPresentPluginEnabled() && (this.config?.presentEnabled?.get?.() ?? true)
     }
+    if (IMAGE_GEN_TOOL_SET.has(name)) {
+      return isImageGenPluginEnabled()
+    }
     return false
+  }
+
+  /**
+   * Returns concise `<dsh_image_gen>` guidance ONLY when `./image-gen` is active AND
+   * at least one `IMAGE_GEN_TOOL_NAMES` tool is bridged for the session.
+   */
+  getImageGenGuidance(sessionId?: string): string | null {
+    if (!isImageGenPluginEnabled()) return null
+    const descriptors = this.listDescriptorsForSession(sessionId)
+    const imageGenTools = descriptors.filter((d) => IMAGE_GEN_TOOL_SET.has(d.name))
+    if (imageGenTools.length === 0) return null
+
+    const mcpNames = imageGenTools.map((d) => `mcp_dsh_${d.name}`)
+    const hasPresent = descriptors.some((d) => d.name === 'present')
+    const lines = [
+      `DSH image generation MCP tools available: ${mcpNames.join(', ')}.`,
+      'Omit optional provider, model, and unused fields unless the user explicitly specifies them.',
+      'For `chatgpt-sub`, strictly FORBID passing `image_size` (only `size` or `aspect_ratio` is accepted, at most one).',
+      'When calling `mcp_dsh_edit_image`, pass `source_attachment_id` or `source_path` from prior tool output (`Attachment ID` / `savedTo`).',
+    ]
+    if (hasPresent) {
+      lines.push('To display a generated image as a native deliverable card in DSH Chat, call `mcp_dsh_present` with the returned `savedTo` file path.')
+    }
+    return lines.join('\n')
   }
 
   private resolveAvailableDefinitions(
@@ -315,7 +389,7 @@ export class McpToolCatalog {
       if (tool.name === 'present') {
         maybeRecordPresentedDeliverables(agent, callId, result)
       }
-      return formatToolResult(tool, args, result)
+      return await formatToolResult(this.ctx, tool, args, result, signal)
     } catch (err) {
       return {
         isError: true,

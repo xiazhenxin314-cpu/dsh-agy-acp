@@ -28,6 +28,18 @@
       "types": "./lib/host/present.d.ts",
       "default": "./lib/host/present.js"
     },
+    "./image-gen": {
+      "types": "./lib/host/image-gen.d.ts",
+      "default": "./lib/host/image-gen.js"
+    },
+    "./telemetry": {
+      "types": "./lib/host/telemetry.d.ts",
+      "default": "./lib/host/telemetry.js"
+    },
+    "./swarm": {
+      "types": "./lib/host/swarm.d.ts",
+      "default": "./lib/host/swarm.js"
+    },
     "./client": "./lib/client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
@@ -39,6 +51,12 @@
     "./cordis/icon": "./assets/cordis-icon.svg",
     "./present/locale/*.json": "./locale/present/*.json",
     "./present/icon": "./assets/present-icon.svg",
+    "./image-gen/locale/*.json": "./locale/image-gen/*.json",
+    "./image-gen/icon": "./assets/image-gen-icon.svg",
+    "./telemetry/locale/*.json": "./locale/telemetry/*.json",
+    "./telemetry/icon": "./assets/telemetry-icon.svg",
+    "./swarm/locale/*.json": "./locale/swarm/*.json",
+    "./swarm/icon": "./assets/swarm-icon.svg",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -52,6 +70,9 @@
     "assets/memory-icon.svg",
     "assets/cordis-icon.svg",
     "assets/present-icon.svg",
+    "assets/image-gen-icon.svg",
+    "assets/telemetry-icon.svg",
+    "assets/swarm-icon.svg",
     "README.md",
     "CHANGELOG.md"
   ],

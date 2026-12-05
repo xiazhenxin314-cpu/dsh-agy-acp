@@ -5,9 +5,11 @@ import { createAuthStore } from './features/settings-panel/auth-store.js'
 import { createThemeController } from './features/theme-engine/controller.js'
 import { installMessages } from './messages.js'
 import { registerToolSlot } from './slots/conversation-chat/register.js'
+import { registerConversationDockSlot } from './slots/conversation-dock/register.js'
 import { registerHeroSlot } from './slots/conversation-hero/register.js'
 import { registerInputSlot } from './slots/conversation-input/register.js'
 import { registerSettingsSlot } from './slots/settings/register.js'
+import { registerWorkbenchRightSidebar } from './slots/sidebar-right/register.js'
 import { registerSidebarSlot } from './slots/sidebar-session/register.js'
 import { registerSidebarSessionSlots } from './slots/sidebar-sessions/register.js'
 import { mountClientStyles } from './style.js'
@@ -25,5 +27,7 @@ export function apply(ctx: Context): void {
   registerHeroSlot(ctx, engine)
   registerToolSlot(ctx)
   registerInputSlot(ctx)
+  registerConversationDockSlot(ctx, engine)
+  registerWorkbenchRightSidebar(ctx, engine)
   registerSettingsSlot(ctx, engine, themes, auth)
 }

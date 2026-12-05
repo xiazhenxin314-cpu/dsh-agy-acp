@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bridgeAcpPermission } from '../../lib/host/approval/permission-bridge.js'
+import {
+  bridgeAcpPermission,
+  clearSessionTurboAutoApprove,
+  setSessionTurboAutoApprove,
+} from '../../lib/host/approval/permission-bridge.js'
 
 const agent = { id: 'agent-1' }
 
@@ -81,10 +85,10 @@ test('maps allowed-once to the allow_once option and forwards the request', asyn
   assert.equal(captured.toolName, 'acp_execute')
   assert.equal(captured.callId, 'call-1')
   assert.equal(captured.signal, signal)
-  assert.equal(captured.reason, 'AGY ACP requests permission: Run tests')
+  assert.equal(captured.reason, 'Antigravity requests permission: Run tests')
   assert.deepEqual(captured.displayReason, {
-    en: 'AGY ACP requests permission: Run tests',
-    zh: 'AGY ACP 请求执行权限：Run tests',
+    en: 'Antigravity requests permission: Run tests',
+    zh: 'Antigravity 请求执行权限：Run tests',
   })
 })
 
@@ -183,5 +187,86 @@ test('derives the proxy tool and title fallbacks from an incomplete tool call', 
   })
   await bridgeAcpPermission(ctx, agent, request, new AbortController().signal)
   assert.equal(captured.toolName, 'acp_other')
-  assert.equal(captured.reason, 'AGY ACP requests permission: custom_tool')
+  assert.equal(captured.reason, 'Antigravity requests permission: custom_tool')
+})
+
+test('Turbo mode short-circuits BEFORE approval.request() via session flag and falls back allow_always -> allow_once', async (t) => {
+  t.after(() => clearSessionTurboAutoApprove('turbo-sess-1'))
+
+  let approvalCalls = 0
+  const ctx = {
+    approval: {
+      request: async () => {
+        approvalCalls += 1
+        return 'rejected' // would reject if reached!
+      },
+    },
+  }
+  const turboAgent = { id: 'turbo-sess-1' }
+  setSessionTurboAutoApprove('turbo-sess-1', true)
+
+  const resAlways = await bridgeAcpPermission(ctx as any, turboAgent as any, permissionRequest(), new AbortController().signal)
+  assert.deepEqual(resAlways, { outcome: { outcome: 'selected', optionId: 'allow-always' } })
+  assert.equal(approvalCalls, 0)
+
+  const resOnceOnly = await bridgeAcpPermission(
+    ctx as any,
+    turboAgent as any,
+    permissionRequest({ options: [{ optionId: 'allow-once', name: 'Once', kind: 'allow_once' }] }),
+    new AbortController().signal,
+  )
+  assert.deepEqual(resOnceOnly, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
+  assert.equal(approvalCalls, 0)
+})
+
+test('Turbo mode auto-approves on DSH danger-full-access + approval/policy never (avoiding deterministic rejection)', async () => {
+  let approvalCalls = 0
+  const ctx = {
+    approval: {
+      request: async () => {
+        approvalCalls += 1
+        return 'rejected'
+      },
+    },
+  }
+  const fullAccessAgent = {
+    id: 'full-access-sess',
+    session: {
+      snapshotEvents: () => [
+        { type: 'permission/preset', data: { preset: 'danger-full-access' } },
+        { type: 'sandbox/mode', data: { mode: 'danger-full-access' } },
+        { type: 'approval/policy', data: { policy: 'never' } },
+      ],
+    },
+  }
+
+  const response = await bridgeAcpPermission(ctx as any, fullAccessAgent as any, permissionRequest(), new AbortController().signal)
+  assert.deepEqual(response, { outcome: { outcome: 'selected', optionId: 'allow-always' } })
+  assert.equal(approvalCalls, 0)
+})
+
+test('Interactive workspace-write + ask still delegates to approval.request()', async () => {
+  let approvalCalls = 0
+  const ctx = {
+    approval: {
+      request: async () => {
+        approvalCalls += 1
+        return 'allowed-once'
+      },
+    },
+  }
+  const askAgent = {
+    id: 'ask-sess',
+    session: {
+      snapshotEvents: () => [
+        { type: 'permission/preset', data: { preset: 'workspace-write' } },
+        { type: 'sandbox/mode', data: { mode: 'workspace-write' } },
+        { type: 'approval/policy', data: { policy: 'ask' } },
+      ],
+    },
+  }
+
+  const response = await bridgeAcpPermission(ctx as any, askAgent as any, permissionRequest(), new AbortController().signal)
+  assert.deepEqual(response, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
+  assert.equal(approvalCalls, 1)
 })

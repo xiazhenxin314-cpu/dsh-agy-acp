@@ -2,31 +2,47 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-config-editor'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import {
+  ACP_SESSION_MODES,
   AGY_PROVIDER_ID,
   API_AUTH_CALLBACK_PATH,
   API_AUTH_LOGIN_PATH,
   API_AUTH_LOGOUT_PATH,
   API_AUTH_STATUS_PATH,
+  API_COMMANDS_PATH,
   API_CONFIG_PATH,
   API_PREFIX,
   API_SESSION_OPTIONS_PATH,
   API_STATUS_PATH,
+  API_WORKBENCH_ARTIFACT_PATH,
+  API_WORKBENCH_PATH,
+  API_WORKBENCH_TRANSCRIPT_PATH,
   THEME_IDS,
+  type AcpSessionMode,
   type ThemePresetId,
 } from '../../shared/constants.js'
 import type {
   AgyAuthStatus,
+  AgyCommandsSnapshot,
   AgyConfigSnapshot,
   AgyStatusResponse,
+  AgyTelemetryProjectionState,
+  AgyWorkbenchSnapshot,
   AuthCallbackRequest,
   ModelRouteRef,
   SessionOptionsResponse,
   UpdateAgyConfigRequest,
   UpdateSessionOptionsRequest,
 } from '../../shared/contracts.js'
+import {
+  getAcpSessionAvailableModes,
+  getAcpSessionMode,
+  getLatestAcpCommands,
+} from '../acp/agent-link.js'
 import { AuthCallbackValidationError, type AgyAuthManager } from '../acp/auth-manager.js'
 import type { AgyProcessPool } from '../acp/process-pool.js'
+import type { AcpSessionStore } from '../acp/session-store.js'
 import type { AgyAcpPluginConfig } from '../config.js'
 import type { FamilyDefaultTracker } from '../gate/rpc-gate.js'
 import { getOptionalService } from '../service-lookup.js'
@@ -35,11 +51,14 @@ import {
   isSessionCordisEnabled,
   setSessionCordisEnabled,
 } from '../submodules/registry.js'
+import { readSessionAgyTelemetry } from '../telemetry/projection.js'
 import { isThemesPluginEnabled } from '../theme-state.js'
+import { isValidConvId, type AgyBrainReader } from '../workbench/brain-reader.js'
 
 const MAX_ACCOUNT_REMARK_LEN = 200
 const MAX_HERO_TITLE_LEN = 80
 const MAX_HERO_BADGE_LEN = 32
+const API_TELEMETRY_PATH = `${API_PREFIX}/telemetry`
 
 async function resolveFallbackDshSelection(ctx: Context): Promise<ModelRouteRef | null> {
   try {
@@ -66,6 +85,10 @@ export interface ApiRouteDeps {
   readonly pool: AgyProcessPool
   readonly defaultsTracker: FamilyDefaultTracker
   readonly authManager?: AgyAuthManager
+  readonly sessionStore?: AcpSessionStore
+  readonly brainReader?: AgyBrainReader
+  readonly getTelemetryProjectionHandle?: () => ProjectionHandle<AgyTelemetryProjectionState> | undefined
+  readonly getDesiredModeForSession?: (sessionId: string) => AcpSessionMode
   readonly isSessionLocked?: (sessionId: string) => boolean
   readonly listAgySessionIds?: () => readonly string[]
 }
@@ -98,6 +121,10 @@ function isThemePreset(val: unknown): val is ThemePresetId {
   return typeof val === 'string' && (THEME_IDS as readonly string[]).includes(val)
 }
 
+function isAcpSessionMode(val: unknown): val is AcpSessionMode {
+  return typeof val === 'string' && (ACP_SESSION_MODES as readonly string[]).includes(val)
+}
+
 function fallbackAuthStatus(remark: string): AgyAuthStatus {
   return {
     signedIn: false,
@@ -109,6 +136,21 @@ function fallbackAuthStatus(remark: string): AgyAuthStatus {
     loginState: 'idle',
     authUrl: null,
     loginError: null,
+  }
+}
+
+function emptyWorkbenchSnapshot(sessionId: string, acpSessionId: string | null): AgyWorkbenchSnapshot {
+  return {
+    sessionId,
+    acpSessionId,
+    coordinatorConversationId: null,
+    mode: 'idle',
+    swarmTitle: null,
+    plan: null,
+    members: [],
+    board: [],
+    subagents: [],
+    updatedAt: Date.now(),
   }
 }
 
@@ -129,6 +171,9 @@ export function registerAgyWebRoutes(deps: ApiRouteDeps): () => void {
       soulMemoryEnabled: deps.config.soulMemoryEnabled?.get?.() ?? true,
       cordisDefaultEnabled: deps.config.cordisDefaultEnabled?.get?.() ?? false,
       presentEnabled: deps.config.presentEnabled?.get?.() ?? true,
+      forwardWorkspaceInstructions: deps.config.forwardWorkspaceInstructions?.get?.() ?? false,
+      acpPermissionMode: deps.config.acpPermissionMode?.get?.() ?? 'default',
+      turboAutoApprove: deps.config.turboAutoApprove?.get?.() ?? false,
       hideHeroPresetInAgy: deps.config.hideHeroPresetInAgy?.get?.() ?? true,
       filterSidebarByEngine: deps.config.filterSidebarByEngine?.get?.() ?? true,
       staticVisualMode: deps.config.staticVisualMode?.get?.() ?? false,
@@ -179,6 +224,9 @@ export function registerAgyWebRoutes(deps: ApiRouteDeps): () => void {
           soulMemoryEnabled: cfg.soulMemoryEnabled,
           cordisDefaultEnabled: cfg.cordisDefaultEnabled,
           presentEnabled: cfg.presentEnabled,
+          forwardWorkspaceInstructions: cfg.forwardWorkspaceInstructions,
+          acpPermissionMode: cfg.acpPermissionMode,
+          turboAutoApprove: cfg.turboAutoApprove,
           hideHeroPresetInAgy: cfg.hideHeroPresetInAgy,
           filterSidebarByEngine: cfg.filterSidebarByEngine,
           staticVisualMode: cfg.staticVisualMode,
@@ -231,12 +279,22 @@ export function registerAgyWebRoutes(deps: ApiRouteDeps): () => void {
           nextPatch.agyTheme = nextPatch.agyAutoTheme
         }
 
+        if (payload.acpPermissionMode !== undefined) {
+          if (!isAcpSessionMode(payload.acpPermissionMode)) {
+            sendJson(res, 400, { error: 'Invalid acpPermissionMode' })
+            return
+          }
+          nextPatch.acpPermissionMode = payload.acpPermissionMode
+        }
+
         const booleanFields = [
           'agyAutoLink',
           'manualOverride',
           'soulMemoryEnabled',
           'cordisDefaultEnabled',
           'presentEnabled',
+          'forwardWorkspaceInstructions',
+          'turboAutoApprove',
           'hideHeroPresetInAgy',
           'filterSidebarByEngine',
           'staticVisualMode',
@@ -301,6 +359,15 @@ export function registerAgyWebRoutes(deps: ApiRouteDeps): () => void {
           if (typeof nextPatch.presentEnabled === 'boolean') {
             deps.config.presentEnabled?.set?.(nextPatch.presentEnabled)
           }
+          if (typeof nextPatch.forwardWorkspaceInstructions === 'boolean') {
+            deps.config.forwardWorkspaceInstructions?.set?.(nextPatch.forwardWorkspaceInstructions)
+          }
+          if (isAcpSessionMode(nextPatch.acpPermissionMode)) {
+            deps.config.acpPermissionMode?.set?.(nextPatch.acpPermissionMode)
+          }
+          if (typeof nextPatch.turboAutoApprove === 'boolean') {
+            deps.config.turboAutoApprove?.set?.(nextPatch.turboAutoApprove)
+          }
           if (typeof nextPatch.hideHeroPresetInAgy === 'boolean') {
             deps.config.hideHeroPresetInAgy?.set?.(nextPatch.hideHeroPresetInAgy)
           }
@@ -322,6 +389,95 @@ export function registerAgyWebRoutes(deps: ApiRouteDeps): () => void {
         }
 
         sendJson(res, 200, readConfigSnapshot())
+        return
+      }
+
+      if (req.method === 'GET' && pathname === API_TELEMETRY_PATH) {
+        const sessionId = url.searchParams.get('sessionId')?.trim()
+        if (!sessionId) {
+          sendJson(res, 400, { error: 'sessionId is required' })
+          return
+        }
+        const telemetry = await readSessionAgyTelemetry(
+          sessionId,
+          deps.ctx,
+          deps.getTelemetryProjectionHandle?.(),
+        )
+        sendJson(res, 200, telemetry)
+        return
+      }
+
+      if (req.method === 'GET' && pathname === API_COMMANDS_PATH) {
+        const sessionId = url.searchParams.get('sessionId')?.trim() ?? ''
+        const acpSessionId = sessionId ? (deps.sessionStore?.get(sessionId)?.acpSessionId ?? null) : null
+        const commands = getLatestAcpCommands(acpSessionId ?? undefined)
+        const mode = acpSessionId
+          ? getAcpSessionMode(acpSessionId)
+          : sessionId && deps.getDesiredModeForSession
+            ? deps.getDesiredModeForSession(sessionId)
+            : (deps.config.acpPermissionMode?.get?.() ?? 'default')
+        const availableModes = getAcpSessionAvailableModes(acpSessionId ?? undefined)
+        const body: AgyCommandsSnapshot = {
+          sessionId,
+          acpSessionId,
+          commands,
+          mode,
+          availableModes,
+        }
+        sendJson(res, 200, body)
+        return
+      }
+
+      if (req.method === 'GET' && pathname === API_WORKBENCH_PATH) {
+        const sessionId = url.searchParams.get('sessionId')?.trim()
+        if (!sessionId) {
+          sendJson(res, 400, { error: 'sessionId is required' })
+          return
+        }
+        const acpSessionId = deps.sessionStore?.get(sessionId)?.acpSessionId ?? null
+        const snapshot = deps.brainReader
+          ? deps.brainReader.getWorkbenchSnapshot(sessionId)
+          : emptyWorkbenchSnapshot(sessionId, acpSessionId)
+        sendJson(res, 200, snapshot)
+        return
+      }
+
+      if (req.method === 'GET' && pathname === API_WORKBENCH_TRANSCRIPT_PATH) {
+        const convId = url.searchParams.get('convId')?.trim() ?? ''
+        if (!convId || !isValidConvId(convId)) {
+          sendJson(res, 400, { error: 'Valid convId is required' })
+          return
+        }
+        const entries = deps.brainReader ? deps.brainReader.getTranscript(convId) : []
+        sendJson(res, 200, { convId, entries })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === API_WORKBENCH_ARTIFACT_PATH) {
+        const convId = url.searchParams.get('convId')?.trim() ?? ''
+        const file = url.searchParams.get('file')?.trim() ?? ''
+        if (!convId || !file) {
+          sendJson(res, 400, { error: 'convId and file are required' })
+          return
+        }
+        if (!deps.brainReader) {
+          sendJson(res, 404, { error: 'Workbench reader unavailable' })
+          return
+        }
+        const result = deps.brainReader.readArtifactFile(convId, file)
+        if (result === 'forbidden') {
+          sendJson(res, 403, { error: 'Forbidden artifact path' })
+          return
+        }
+        if (result === null) {
+          sendJson(res, 404, { error: 'Artifact not found' })
+          return
+        }
+        res.statusCode = 200
+        res.setHeader('Content-Type', result.mimeType)
+        res.setHeader('Cache-Control', 'private, max-age=60')
+        res.setHeader('X-Content-Type-Options', 'nosniff')
+        res.end(result.buffer)
         return
       }
 

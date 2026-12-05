@@ -1,5 +1,11 @@
 import z from '@deepseek-ai/schemastery'
-import { DEFAULT_AGY_AUTO_THEME, THEME_IDS, type ThemePresetId } from '../shared/constants.js'
+import {
+  ACP_SESSION_MODES,
+  DEFAULT_AGY_AUTO_THEME,
+  THEME_IDS,
+  type AcpSessionMode,
+  type ThemePresetId,
+} from '../shared/constants.js'
 
 export interface VolatileField<T> {
   get(): T
@@ -29,6 +35,16 @@ export interface AgyAcpPluginConfig {
   cordisDefaultEnabled: VolatileField<boolean>
   /** Volatile flag: expose native present deliverable tool via MCP. */
   presentEnabled: VolatileField<boolean>
+  /** Volatile flag: forward DSH workspace instructions (AGENTS.md/CLAUDE.md) to AGY ACP. */
+  forwardWorkspaceInstructions: VolatileField<boolean>
+  /** Volatile default Antigravity ACP permission mode ('default' | 'accept-edits' | 'plan'). */
+  acpPermissionMode: VolatileField<AcpSessionMode>
+  /** Volatile flag: auto-approve ACP session/request_permission per session (Turbo mode). */
+  turboAutoApprove: VolatileField<boolean>
+  /** Volatile JSON-serialized last selected DSH model + reasoning effort. */
+  lastDshSelection: VolatileField<string>
+  /** Volatile JSON-serialized last selected Antigravity ACP model + reasoning effort. */
+  lastAgySelection: VolatileField<string>
   /** Volatile flag: hide Hero Agent Preset selector while AGY ACP is active. */
   hideHeroPresetInAgy: VolatileField<boolean>
   /** Volatile flag: filter sidebar session rows by active engine family (DSH vs AGY). */
@@ -96,6 +112,31 @@ export const Config = z.object({
     .default(true)
     .volatile()
     .description('Expose the native DSH present deliverable tool over MCP.'),
+  forwardWorkspaceInstructions: z
+    .boolean()
+    .default(false)
+    .volatile()
+    .description('Forward DSH workspace instructions (AGENTS.md / CLAUDE.md) to Antigravity ACP.'),
+  acpPermissionMode: z
+    .union([...ACP_SESSION_MODES])
+    .default('default')
+    .volatile()
+    .description('Default Antigravity ACP permission mode (default, accept-edits, or plan).'),
+  turboAutoApprove: z
+    .boolean()
+    .default(false)
+    .volatile()
+    .description('Auto-approve ACP tool permission requests per session (Turbo mode) without global CLI skip-permissions.'),
+  lastDshSelection: z
+    .string()
+    .default('')
+    .volatile()
+    .description('Persisted JSON snapshot of the last selected DeepSeek Harness model and reasoning effort.'),
+  lastAgySelection: z
+    .string()
+    .default('')
+    .volatile()
+    .description('Persisted JSON snapshot of the last selected Antigravity ACP model and reasoning effort.'),
   hideHeroPresetInAgy: z
     .boolean()
     .default(true)

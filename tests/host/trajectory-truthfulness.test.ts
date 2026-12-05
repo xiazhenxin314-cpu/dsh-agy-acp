@@ -42,9 +42,14 @@ function createWaterfallHost() {
       disposers.push(dispose)
       return dispose
     },
-    on(event: string, listener: (...args: any[]) => any) {
+    on(event: string, listener: (...args: any[]) => any, options?: { prepend?: boolean } | boolean) {
       if (event === 'system-prompt/assemble') {
-        assembleListeners.push(listener as WaterfallListener)
+        const prepend = typeof options === 'boolean' ? options : Boolean(options?.prepend)
+        if (prepend) {
+          assembleListeners.unshift(listener as WaterfallListener)
+        } else {
+          assembleListeners.push(listener as WaterfallListener)
+        }
         return () => {
           const idx = assembleListeners.indexOf(listener as WaterfallListener)
           if (idx >= 0) assembleListeners.splice(idx, 1)
@@ -135,13 +140,14 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
   })
 
   for (const order of ['filter-first', 'memory-first'] as const) {
-    it(`strips unforwarded DSH sections and keeps truthful runtime + SOUL/MEMORY (${order})`, async () => {
+    it(`strips unforwarded DSH sections and mirrors verbatim forwarded sections or [] (${order})`, async () => {
       const host = createWaterfallHost()
       const soulMemoryEnabled = createVolatile(true)
+      const presentEnabled = createVolatile(true)
       const config = {
         soulMemoryEnabled,
         cordisDefaultEnabled: createVolatile(false),
-        presentEnabled: createVolatile(true),
+        presentEnabled,
       }
       const rootTools = {
         getAll: () => [
@@ -180,33 +186,43 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
       assert.equal(captured?.soul, 'Workspace SOUL identity.')
       assert.equal(captured?.memory, 'Workspace MEMORY entries.')
 
-      // DSH identity, bash tool prompt, and skills are completely stripped.
+      // DSH identity, bash tool prompt, and skills are stripped; only verbatim forwarded sections remain.
       assert.deepEqual(
         agyResult.sections.map((s) => s.name),
-        ['antigravity:runtime', 'deployment:soul', 'deployment:memory'],
+        ['dsh:soul', 'dsh:memory', 'dsh:mcp-tools'],
       )
       const joinedAgyText = agyResult.sections.map((s) => s.text).join('\n')
       assert.equal(joinedAgyText.includes('You are an AI Agent powered by DeepSeek harness.'), false)
       assert.equal(joinedAgyText.includes('Use bash to run shell commands.'), false)
       assert.equal(joinedAgyText.includes('Built-in DSH skills catalog.'), false)
+      assert.equal(joinedAgyText.includes('are NOT forwarded'), false)
+      assert.equal(joinedAgyText.includes('Antigravity ACP native runtime'), false)
 
-      const runtimeSection = agyResult.sections[0]!
-      assert.equal(runtimeSection.order, -1000)
-      assert.equal(runtimeSection.interpolate, false)
-      assert.match(runtimeSection.text, /Antigravity ACP native runtime/)
-      assert.match(runtimeSection.text, /mcp_dsh_memory_recall/)
-      assert.match(runtimeSection.text, /mcp_dsh_present/)
-      assert.equal(runtimeSection.text.includes('run_code'), false)
+      assert.equal(agyResult.sections[0]!.interpolate, false)
+      assert.equal(agyResult.sections[0]!.text, '<dsh_soul>\nWorkspace SOUL identity.\n</dsh_soul>')
+      assert.equal(agyResult.sections[1]!.text, '<dsh_memory>\nWorkspace MEMORY entries.\n</dsh_memory>')
+      assert.match(agyResult.sections[2]!.text, /<dsh_mcp_tools>/)
+      assert.match(agyResult.sections[2]!.text, /mcp_dsh_memory_recall/)
+      assert.match(agyResult.sections[2]!.text, /mcp_dsh_present/)
+      assert.equal(agyResult.sections[2]!.text.includes('run_code'), false)
 
-      // When soulMemoryEnabled is false, deployment:soul & deployment:memory are stripped too.
+      // When soulMemoryEnabled is false, dsh:soul & dsh:memory are omitted too.
       soulMemoryEnabled.set(false)
       const noMemResult = await host.runAssemble(
         { sections: [...SAMPLE_DSH_SECTIONS], contexts: [], variables: {} },
         { agent, session: { id: 'traj-agent-1' }, modelSelection: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' } },
       )
-      assert.deepEqual(noMemResult.sections.map((s) => s.name), ['antigravity:runtime'])
+      assert.deepEqual(noMemResult.sections.map((s) => s.name), ['dsh:mcp-tools'])
       assert.equal(noMemResult.sections[0]!.text.includes('mcp_dsh_memory_recall'), false)
       assert.match(noMemResult.sections[0]!.text, /mcp_dsh_present/)
+
+      // When nothing is forwarded (no soul/memory, no MCP tools), Trajectory renders [].
+      presentEnabled.set(false)
+      const emptyResult = await host.runAssemble(
+        { sections: [...SAMPLE_DSH_SECTIONS], contexts: [], variables: {} },
+        { agent, session: { id: 'traj-agent-1' }, modelSelection: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' } },
+      )
+      assert.deepEqual(emptyResult.sections, [])
 
       // DSH provider passes sections through completely untouched.
       const dshResult = await host.runAssemble(

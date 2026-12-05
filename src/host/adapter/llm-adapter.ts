@@ -11,38 +11,57 @@ import {
   type ReasoningEffortId,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import { AGY_PROVIDER_ID, DEFAULT_CONTEXT_WINDOW } from '../../shared/constants.js'
+import {
+  AGY_PROVIDER_ID,
+  contextWindowForAgyModel,
+} from '../../shared/constants.js'
 import type { AgyAdvertisedModel } from '../../shared/contracts.js'
 import type { AcpAgentLink, SessionOpenOptions } from '../acp/agent-link.js'
 import type { AgyProcessPool } from '../acp/process-pool.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
 import { InFlightAcpTurn, TurnBridgeManager } from '../acp/turn-bridge.js'
 import { bridgeAcpPermission } from '../approval/permission-bridge.js'
+import { getSessionDesiredAcpMode } from '../commands/acp-command-bridge.js'
 import type { AgyAcpPluginConfig } from '../config.js'
 import type { McpBridge, McpBridgeToolDescriptor } from '../mcp/mcp-bridge.js'
 import { getOptionalService } from '../service-lookup.js'
 import { getCapturedPromptSections, isMemoryPluginEnabled } from '../submodules/registry.js'
+import { recordAgyContextUsage, recordAgyTurnTelemetry } from '../telemetry/projection.js'
 import type { McpToolCatalog } from '../tools/mcp-catalog.js'
+import type { AgyBrainReader } from '../workbench/brain-reader.js'
 import { buildAcpPromptForTurn, buildAuxiliaryPrompt } from './compaction-guard.js'
+import {
+  buildForwardedSystemPromptParts,
+  formatForwardedSystemPromptAppend,
+} from './prompt-parts.js'
 
 export interface AgyAdapterDeps {
   readonly mcpBridge?: McpBridge
   readonly mcpCatalog?: McpToolCatalog
   readonly config?: Partial<AgyAcpPluginConfig>
+  readonly brainReader?: AgyBrainReader
 }
+
+const DEFAULT_FALLBACK_EFFORTS: readonly { readonly id: string; readonly name: string }[] = [
+  { id: 'low', name: 'Low' },
+  { id: 'medium', name: 'Medium' },
+  { id: 'high', name: 'High' },
+]
 
 const FALLBACK_MODELS: readonly AgyAdvertisedModel[] = [
   {
     id: 'gemini-4-hydrogen-high',
     name: 'Gemini 4 Hydrogen (High)',
-    contextWindow: DEFAULT_CONTEXT_WINDOW,
-    efforts: [],
+    contextWindow: contextWindowForAgyModel('gemini-4-hydrogen-high'),
+    efforts: DEFAULT_FALLBACK_EFFORTS,
+    defaultEffort: 'medium',
   },
   {
     id: 'gemini-4-neon-high',
     name: 'Gemini 4 Neon (High)',
-    contextWindow: DEFAULT_CONTEXT_WINDOW,
-    efforts: [],
+    contextWindow: contextWindowForAgyModel('gemini-4-neon-high'),
+    efforts: DEFAULT_FALLBACK_EFFORTS,
+    defaultEffort: 'medium',
   },
 ]
 
@@ -59,35 +78,19 @@ function toDshModelInfo(m: AgyAdvertisedModel): LlmModelInfo {
 function buildSystemPromptAppend(
   dshSessionId: string | undefined,
   descriptors: readonly McpBridgeToolDescriptor[],
-  config?: Partial<AgyAcpPluginConfig>,
+  deps: AgyAdapterDeps,
 ): string | undefined {
-  const parts: string[] = []
-  const memoryActive = isMemoryPluginEnabled() && (config?.soulMemoryEnabled?.get?.() ?? true)
-  if (memoryActive && dshSessionId) {
-    const sections = getCapturedPromptSections(dshSessionId)
-    if (sections?.soul) {
-      parts.push(`<dsh_soul>\n${sections.soul}\n</dsh_soul>`)
-    }
-    if (sections?.memory) {
-      parts.push(`<dsh_memory>\n${sections.memory}\n</dsh_memory>`)
-    }
-  }
+  const memoryActive = isMemoryPluginEnabled() && (deps.config?.soulMemoryEnabled?.get?.() ?? true)
+  const sections = memoryActive && dshSessionId ? getCapturedPromptSections(dshSessionId) : undefined
+  const imageGenDefaultHint = deps.mcpCatalog?.getImageGenGuidance?.(dshSessionId) ?? null
 
-  if (descriptors.length > 0) {
-    const names = descriptors.map((d) => `mcp_dsh_${d.name}`)
-    const lines = [
-      `DeepSeek Harness MCP tools enabled in this session: ${names.join(', ')}.`,
-      'Call these exact `mcp_dsh_*` tools when interacting with DeepSeek Harness memory, Cordis runtime/plugin management, or deliverable presentation.',
-    ]
-    if (descriptors.some((d) => d.name === 'present')) {
-      lines.push(
-        'When producing separate final deliverable files for the user (reports, documents, spreadsheets, slides), call `mcp_dsh_present` with their paths so DSH Chat renders native deliverable cards.',
-      )
-    }
-    parts.push(`<dsh_mcp_tools>\n${lines.join('\n')}\n</dsh_mcp_tools>`)
-  }
-
-  return parts.length > 0 ? parts.join('\n\n') : undefined
+  const parts = buildForwardedSystemPromptParts({
+    soul: sections?.soul ?? null,
+    memory: sections?.memory ?? null,
+    mcpDescriptors: descriptors.map((d) => ({ name: d.name, description: d.description })),
+    imageGenDefaultHint,
+  })
+  return formatForwardedSystemPromptAppend(parts)
 }
 
 export class AgyAcpLlmAdapter extends LlmAdapter {
@@ -152,14 +155,15 @@ export class AgyAcpLlmAdapter extends LlmAdapter {
       entry = FALLBACK_MODELS.find((m) => m.id === model) ?? {
         id: model,
         name: model,
-        contextWindow: DEFAULT_CONTEXT_WINDOW,
-        efforts: [],
+        contextWindow: contextWindowForAgyModel(model),
+        efforts: DEFAULT_FALLBACK_EFFORTS,
+        defaultEffort: 'medium',
       }
     }
 
     return {
       ...toDshModelInfo(entry),
-      context: { contextWindow: entry.contextWindow || DEFAULT_CONTEXT_WINDOW },
+      context: { contextWindow: entry.contextWindow || contextWindowForAgyModel(entry.id) },
       systemPromptUpdate: 'in-history',
       toolUpdate: 'in-history',
       ...(entry.efforts.length > 0
@@ -217,7 +221,7 @@ export class AgyAcpLlmAdapter extends LlmAdapter {
       pendingTenantKey: string | undefined
     }> => {
       const descriptors = this.deps.mcpCatalog?.listDescriptorsForSession(dshSessionId) ?? []
-      const systemPromptAppend = buildSystemPromptAppend(dshSessionId, descriptors, this.deps.config)
+      const systemPromptAppend = buildSystemPromptAppend(dshSessionId, descriptors, this.deps)
       let mcpServers: McpServer[] | undefined
       let pendingTenantKey: string | undefined
 
@@ -298,15 +302,56 @@ export class AgyAcpLlmAdapter extends LlmAdapter {
 
     try {
       await this.applyModelSelection(link, acpSessionId, options.model, options.reasoningEffort, options.signal)
+      await this.applySessionPermissionMode(link, acpSessionId, dshSessionId, agent, options.signal)
 
       const prevSynced = isFreshAcpSession ? 0 : (saved?.syncedMessageCount ?? 0)
-      const { blocks, nextSyncedCount } = buildAcpPromptForTurn(options.messages, prevSynced, isFreshAcpSession)
+      const forwardWorkspaceInstructions = this.deps.config?.forwardWorkspaceInstructions?.get?.() ?? false
+      const { blocks, nextSyncedCount } = buildAcpPromptForTurn(options.messages, prevSynced, isFreshAcpSession, {
+        forwardWorkspaceInstructions,
+      })
 
       const turn = new InFlightAcpTurn(
         dshSessionId ?? `ephemeral-${Date.now()}`,
         turnNumber,
         acpSessionId,
         () => link.cancel(acpSessionId),
+        {
+          modelId: options.model,
+          onContextUsage: ({ used, size }) => {
+            if (typeof link.updateModelContextWindow === 'function') {
+              link.updateModelContextWindow(options.model, size)
+            }
+            if (dshSessionId) {
+              recordAgyContextUsage(dshSessionId, { used, size, modelId: options.model })
+            }
+          },
+          onTurnCompleteUsage: ({ usage, steps, llmMs, ttftMs, decodeMs, contextUsed, contextSize }) => {
+            if (dshSessionId) {
+              recordAgyTurnTelemetry({
+                session: agent?.session,
+                dshSessionId,
+                turnId: `turn-${turnNumber}`,
+                turnIndex: turnNumber,
+                modelId: options.model,
+                steps,
+                usage,
+                llmMs,
+                ttftMs,
+                decodeMs,
+                contextUsed,
+                contextSize,
+              })
+            }
+          },
+          onSubagentOrSwarmToolUpdate: ({ dshSessionId: sid, acpSessionId: aid, state, meta }) => {
+            this.deps.brainReader?.recordToolUpdate({
+              dshSessionId: sid,
+              acpSessionId: aid,
+              state,
+              meta,
+            })
+          },
+        },
       )
 
       if (dshSessionId) {
@@ -325,7 +370,7 @@ export class AgyAcpLlmAdapter extends LlmAdapter {
         onUpdate: (update) => turn.onUpdate(update),
         onPermission: async (req, sig) => {
           if (!agent) return { outcome: { outcome: 'cancelled' } }
-          return bridgeAcpPermission(this.ctx, agent, req, sig)
+          return bridgeAcpPermission(this.ctx, agent, req, sig, { config: this.deps.config })
         },
       })
 
@@ -370,6 +415,25 @@ export class AgyAcpLlmAdapter extends LlmAdapter {
     if (catalog.thoughtOptionId && reasoningEffort) {
       await link.setConfigOption(acpSessionId, catalog.thoughtOptionId, String(reasoningEffort), signal).catch((err) => {
         this.ctx.logger.warn(`dsh-agy-acp: setConfigOption(thought_level=${String(reasoningEffort)}) failed:`, err)
+      })
+    }
+  }
+
+  private async applySessionPermissionMode(
+    link: AcpAgentLink,
+    acpSessionId: string,
+    dshSessionId: string | undefined,
+    agent: Agent | undefined,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (typeof link.setSessionMode !== 'function' || typeof link.getSessionMode !== 'function') {
+      return
+    }
+    const desiredMode = getSessionDesiredAcpMode(dshSessionId, agent, this.deps.config)
+    const currentMode = link.getSessionMode(acpSessionId)
+    if (desiredMode !== currentMode) {
+      await link.setSessionMode(acpSessionId, desiredMode, signal).catch((err) => {
+        this.ctx.logger.warn(`dsh-agy-acp: setSessionMode(${desiredMode}) failed:`, err)
       })
     }
   }

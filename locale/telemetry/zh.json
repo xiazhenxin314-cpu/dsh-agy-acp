@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP 用量遥测",
+    "description": "将 AGY ACP 真实上下文占比、Token 用量、缓存命中率与输出速度投影到对话底栏专属仪表，同时避免误触发 DSH 自动压缩。"
+  }
+}

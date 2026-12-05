@@ -1,6 +1,6 @@
 import type { ContentBlock, PromptResponse, SessionUpdate, ToolCall, ToolCallUpdate } from '@agentclientprotocol/sdk'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { ContentBlock as DshContentBlock, StreamChunk, TokenUsage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock as DshContentBlock, StreamChunk, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { AcpProxyToolName } from '../../shared/constants.js'
 import type { AcpToolPresentationMeta } from '../../shared/contracts.js'
 import {
@@ -8,6 +8,7 @@ import {
   buildPresentationMeta,
   createToolState,
   mapAcpKindToProxyTool,
+  type ExtendedAcpToolMeta,
   type MergedAcpToolState,
 } from './tool-mapper.js'
 
@@ -17,13 +18,76 @@ type BufferedEvent =
   | { kind: 'thought'; text: string }
   | { kind: 'text'; text: string }
   | { kind: 'tool-call'; toolCallId: string; proxyTool: AcpProxyToolName; title: string; rawInput: unknown }
-  | { kind: 'usage'; usage: TokenUsage }
   | { kind: 'prompt-done'; stopReason: PromptResponse['stopReason'] }
   | { kind: 'prompt-error'; error: unknown }
 
 interface ToolWaiter {
-  resolve: (meta: AcpToolPresentationMeta) => void
+  resolve: (meta: ExtendedAcpToolMeta) => void
   reject: (err: unknown) => void
+}
+
+export interface AcpParsedTurnUsage {
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly cachedReadTokens: number
+  readonly cachedWriteTokens: number
+  readonly thoughtTokens: number
+  readonly totalTokens: number
+}
+
+export interface InFlightTurnHooks {
+  readonly modelId?: string
+  readonly onContextUsage?: (info: { readonly used: number; readonly size: number }) => void
+  readonly onTurnCompleteUsage?: (info: {
+    readonly usage: AcpParsedTurnUsage
+    readonly steps: number
+    readonly llmMs: number
+    readonly ttftMs: number | null
+    readonly decodeMs: number
+    readonly contextUsed: number | null
+    readonly contextSize: number | null
+  }) => void
+  readonly onSubagentOrSwarmToolUpdate?: (info: {
+    readonly dshSessionId: string
+    readonly acpSessionId: string
+    readonly state: MergedAcpToolState
+    readonly meta: ExtendedAcpToolMeta
+  }) => void
+}
+
+function parsePromptResponseUsage(response: PromptResponse): AcpParsedTurnUsage | undefined {
+  const raw = (response as { usage?: unknown }).usage
+  if (!raw || typeof raw !== 'object') return undefined
+  const u = raw as Record<string, unknown>
+  const hasAny =
+    typeof u.inputTokens === 'number'
+    || typeof u.outputTokens === 'number'
+    || typeof u.totalTokens === 'number'
+  if (!hasAny) return undefined
+
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0)
+  const inputTokens = num(u.inputTokens)
+  const outputTokens = num(u.outputTokens)
+  const cachedReadTokens = num(u.cachedReadTokens)
+  const cachedWriteTokens = num(u.cachedWriteTokens)
+  const thoughtTokens = num(u.thoughtTokens)
+  const totalTokens = typeof u.totalTokens === 'number' && Number.isFinite(u.totalTokens) && u.totalTokens >= 0
+    ? u.totalTokens
+    : inputTokens + cachedReadTokens + cachedWriteTokens + outputTokens
+
+  return {
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    cachedWriteTokens,
+    thoughtTokens,
+    totalTokens,
+  }
+}
+
+function isSubagentOrSwarmTool(state: MergedAcpToolState): boolean {
+  const name = (state.name ?? '').trim()
+  return name === 'invoke_subagent' || name === 'swarm'
 }
 
 /**
@@ -33,11 +97,14 @@ interface ToolWaiter {
  * closes the step with `finish: { kind: 'tool-calls' }`, and lets DSH run `tools.execute()` on our
  * zero-execution proxy tools (which await `tool_call_update` terminal status). Subsequent steps
  * resume pumping buffered events from the same `InFlightAcpTurn` until `session/prompt` completes.
+ *
+ * Telemetry discipline: NEVER emits `StreamChunk { type: 'usage' }` for `agy-acp` turns so native
+ * `ContextMeter` remains dormant and `compaction-basic` never suffers Kx false-compaction.
  */
 export class InFlightAcpTurn {
   private readonly queue: BufferedEvent[] = []
   private readonly tools = new Map<string, MergedAcpToolState>()
-  private readonly settledMeta = new Map<string, AcpToolPresentationMeta>()
+  private readonly settledMeta = new Map<string, ExtendedAcpToolMeta>()
   private readonly toolWaiters = new Map<string, ToolWaiter>()
   private readonly emittedToolIds = new Set<string>()
   private wakePump: (() => void) | undefined
@@ -46,11 +113,21 @@ export class InFlightAcpTurn {
   private promptFinished = false
   private aborted = false
 
+  private latestContextUsed: number | null = null
+  private latestContextSize: number | null = null
+  private promptUsage: AcpParsedTurnUsage | undefined
+  private completedSteps = 0
+  private totalLlmMs = 0
+  private firstTtftMs: number | null = null
+  private totalDecodeMs = 0
+  private turnTelemetryEmitted = false
+
   constructor(
     readonly dshSessionId: string,
     readonly turnNumber: number,
     readonly acpSessionId: string,
     private readonly cancelRemote: () => Promise<void>,
+    private readonly hooks?: InFlightTurnHooks,
   ) {}
 
   private notifyPump(): void {
@@ -124,31 +201,37 @@ export class InFlightAcpTurn {
         return
       }
       case 'usage_update': {
-        const u = update as unknown as {
-          inputTokens?: number
-          outputTokens?: number
-          totalTokens?: number
-          cachedReadTokens?: number
-          thoughtTokens?: number
-        }
-        if (typeof u.inputTokens === 'number' || typeof u.outputTokens === 'number') {
-          this.queue.push({
-            kind: 'usage',
-            usage: {
-              inputTokens: u.inputTokens ?? 0,
-              outputTokens: u.outputTokens ?? 0,
-              ...(typeof u.totalTokens === 'number' ? { totalTokens: u.totalTokens } : {}),
-              ...(typeof u.cachedReadTokens === 'number' ? { cacheReadTokens: u.cachedReadTokens } : {}),
-              ...(typeof u.thoughtTokens === 'number' ? { reasoningTokens: u.thoughtTokens } : {}),
-            },
+        const u = update as unknown as { used?: unknown; size?: unknown }
+        if (
+          typeof u.used === 'number'
+          && Number.isFinite(u.used)
+          && u.used >= 0
+          && typeof u.size === 'number'
+          && Number.isFinite(u.size)
+          && u.size > 0
+        ) {
+          this.latestContextUsed = Math.floor(u.used)
+          this.latestContextSize = Math.floor(u.size)
+          this.hooks?.onContextUsage?.({
+            used: this.latestContextUsed,
+            size: this.latestContextSize,
           })
-          this.notifyPump()
         }
         return
       }
       default:
         return
     }
+  }
+
+  private notifyWorkbenchIfTracked(state: MergedAcpToolState, meta?: ExtendedAcpToolMeta): void {
+    if (!isSubagentOrSwarmTool(state) || !this.hooks?.onSubagentOrSwarmToolUpdate) return
+    this.hooks.onSubagentOrSwarmToolUpdate({
+      dshSessionId: this.dshSessionId,
+      acpSessionId: this.acpSessionId,
+      state,
+      meta: meta ?? buildPresentationMeta(state),
+    })
   }
 
   private handleToolCall(tc: ToolCall): void {
@@ -170,6 +253,8 @@ export class InFlightAcpTurn {
 
     if (state.status === 'completed' || state.status === 'failed') {
       this.settleTool(state)
+    } else {
+      this.notifyWorkbenchIfTracked(state)
     }
   }
 
@@ -206,12 +291,15 @@ export class InFlightAcpTurn {
 
     if (state.status === 'completed' || state.status === 'failed') {
       this.settleTool(state)
+    } else {
+      this.notifyWorkbenchIfTracked(state)
     }
   }
 
   private settleTool(state: MergedAcpToolState): void {
     const meta = buildPresentationMeta(state)
     this.settledMeta.set(state.acpToolCallId, meta)
+    this.notifyWorkbenchIfTracked(state, meta)
     const waiter = this.toolWaiters.get(state.acpToolCallId)
     if (waiter) {
       this.toolWaiters.delete(state.acpToolCallId)
@@ -221,6 +309,7 @@ export class InFlightAcpTurn {
 
   onPromptComplete(response: PromptResponse): void {
     this.promptFinished = true
+    this.promptUsage = parsePromptResponseUsage(response)
     this.flushBatchImmediately()
     for (const [id, state] of this.tools) {
       if (!this.settledMeta.has(id)) {
@@ -257,7 +346,7 @@ export class InFlightAcpTurn {
     await this.cancelRemote().catch(() => {})
   }
 
-  async awaitToolSettlement(acpToolCallId: string, signal?: AbortSignal): Promise<AcpToolPresentationMeta> {
+  async awaitToolSettlement(acpToolCallId: string, signal?: AbortSignal): Promise<ExtendedAcpToolMeta> {
     const existing = this.settledMeta.get(acpToolCallId)
     if (existing) return existing
     if (this.aborted || signal?.aborted) {
@@ -273,7 +362,7 @@ export class InFlightAcpTurn {
       throw new Error(`ACP turn finished before tool "${acpToolCallId}" settled`)
     }
 
-    return new Promise<AcpToolPresentationMeta>((resolve, reject) => {
+    return new Promise<ExtendedAcpToolMeta>((resolve, reject) => {
       const onAbort = (): void => {
         signal?.removeEventListener('abort', onAbort)
         this.toolWaiters.delete(acpToolCallId)
@@ -302,13 +391,50 @@ export class InFlightAcpTurn {
     return this.aborted
   }
 
+  private emitTurnCompleteUsageIfReady(): void {
+    if (this.turnTelemetryEmitted || !this.promptUsage) return
+    this.turnTelemetryEmitted = true
+    this.hooks?.onTurnCompleteUsage?.({
+      usage: this.promptUsage,
+      steps: Math.max(1, this.completedSteps),
+      llmMs: this.totalLlmMs,
+      ttftMs: this.firstTtftMs,
+      decodeMs: this.totalDecodeMs,
+      contextUsed: this.latestContextUsed,
+      contextSize: this.latestContextSize,
+    })
+  }
+
   /** Pump one DSH ReactLoopAgent step worth of StreamChunks. */
   async *pumpStep(signal?: AbortSignal): AsyncIterable<StreamChunk> {
     let blockIndex = 0
     let openBlockType: 'reasoning' | 'text' | null = null
     let openBlockText = ''
     let emittedToolsInStep = false
-    let latestUsage: TokenUsage | undefined
+
+    const stepStartedAt = Date.now()
+    let stepFirstTokenAt: number | null = null
+    let stepStatsRecorded = false
+
+    const finalizeStepStats = (): void => {
+      if (stepStatsRecorded) return
+      stepStatsRecorded = true
+      const now = Date.now()
+      this.completedSteps += 1
+      this.totalLlmMs += Math.max(0, now - stepStartedAt)
+      if (stepFirstTokenAt !== null) {
+        if (this.firstTtftMs === null) {
+          this.firstTtftMs = Math.max(0, stepFirstTokenAt - stepStartedAt)
+        }
+        this.totalDecodeMs += Math.max(0, now - stepFirstTokenAt)
+      }
+    }
+
+    const markFirstToken = (): void => {
+      if (stepFirstTokenAt === null) {
+        stepFirstTokenAt = Date.now()
+      }
+    }
 
     const closeOpenBlock = (): StreamChunk | null => {
       if (openBlockType === null) return null
@@ -329,7 +455,7 @@ export class InFlightAcpTurn {
         if (signal?.aborted || this.aborted) {
           const closed = closeOpenBlock()
           if (closed) yield closed
-          if (latestUsage) yield { type: 'usage', usage: latestUsage }
+          finalizeStepStats()
           yield {
             type: 'finish',
             reason: {
@@ -345,7 +471,7 @@ export class InFlightAcpTurn {
           if (emittedToolsInStep && (this.batchFlushed || this.promptFinished)) {
             const closed = closeOpenBlock()
             if (closed) yield closed
-            if (latestUsage) yield { type: 'usage', usage: latestUsage }
+            finalizeStepStats()
             yield { type: 'finish', reason: { kind: 'tool-calls' } }
             return
           }
@@ -358,7 +484,7 @@ export class InFlightAcpTurn {
         if (emittedToolsInStep && next.kind !== 'tool-call') {
           const closed = closeOpenBlock()
           if (closed) yield closed
-          if (latestUsage) yield { type: 'usage', usage: latestUsage }
+          finalizeStepStats()
           yield { type: 'finish', reason: { kind: 'tool-calls' } }
           return
         }
@@ -367,6 +493,7 @@ export class InFlightAcpTurn {
 
         switch (next.kind) {
           case 'thought': {
+            markFirstToken()
             if (openBlockType !== 'reasoning') {
               const closed = closeOpenBlock()
               if (closed) yield closed
@@ -379,6 +506,7 @@ export class InFlightAcpTurn {
             break
           }
           case 'text': {
+            markFirstToken()
             if (openBlockType !== 'text') {
               const closed = closeOpenBlock()
               if (closed) yield closed
@@ -421,14 +549,11 @@ export class InFlightAcpTurn {
             }
             break
           }
-          case 'usage': {
-            latestUsage = next.usage
-            break
-          }
           case 'prompt-done': {
             const closed = closeOpenBlock()
             if (closed) yield closed
-            if (latestUsage) yield { type: 'usage', usage: latestUsage }
+            finalizeStepStats()
+            this.emitTurnCompleteUsageIfReady()
             const reasonKind = next.stopReason === 'max_tokens'
               ? { kind: 'max-tokens' as const }
               : next.stopReason === 'cancelled'
@@ -440,6 +565,7 @@ export class InFlightAcpTurn {
           case 'prompt-error': {
             const closed = closeOpenBlock()
             if (closed) yield closed
+            finalizeStepStats()
             const message = next.error instanceof Error ? next.error.message : String(next.error)
             yield {
               type: 'finish',
@@ -453,6 +579,7 @@ export class InFlightAcpTurn {
         }
       }
     } finally {
+      finalizeStepStats()
       signal?.removeEventListener('abort', onSignalAbort)
     }
   }
@@ -508,7 +635,7 @@ export class TurnBridgeManager {
     dshSessionId: string,
     acpToolCallId: string,
     signal?: AbortSignal,
-  ): Promise<AcpToolPresentationMeta> {
+  ): Promise<ExtendedAcpToolMeta> {
     const turn = this.getLatestForSession(dshSessionId)
     if (!turn) {
       throw new Error(`No active AGY ACP turn for session "${dshSessionId}"`)

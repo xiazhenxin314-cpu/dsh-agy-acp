@@ -1,4 +1,4 @@
-import type { AcpProxyToolName, ThemePresetId } from './constants.js'
+import type { AcpProxyToolName, AcpSessionMode, ThemePresetId } from './constants.js'
 import type { RuntimeFamily } from './family.js'
 
 /** Projection wire payload pushed to DSH Client per session. */
@@ -41,6 +41,9 @@ export interface AgySubmodulesStatus {
   readonly memoryPluginEnabled: boolean
   readonly cordisPluginEnabled: boolean
   readonly presentPluginEnabled: boolean
+  readonly imageGenPluginEnabled: boolean
+  readonly telemetryPluginEnabled: boolean
+  readonly swarmPluginEnabled: boolean
 }
 
 /** Host -> Client status payload served by GET /api/agy-acp/status. */
@@ -58,6 +61,9 @@ export interface AgyStatusResponse {
   readonly soulMemoryEnabled: boolean
   readonly cordisDefaultEnabled: boolean
   readonly presentEnabled: boolean
+  readonly forwardWorkspaceInstructions: boolean
+  readonly acpPermissionMode?: AcpSessionMode
+  readonly turboAutoApprove?: boolean
   readonly hideHeroPresetInAgy: boolean
   readonly filterSidebarByEngine: boolean
   readonly staticVisualMode: boolean
@@ -70,6 +76,13 @@ export interface AgyStatusResponse {
 }
 
 export interface ModelRouteRef {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+}
+
+/** Persisted per-family default model + thinking effort selection. */
+export interface AgyPersistedModelSelection {
   readonly provider: string
   readonly model: string
   readonly reasoningEffort?: string
@@ -98,6 +111,9 @@ export interface AgyConfigSnapshot extends AgyThemeConfigSnapshot {
   readonly soulMemoryEnabled: boolean
   readonly cordisDefaultEnabled: boolean
   readonly presentEnabled: boolean
+  readonly forwardWorkspaceInstructions: boolean
+  readonly acpPermissionMode?: AcpSessionMode
+  readonly turboAutoApprove?: boolean
   readonly hideHeroPresetInAgy: boolean
   readonly filterSidebarByEngine: boolean
   readonly staticVisualMode: boolean
@@ -105,6 +121,8 @@ export interface AgyConfigSnapshot extends AgyThemeConfigSnapshot {
   readonly heroBadge: string
   readonly accountRemark: string
 }
+
+export type AgyConfigResponse = AgyConfigSnapshot
 
 export interface UpdateAgyConfigRequest {
   readonly dshTheme?: ThemePresetId
@@ -116,6 +134,9 @@ export interface UpdateAgyConfigRequest {
   readonly soulMemoryEnabled?: boolean
   readonly cordisDefaultEnabled?: boolean
   readonly presentEnabled?: boolean
+  readonly forwardWorkspaceInstructions?: boolean
+  readonly acpPermissionMode?: AcpSessionMode
+  readonly turboAutoApprove?: boolean
   readonly hideHeroPresetInAgy?: boolean
   readonly filterSidebarByEngine?: boolean
   readonly staticVisualMode?: boolean
@@ -123,6 +144,8 @@ export interface UpdateAgyConfigRequest {
   readonly heroBadge?: string
   readonly accountRemark?: string
 }
+
+export type AgyConfigPatchRequest = UpdateAgyConfigRequest
 
 export interface UpdateSessionOptionsRequest {
   readonly sessionId: string
@@ -157,4 +180,164 @@ export interface AcpToolPresentationMeta {
   readonly outputText?: string
   readonly rawInput?: unknown
   readonly rawOutput?: unknown
+}
+
+// ---------------------------------------------------------------------------
+// Module 1: Slash Commands & Session Mode Contracts
+// ---------------------------------------------------------------------------
+
+export interface AgyAvailableCommand {
+  readonly name: string
+  readonly description: string
+  readonly inputHint?: string
+}
+
+export interface AgyCommandsSnapshot {
+  readonly sessionId: string
+  readonly acpSessionId: string | null
+  readonly commands: readonly AgyAvailableCommand[]
+  readonly mode: AcpSessionMode
+  readonly availableModes: readonly AcpSessionMode[]
+}
+
+// ---------------------------------------------------------------------------
+// Module 2: Telemetry & Context Occupancy Projection Contracts
+// ---------------------------------------------------------------------------
+
+export interface AgyTurnTelemetry {
+  readonly turnId: string
+  readonly turnIndex: number
+  readonly modelId: string | null
+  readonly steps: number
+  readonly inputTokens: number
+  readonly cachedReadTokens: number
+  readonly cachedWriteTokens: number
+  readonly outputTokens: number
+  readonly thoughtTokens: number
+  readonly totalTokens: number
+  readonly llmMs: number
+  readonly ttftMs: number | null
+  readonly decodeMs: number
+  readonly decodeOutputTokens: number
+  readonly contextUsed: number | null
+  readonly contextSize: number | null
+  readonly completedAt: number | null
+}
+
+export interface AgyTelemetryProjectionState {
+  readonly inputTokens: number
+  readonly cachedReadTokens: number
+  readonly cachedWriteTokens: number
+  readonly outputTokens: number
+  readonly thoughtTokens: number
+  readonly totalTokens: number
+  readonly turns: number
+  readonly steps: number
+  readonly llmMs: number
+  readonly ttftMs: number
+  readonly ttftSteps: number
+  readonly decodeMs: number
+  readonly decodeOutputTokens: number
+  readonly contextUsed: number | null
+  readonly contextSize: number | null
+  readonly lastUpdatedAt: number | null
+  readonly turnUsageByTurn: Readonly<Record<string, AgyTurnTelemetry>>
+}
+
+export type AgyTelemetryProjectionView = AgyTelemetryProjectionState
+
+// ---------------------------------------------------------------------------
+// Module 3: Subagent & Swarm Workbench Contracts
+// ---------------------------------------------------------------------------
+
+export interface AgyArtifactRef {
+  readonly id: string
+  readonly name: string
+  readonly mimeType: string
+  readonly path?: string
+  readonly uri?: string
+}
+
+export interface AgySubagentItem {
+  readonly id: string
+  readonly kind: 'subagent' | 'swarm-worker'
+  readonly agentName: string
+  readonly title: string
+  readonly status: 'pending' | 'in_progress' | 'completed' | 'failed'
+  readonly conversationId?: string | null
+  readonly startedAt?: number | null
+  readonly completedAt?: number | null
+  readonly stepCount?: number
+  readonly lastActivity?: string | null
+  readonly error?: string | null
+  readonly artifacts?: readonly AgyArtifactRef[]
+}
+
+export interface AgySwarmMemberSnapshot {
+  readonly name: string
+  readonly conversationId: string | null
+  readonly model: string | null
+  readonly role: string | null
+  readonly state: 'working' | 'waiting' | 'stopped' | 'killed' | 'unknown'
+  readonly wakeMode?: string | null
+  readonly waitSince?: number | null
+  readonly lastReadSeq?: number | null
+  readonly stepCount?: number
+  readonly lastActivity?: string | null
+  readonly error?: string | null
+  readonly updatedAt?: number | null
+}
+
+export interface AgySwarmBoardMessage {
+  readonly seq: number
+  readonly agent: string
+  readonly text: string
+  readonly time: string | number
+  readonly mentions?: readonly string[]
+}
+
+export interface AgySwarmPlanTask {
+  readonly id: string
+  readonly title: string
+  readonly status: string
+  readonly owner?: string | null
+  readonly dependsOn?: readonly string[]
+}
+
+export interface AgySwarmPlanSnapshot {
+  readonly goal: string | null
+  readonly tasks: readonly AgySwarmPlanTask[]
+  readonly threads?: readonly {
+    readonly id: string
+    readonly title: string
+    readonly participants?: readonly string[]
+  }[]
+  readonly updatedAt?: number | null
+}
+
+export interface AgyTranscriptEntry {
+  readonly index: number
+  readonly type: 'user' | 'planner' | 'tool_call' | 'tool_result' | 'thought' | 'error' | 'system'
+  readonly timestamp?: string | number | null
+  readonly text?: string | null
+  readonly thinking?: string | null
+  readonly toolName?: string | null
+  readonly toolCallId?: string | null
+  readonly status?: string | null
+  readonly args?: unknown
+  readonly result?: unknown
+  readonly artifacts?: readonly AgyArtifactRef[]
+}
+
+export interface AgyWorkbenchSnapshot {
+  readonly sessionId: string
+  readonly acpSessionId: string | null
+  readonly coordinatorConversationId: string | null
+  readonly mode: 'idle' | 'subagents' | 'swarm' | 'mixed'
+  readonly swarmTitle: string | null
+  readonly plan: AgySwarmPlanSnapshot | null
+  readonly members: readonly AgySwarmMemberSnapshot[]
+  readonly board: readonly AgySwarmBoardMessage[]
+  readonly subagents: readonly AgySubagentItem[]
+  readonly updatedAt: number
 }

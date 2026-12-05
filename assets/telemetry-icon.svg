@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="agyTelemetryRing" x1="6" y1="6" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="55%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="agyTelemetryPulse" x1="10" y1="21" x2="26" y2="14" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <mask id="agyTelemetryCutout">
+      <rect width="36" height="36" fill="#FFFFFF"/>
+      <circle cx="18" cy="18" r="8.2" fill="#000000"/>
+      <path d="M6.2 18H11.5L14.5 13L18.5 23L21.5 17H29.8" stroke="#000000" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <circle cx="18" cy="18" r="12" fill="url(#agyTelemetryRing)" mask="url(#agyTelemetryCutout)"/>
+  <path d="M8.5 18H12.2L15 13.2L18.6 22.8L21.6 17.2H27.5" stroke="url(#agyTelemetryPulse)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP telemetry",
+    "description": "Projects real AGY ACP context occupancy, token accounting, cache hit rate, and generation speed into dedicated composer dock meters without triggering false DSH compaction."
+  }
+}

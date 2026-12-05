@@ -104,7 +104,7 @@ for (const { locked, main, expected } of [
     assert.equal(typeof click, 'function')
     if (typeof click === 'function') click()
     await drain()
-    assert.deepEqual(calls, expected)
+    assert.deepEqual(structuredClone(calls), expected)
   })
 }
 
@@ -156,7 +156,7 @@ test('a blank switch refreshes the AGY catalog if startup discovery had not comp
   assert.equal(typeof click, 'function')
   if (typeof click === 'function') click()
   await drain()
-  assert.deepEqual(calls, [['select', 'source', status.defaultAgySelection]])
+  assert.deepEqual(structuredClone(calls), [['select', 'source', status.defaultAgySelection]])
   assert.deepEqual(fixture.requests.map(request => request.path), ['/api/agy-acp/status', '/api/agy-acp/status'])
 })
 
@@ -224,5 +224,5 @@ test('locked toggle with useDocumentPortal exposes confirm dialog instead of nav
   assert.equal(calls.length, 0)
   if (typeof confirmBtn.props.onClick === 'function') confirmBtn.props.onClick()
   await drain()
-  assert.deepEqual(calls, [['start', 'project'], ['connect', 'project'], ['select', 'blank', status.defaultAgySelection]])
+  assert.deepEqual(structuredClone(calls), [['start', 'project'], ['connect', 'project'], ['select', 'blank', status.defaultAgySelection]])
 })

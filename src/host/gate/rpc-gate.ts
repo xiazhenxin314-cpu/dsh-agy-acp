@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
-import type { ModelRouteRef } from '../../shared/contracts.js'
+import type { AgyPersistedModelSelection, ModelRouteRef } from '../../shared/contracts.js'
 import { familyOfProvider, type RuntimeFamily } from '../../shared/family.js'
 import type { AgyRuntimeProjectionState } from './projection.js'
 import { getOptionalService } from '../service-lookup.js'
@@ -62,21 +62,73 @@ export function evaluateModelSwitchGate(input: ModelLockCheckInput): ModelLockDe
   return { allowed: true, lockedFamily }
 }
 
+export interface FamilyDefaultTrackerOptions {
+  readonly initialDsh?: AgyPersistedModelSelection | null
+  readonly initialAgy?: AgyPersistedModelSelection | null
+  readonly persistSelection?: (family: 'dsh' | 'agy', selection: AgyPersistedModelSelection) => void
+}
+
+function normalizeRouteRef(
+  selection: { provider: string; model: string; reasoningEffort?: unknown } | null | undefined,
+): ModelRouteRef | null {
+  if (!selection || typeof selection.provider !== 'string' || typeof selection.model !== 'string') {
+    return null
+  }
+  const provider = selection.provider.trim()
+  const model = selection.model.trim()
+  if (!provider || !model) return null
+  const effort =
+    selection.reasoningEffort !== undefined && selection.reasoningEffort !== null
+      ? String(selection.reasoningEffort).trim()
+      : ''
+  return {
+    provider,
+    model,
+    ...(effort ? { reasoningEffort: effort } : {}),
+  }
+}
+
+function sameRouteRef(a: ModelRouteRef | null, b: ModelRouteRef): boolean {
+  if (!a) return false
+  return (
+    a.provider === b.provider
+    && a.model === b.model
+    && (a.reasoningEffort ?? undefined) === (b.reasoningEffort ?? undefined)
+  )
+}
+
 export class FamilyDefaultTracker {
   private lastDsh: ModelRouteRef | null = null
   private lastAgy: ModelRouteRef | null = null
+  private readonly persistSelection?: (family: 'dsh' | 'agy', selection: AgyPersistedModelSelection) => void
+
+  constructor(options: FamilyDefaultTrackerOptions = {}) {
+    this.persistSelection = options.persistSelection
+    const initialDsh = normalizeRouteRef(options.initialDsh)
+    const initialAgy = normalizeRouteRef(options.initialAgy)
+    if (initialDsh) this.lastDsh = initialDsh
+    if (initialAgy) this.lastAgy = initialAgy
+  }
 
   record(selection: { provider: string; model: string; reasoningEffort?: unknown } | undefined): void {
-    if (!selection || !selection.provider || !selection.model) return
-    const ref: ModelRouteRef = {
-      provider: selection.provider,
-      model: selection.model,
-      ...(selection.reasoningEffort !== undefined ? { reasoningEffort: String(selection.reasoningEffort) } : {}),
-    }
-    if (familyOfProvider(selection.provider) === 'agy-acp') {
+    const ref = normalizeRouteRef(selection)
+    if (!ref) return
+    if (familyOfProvider(ref.provider) === 'agy-acp') {
+      if (sameRouteRef(this.lastAgy, ref)) return
       this.lastAgy = ref
+      try {
+        this.persistSelection?.('agy', ref)
+      } catch {
+        // Isolate persistence failures so model selection never throws.
+      }
     } else {
+      if (sameRouteRef(this.lastDsh, ref)) return
       this.lastDsh = ref
+      try {
+        this.persistSelection?.('dsh', ref)
+      } catch {
+        // Isolate persistence failures so model selection never throws.
+      }
     }
   }
 

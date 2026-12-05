@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP swarm & subagents",
+    "description": "Provides a unified right-sidebar workbench tab for inspecting AGY built-in subagents, Swarm board messages, roster status, transcripts, and generated artifacts."
+  }
+}

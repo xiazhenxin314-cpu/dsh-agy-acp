@@ -1,9 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
+import { WORKBENCH_MESSAGES_EN, WORKBENCH_MESSAGES_ZH } from './features/workbench/messages.js'
 
 export const LOCALE_NS = 'agy-acp'
 
-const en = {
+const baseEn = {
   'engine.useAgy': 'Use Antigravity for this session',
   'engine.locked': 'Locked to {current} · Start a new {target} session',
   'engine.confirmTitle': 'Session locked to {current}',
@@ -49,6 +50,9 @@ const en = {
   'tool.diff': 'File changes',
   'tool.output': 'Output',
   'tool.truncated': 'Preview truncated',
+  'tool.subagentBadge': 'Subagent · {agent}',
+  'tool.swarmBadge': 'Swarm · {label}',
+  'tool.imageAlt': 'Generated image',
   'cordis.label': 'Cordis',
   'cordis.tooltipOn': 'Cordis Dev Toolbox enabled for this session (excludes run_code)',
   'cordis.tooltipOff': 'Enable Cordis Dev Toolbox for this session (excludes run_code)',
@@ -99,6 +103,14 @@ const en = {
   'settings.modules.cordisDesc': 'Default state for new Antigravity sessions (cordis_inspect, plugin_manager, plugin_market; excludes run_code). Toggle per session in Hero.',
   'settings.modules.presentTitle': 'Present Deliverables',
   'settings.modules.presentDesc': 'Expose native DSH present tool via MCP and render deliverable cards in Chat.',
+  'settings.modules.imageGenTitle': 'Antigravity Image Gen Bridge (./image-gen)',
+  'settings.modules.imageGenDesc': 'Bridge dsh-image-gen tools (generate_image, edit_image, canvas) over Loopback MCP in both PTC and native profiles.',
+  'settings.modules.telemetryTitle': 'Antigravity Telemetry Dashboard (./telemetry)',
+  'settings.modules.telemetryDesc': 'Render Antigravity turns/steps, tok/s decode speed, cache hit rate, and live context occupancy ring in the composer dock.',
+  'settings.modules.swarmTitle': 'Antigravity Subagents & Swarm Workbench (./swarm)',
+  'settings.modules.swarmDesc': 'Enable the unified Antigravity Subagents & Swarm right-sidebar panel for inspecting agent trees, board feeds, and transcripts.',
+  'settings.modules.forwardWorkspaceTitle': 'Forward Workspace Instructions',
+  'settings.modules.forwardWorkspaceDesc': 'Forward DSH workspace instructions (AGENTS.md / CLAUDE.md) into Antigravity turns. Off by default because Antigravity reads workspace AGENTS.md natively.',
   'settings.runtime.title': 'Appearance & Runtime',
   'settings.runtime.filterSidebar': 'Filter sidebar sessions by active engine',
   'settings.runtime.filterSidebarDesc': 'Switching the top-left DeepSeek / Antigravity toggle shows only that engine’s conversations while keeping blank New Sessions visible.',
@@ -116,6 +128,10 @@ const en = {
   'settings.runtime.strictLockDesc': 'Controlled in plugin configuration; when enabled, intra-family model switches are also locked after Turn 1.',
   'settings.runtime.strictLockOn': 'Enabled',
   'settings.runtime.strictLockOff': 'Family-level only',
+  'settings.runtime.turboPermissionTitle': 'Turbo & Permission Sync',
+  'settings.runtime.turboPermissionDesc': 'Controlled per session via the Composer permission selector: Full Access automatically enables Antigravity Turbo auto-approval and accept-edits mode without global skip-permissions.',
+  'settings.runtime.turboPermissionActive': 'Turbo active',
+  'settings.runtime.turboPermissionSynced': 'Per-session sync',
   'sidebar.engineAgy': 'Engine: Antigravity',
   'sidebar.engineDsh': 'Engine: DeepSeek Harness',
   'model.select': 'Select model',
@@ -128,9 +144,35 @@ const en = {
   'model.loading': 'Loading models…',
   'model.empty': 'No models available for this engine.',
   'hero.starSpin': 'Antigravity star',
+  'telemetry.counts': '{turns} turns {steps} steps',
+  'telemetry.tpsValue': '{tps} tok/s',
+  'telemetry.durationSeconds': '{seconds}s',
+  'telemetry.durationMinutes': '{minutes}m{seconds}s',
+  'telemetry.statsTitle': 'Antigravity Statistics',
+  'telemetry.llmTime': 'Model time',
+  'telemetry.ttft': 'Avg TTFT',
+  'telemetry.speed': 'Decode speed',
+  'telemetry.tokenCount': '{count} tok',
+  'telemetry.cacheHitLabel': 'Cache hit {percent}%',
+  'telemetry.usageTitle': 'Antigravity Token Usage',
+  'telemetry.totalTokens': 'Total usage',
+  'telemetry.cacheHit': 'Cache hit',
+  'telemetry.uncachedInput': 'Uncached input',
+  'telemetry.cacheRead': 'Cache read',
+  'telemetry.cacheWrite': 'Cache write',
+  'telemetry.output': 'Output',
+  'telemetry.thought': 'Thought output',
+  'telemetry.contextAria': '{percent} of context used',
+  'telemetry.contextTitle': 'Antigravity Context Window',
+  'telemetry.contextUsed': 'Used / Window',
+  'telemetry.contextExact': 'Exact tokens',
+  'telemetry.contextRatio': '{used} / {limit} tok',
+  'telemetry.turnConsumed': 'Used {total}',
+  'telemetry.turnUsageTitle': 'Turn Token Usage',
+  'telemetry.model': 'Model',
 } as const
 
-const zh = {
+const baseZh = {
   'engine.useAgy': '此会话使用 Antigravity',
   'engine.locked': '已锁定为 {current} · 新建 {target} 会话',
   'engine.confirmTitle': '当前会话已锁定为 {current}',
@@ -176,6 +218,9 @@ const zh = {
   'tool.diff': '文件改动',
   'tool.output': '输出',
   'tool.truncated': '预览已截断',
+  'tool.subagentBadge': '子代理 · {agent}',
+  'tool.swarmBadge': 'Swarm · {label}',
+  'tool.imageAlt': '生成图片',
   'cordis.label': 'Cordis',
   'cordis.tooltipOn': '当前会话已开启 Cordis 开发工具箱（不含 run_code）',
   'cordis.tooltipOff': '为当前会话开启 Cordis 开发工具箱（不含 run_code）',
@@ -226,6 +271,14 @@ const zh = {
   'settings.modules.cordisDesc': '新建 Antigravity 会话的默认开关（含 cordis_inspect、plugin_manager、plugin_market，不含 run_code）；可在空白页单次切换。',
   'settings.modules.presentTitle': '交付物展示（Present）',
   'settings.modules.presentDesc': '通过 MCP 暴露原生 present 工具，并在对话流中渲染交付物卡片。',
+  'settings.modules.imageGenTitle': 'Antigravity 生图桥接 (./image-gen)',
+  'settings.modules.imageGenDesc': '在 PTC 与原生配置下通过 Loopback MCP 桥接 dsh-image-gen 工具（generate_image、edit_image、canvas）。',
+  'settings.modules.telemetryTitle': 'Antigravity 遥测仪表盘 (./telemetry)',
+  'settings.modules.telemetryDesc': '在输入框底栏展示 Antigravity 轮步统计、tok/s 生成速度、缓存命中率与实时上下文占用圆环。',
+  'settings.modules.swarmTitle': 'Antigravity 子代理与 Swarm 看板 (./swarm)',
+  'settings.modules.swarmDesc': '在右侧栏启用统一的 Antigravity 子代理与 Swarm 面板，查看代理树、公告板消息与成员对话轨迹。',
+  'settings.modules.forwardWorkspaceTitle': '转发工作区指令',
+  'settings.modules.forwardWorkspaceDesc': '将 DSH 工作区指令（AGENTS.md / CLAUDE.md）转发给 Antigravity。默认关闭，因为 Antigravity 会原生读取工作区 AGENTS.md。',
   'settings.runtime.title': '外观与运行行为',
   'settings.runtime.filterSidebar': '侧栏按当前引擎筛选历史会话',
   'settings.runtime.filterSidebarDesc': '切换左上角 DeepSeek / Antigravity 滑块时，侧栏仅显示对应引擎的历史对话（空白「新会话」始终保留）。',
@@ -243,6 +296,10 @@ const zh = {
   'settings.runtime.strictLockDesc': '在插件配置中控制；启用后首轮发出将同时锁定同阵营内模型切换。',
   'settings.runtime.strictLockOn': '已开启',
   'settings.runtime.strictLockOff': '仅锁阵营',
+  'settings.runtime.turboPermissionTitle': 'Turbo 与权限联动',
+  'settings.runtime.turboPermissionDesc': '由输入框左下角权限选择器按会话控制：选择「完全权限」时自动开启 Antigravity Turbo 免确认与自动编辑模式，无需全局跳过权限。',
+  'settings.runtime.turboPermissionActive': 'Turbo 已开启',
+  'settings.runtime.turboPermissionSynced': '随会话权限同步',
   'sidebar.engineAgy': '引擎：Antigravity',
   'sidebar.engineDsh': '引擎：DeepSeek Harness',
   'model.select': '选择模型',
@@ -255,15 +312,43 @@ const zh = {
   'model.loading': '正在加载模型…',
   'model.empty': '当前引擎暂无可用模型。',
   'hero.starSpin': 'Antigravity 星标',
-} satisfies Record<keyof typeof en, string>
+  'telemetry.counts': '{turns} 轮 {steps} 步',
+  'telemetry.tpsValue': '{tps} tok/s',
+  'telemetry.durationSeconds': '{seconds} 秒',
+  'telemetry.durationMinutes': '{minutes} 分 {seconds} 秒',
+  'telemetry.statsTitle': 'Antigravity 会话统计',
+  'telemetry.llmTime': '模型用时',
+  'telemetry.ttft': '首 token 平均（TTFT）',
+  'telemetry.speed': '生成速度',
+  'telemetry.tokenCount': '{count} tok',
+  'telemetry.cacheHitLabel': '缓存命中 {percent}%',
+  'telemetry.usageTitle': 'Antigravity Token 用量',
+  'telemetry.totalTokens': '总用量',
+  'telemetry.cacheHit': '缓存命中',
+  'telemetry.uncachedInput': '未缓存输入',
+  'telemetry.cacheRead': '缓存读取',
+  'telemetry.cacheWrite': '缓存写入',
+  'telemetry.output': '输出',
+  'telemetry.thought': '思考输出',
+  'telemetry.contextAria': '上下文已用 {percent}',
+  'telemetry.contextTitle': 'Antigravity 上下文占用',
+  'telemetry.contextUsed': '已用 / 窗口上限',
+  'telemetry.contextExact': '精确 Token',
+  'telemetry.contextRatio': '{used} / {limit} tok',
+  'telemetry.turnConsumed': '消耗 {total}',
+  'telemetry.turnUsageTitle': '本轮 Token 用量',
+  'telemetry.model': '模型',
+} satisfies Record<keyof typeof baseEn, string>
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
-  interface LocaleNamespaceMap { 'agy-acp': keyof typeof en }
+  interface LocaleNamespaceMap { 'agy-acp': keyof typeof baseEn }
 }
 
 export type AgyTranslate = TranslateNS<typeof LOCALE_NS>
 
 export function installMessages(ctx: Context) {
+  const en: Record<string, string> = { ...WORKBENCH_MESSAGES_EN, ...baseEn }
+  const zh: Record<string, string> = { ...WORKBENCH_MESSAGES_ZH, ...baseZh }
   ctx.effect(() => ctx.locale.register(LOCALE_NS, 'en', en), 'agy-acp: English messages')
   ctx.effect(() => ctx.locale.register(LOCALE_NS, 'zh', zh), 'agy-acp: Chinese messages')
 }

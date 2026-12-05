@@ -316,6 +316,11 @@ function RuntimeCard({ engine, status, themes, t }: {
             {t(status.strictSingleModelLock ? 'settings.runtime.strictLockOn' : 'settings.runtime.strictLockOff')}
           </span>
         </SettingRow>
+        <SettingRow title={t('settings.runtime.turboPermissionTitle')} description={t('settings.runtime.turboPermissionDesc')}>
+          <span className="agy-acp-pill" data-tone={status.turboAutoApprove ? 'info' : 'muted'}>
+            {t(status.turboAutoApprove ? 'settings.runtime.turboPermissionActive' : 'settings.runtime.turboPermissionSynced')}
+          </span>
+        </SettingRow>
       </div>
     </section>
   )
@@ -334,11 +339,23 @@ export function AgySettingsPage({ engine, themes, auth, t }: SettingsPageProps) 
     return () => auth.setPollingActive(false)
   }, [auth, loginState])
 
-  const submodules = status?.submodules ?? { memoryPluginEnabled: false, cordisPluginEnabled: false, presentPluginEnabled: false }
+  const submodules = status?.submodules ?? {
+    memoryPluginEnabled: false,
+    cordisPluginEnabled: false,
+    presentPluginEnabled: false,
+    imageGenPluginEnabled: false,
+    telemetryPluginEnabled: false,
+    swarmPluginEnabled: false,
+  }
   const moduleRows = status ? [
     { key: 'memory', title: t('settings.modules.memoryTitle'), desc: t('settings.modules.memoryDesc'), enabled: submodules.memoryPluginEnabled, checked: status.soulMemoryEnabled, onChange: (next: boolean) => void engine.updateConfig({ soulMemoryEnabled: next }) },
     { key: 'cordis', title: t('settings.modules.cordisTitle'), desc: t('settings.modules.cordisDesc'), enabled: submodules.cordisPluginEnabled, checked: status.cordisDefaultEnabled, onChange: (next: boolean) => void engine.updateConfig({ cordisDefaultEnabled: next }) },
     { key: 'present', title: t('settings.modules.presentTitle'), desc: t('settings.modules.presentDesc'), enabled: submodules.presentPluginEnabled, checked: status.presentEnabled, onChange: (next: boolean) => void engine.updateConfig({ presentEnabled: next }) },
+  ] as const : []
+  const optionalSubmodules = status ? [
+    { key: 'image-gen', title: t('settings.modules.imageGenTitle'), desc: t('settings.modules.imageGenDesc'), enabled: Boolean(submodules.imageGenPluginEnabled) },
+    { key: 'telemetry', title: t('settings.modules.telemetryTitle'), desc: t('settings.modules.telemetryDesc'), enabled: Boolean(submodules.telemetryPluginEnabled) },
+    { key: 'swarm', title: t('settings.modules.swarmTitle'), desc: t('settings.modules.swarmDesc'), enabled: Boolean(submodules.swarmPluginEnabled) },
   ] as const : []
 
   return (
@@ -379,6 +396,29 @@ export function AgySettingsPage({ engine, themes, auth, t }: SettingsPageProps) 
                 />
               </SettingRow>
             ))}
+            {optionalSubmodules.map(mod => (
+              <SettingRow
+                key={mod.key}
+                title={mod.title}
+                description={mod.enabled ? mod.desc : `${mod.desc} (${t('settings.pluginDisabled')})`}
+                disabled={!mod.enabled}
+              >
+                <span className="agy-acp-pill" data-tone={mod.enabled ? 'success' : 'muted'}>
+                  {mod.enabled && <span className="agy-acp-pill-dot" aria-hidden="true" />}
+                  {t(mod.enabled ? 'settings.pluginActive' : 'settings.pluginDisabled')}
+                </span>
+              </SettingRow>
+            ))}
+            <SettingRow
+              title={t('settings.modules.forwardWorkspaceTitle')}
+              description={t('settings.modules.forwardWorkspaceDesc')}
+            >
+              <SwitchControl
+                checked={Boolean(status.forwardWorkspaceInstructions)}
+                label={t('settings.modules.forwardWorkspaceTitle')}
+                onChange={next => { void engine.updateConfig({ forwardWorkspaceInstructions: next }) }}
+              />
+            </SettingRow>
           </div>
         </section>
         <RuntimeCard status={status} engine={engine} themes={themes} t={t} />

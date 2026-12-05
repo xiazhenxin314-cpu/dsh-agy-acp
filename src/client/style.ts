@@ -5,8 +5,10 @@ import { heroCordisCss } from './features/hero-cordis/styles.js'
 import { modelSelectorCss } from './features/model-selector/styles.js'
 import { settingsPanelCss } from './features/settings-panel/styles.js'
 import { sidebarSessionsCss } from './features/sidebar-sessions/styles.js'
+import { telemetryCss } from './features/telemetry/styles.js'
 import { surfaceCss } from './features/theme-engine/surface-css.js'
 import { themeCss } from './features/theme-engine/styles.js'
+import { WORKBENCH_STYLES } from './features/workbench/styles.js'
 
 /** One stylesheet for both slot elements and content portaled to the document. */
 export function mountClientStyles() {
@@ -22,6 +24,8 @@ export function mountClientStyles() {
     sidebarSessionsCss,
     modelSelectorCss,
     settingsPanelCss,
+    telemetryCss,
+    WORKBENCH_STYLES,
   ].join('\n')
   document.head.append(style)
   return () => style.remove()

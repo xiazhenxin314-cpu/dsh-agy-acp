@@ -14,3 +14,12 @@
     - id: agy-acp-present
       name: '@xiaoxia/dsh-agy-acp/present'
       config: {}
+    - id: agy-acp-image-gen
+      name: '@xiaoxia/dsh-agy-acp/image-gen'
+      config: {}
+    - id: agy-acp-telemetry
+      name: '@xiaoxia/dsh-agy-acp/telemetry'
+      config: {}
+    - id: agy-acp-swarm
+      name: '@xiaoxia/dsh-agy-acp/swarm'
+      config: {}

@@ -207,7 +207,7 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
     clearObservedAgyTier()
   })
 
-  it('activates subpath plugins via ctx.effect, captures SOUL/MEMORY per agent, and cleans up on dispose', async () => {
+  it('activates subpath plugins via ctx.effect, captures SOUL/MEMORY per agent, and cleans up on dispose', async (t) => {
     assert.equal(memoryName, 'agy-acp-memory')
     assert.equal(cordisName, 'agy-acp-cordis')
     assert.equal(presentName, 'agy-acp-present')
@@ -215,6 +215,11 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
     const memHost = createFakeSubmoduleCtx()
     const cordisHost = createFakeSubmoduleCtx()
     const presentHost = createFakeSubmoduleCtx()
+    t.after(() => {
+      memHost.disposeAll()
+      cordisHost.disposeAll()
+      presentHost.disposeAll()
+    })
 
     applyMemory(memHost.ctx as any)
     applyCordis(cordisHost.ctx as any)
@@ -227,6 +232,9 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
       memoryPluginEnabled: true,
       cordisPluginEnabled: true,
       presentPluginEnabled: true,
+      imageGenPluginEnabled: false,
+      telemetryPluginEnabled: false,
+      swarmPluginEnabled: false,
     })
 
     const assembleHandlers = memHost.listeners.get('system-prompt/assemble') ?? []

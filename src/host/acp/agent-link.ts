@@ -4,6 +4,7 @@ import {
   PROTOCOL_VERSION,
   client,
   ndJsonStream,
+  type AvailableCommand,
   type ClientConnection,
   type ContentBlock,
   type InitializeResponse,
@@ -16,13 +17,19 @@ import {
   type SessionConfigOption,
   type SessionConfigSelectGroup,
   type SessionConfigSelectOption,
+  type SessionModeState,
   type SessionUpdate,
   type SetSessionConfigOptionResponse,
 } from '@agentclientprotocol/sdk'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Readable, Writable } from 'node:stream'
-import { DEFAULT_CONTEXT_WINDOW, PLUGIN_ID } from '../../shared/constants.js'
-import type { AgyAdvertisedModel } from '../../shared/contracts.js'
+import {
+  ACP_SESSION_MODES,
+  contextWindowForAgyModel,
+  PLUGIN_ID,
+  type AcpSessionMode,
+} from '../../shared/constants.js'
+import type { AgyAdvertisedModel, AgyAvailableCommand } from '../../shared/contracts.js'
 
 export interface SessionCallbacks {
   onUpdate(update: SessionUpdate): void
@@ -50,6 +57,7 @@ export interface SessionOpenOptions {
 const activeLinks = new Set<AcpAgentLink>()
 const tierObservers = new Set<(tier: AgyTierInfo | null) => void>()
 let lastObservedTier: AgyTierInfo | null = null
+let lastObservedCommands: readonly AgyAvailableCommand[] = []
 
 export function getObservedAgyTier(): AgyTierInfo | null {
   return lastObservedTier ? { ...lastObservedTier } : null
@@ -71,6 +79,34 @@ export function subscribeObservedAgyTier(observer: (tier: AgyTierInfo | null) =>
   return () => {
     tierObservers.delete(observer)
   }
+}
+
+export function getActiveAcpLink(): AcpAgentLink | undefined {
+  for (const link of activeLinks) {
+    if (!link.closed) return link
+  }
+  return undefined
+}
+
+export function getLatestAcpCommands(acpSessionId?: string): readonly AgyAvailableCommand[] {
+  const link = getActiveAcpLink()
+  if (link) {
+    const cmds = acpSessionId ? link.getSessionCommands(acpSessionId) : link.getCachedAvailableCommands()
+    if (cmds.length > 0) return cmds
+  }
+  return lastObservedCommands
+}
+
+export function getAcpSessionMode(acpSessionId?: string): AcpSessionMode {
+  if (!acpSessionId) return 'default'
+  const link = getActiveAcpLink()
+  return link ? link.getSessionMode(acpSessionId) : 'default'
+}
+
+export function getAcpSessionAvailableModes(acpSessionId?: string): readonly AcpSessionMode[] {
+  const link = getActiveAcpLink()
+  if (link && acpSessionId) return link.getSessionAvailableModes(acpSessionId)
+  return [...ACP_SESSION_MODES]
 }
 
 export async function closeAllActiveAcpLinks(): Promise<void> {
@@ -131,8 +167,38 @@ function flattenSelectOptions(
   return flat
 }
 
+export function normalizeAcpSessionMode(raw: unknown): AcpSessionMode {
+  if (typeof raw === 'string' && (ACP_SESSION_MODES as readonly string[]).includes(raw)) {
+    return raw as AcpSessionMode
+  }
+  return 'default'
+}
+
+function normalizeAvailableCommands(raw: readonly AvailableCommand[] | undefined | null): AgyAvailableCommand[] {
+  if (!Array.isArray(raw)) return []
+  const out: AgyAvailableCommand[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item.name !== 'string') continue
+    const name = item.name.trim()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    const description = typeof item.description === 'string' ? item.description.trim() : ''
+    const hint = typeof item.input?.hint === 'string' && item.input.hint.trim()
+      ? item.input.hint.trim()
+      : undefined
+    out.push({
+      name,
+      description,
+      ...(hint ? { inputHint: hint } : {}),
+    })
+  }
+  return out
+}
+
 export function extractCatalogFromConfigOptions(
   configOptions: readonly SessionConfigOption[] | null | undefined,
+  knownWindows?: ReadonlyMap<string, number>,
 ): AcpCatalogState {
   if (!configOptions || configOptions.length === 0) {
     return { models: [], modelOptionId: null, thoughtOptionId: null, modeOptionId: null }
@@ -159,7 +225,7 @@ export function extractCatalogFromConfigOptions(
         id: o.value,
         name: o.name,
         ...(o.description ? { description: o.description } : {}),
-        contextWindow: DEFAULT_CONTEXT_WINDOW,
+        contextWindow: knownWindows?.get(o.value) ?? contextWindowForAgyModel(o.value),
         efforts,
         ...(defaultEffort ? { defaultEffort } : {}),
       }))
@@ -175,11 +241,17 @@ export function extractCatalogFromConfigOptions(
 
 /**
  * Thin typed wrapper over `@agentclientprotocol/sdk` v1 `ClientConnection`.
- * Routes `session/update` synchronously in arrival order and dispatches
+ * Routes `session/update` synchronously in arrival order (capturing connection/session-level
+ * commands & modes even before `session/new` resolves) and dispatches
  * `session/request_permission` to the active session handler.
  */
 export class AcpAgentLink {
   private readonly sessionHandlers = new Map<string, SessionCallbacks>()
+  private readonly sessionCommands = new Map<string, readonly AgyAvailableCommand[]>()
+  private readonly sessionModes = new Map<string, AcpSessionMode>()
+  private readonly sessionAvailableModes = new Map<string, readonly AcpSessionMode[]>()
+  private readonly observedContextWindows = new Map<string, number>()
+  private cachedAvailableCommands: readonly AgyAvailableCommand[] = []
   private readonly connection: ClientConnection
   private initResponse: InitializeResponse | undefined
   private tierState: AgyTierInfo | undefined
@@ -202,6 +274,8 @@ export class AcpAgentLink {
 
     const app = client({ name: PLUGIN_ID })
       .onNotification(CLIENT_METHODS.session_update, ({ params }) => {
+        // Capture commands/modes at link level BEFORE session/new resolves so pre-Turn-1 updates are never lost.
+        this.handleMetaSessionUpdate(params.sessionId, params.update)
         const handler = this.sessionHandlers.get(params.sessionId)
         handler?.onUpdate(params.update)
       })
@@ -250,6 +324,40 @@ export class AcpAgentLink {
     return this.initResponse?.agentCapabilities
   }
 
+  getSessionCommands(acpSessionId: string): readonly AgyAvailableCommand[] {
+    return this.sessionCommands.get(acpSessionId) ?? this.cachedAvailableCommands
+  }
+
+  getCachedAvailableCommands(): readonly AgyAvailableCommand[] {
+    return this.cachedAvailableCommands
+  }
+
+  getSessionMode(acpSessionId: string): AcpSessionMode {
+    return this.sessionModes.get(acpSessionId) ?? 'default'
+  }
+
+  getSessionAvailableModes(acpSessionId: string): readonly AcpSessionMode[] {
+    return this.sessionAvailableModes.get(acpSessionId) ?? [...ACP_SESSION_MODES]
+  }
+
+  updateModelContextWindow(modelId: string, size: number): void {
+    if (!modelId || !Number.isFinite(size) || size <= 0) return
+    const normalized = Math.floor(size)
+    if (this.observedContextWindows.get(modelId) === normalized) return
+    this.observedContextWindows.set(modelId, normalized)
+
+    let changed = false
+    const updatedModels = this.catalogState.models.map((m) => {
+      if (m.id !== modelId || m.contextWindow === normalized) return m
+      changed = true
+      return { ...m, contextWindow: normalized }
+    })
+    if (changed) {
+      this.catalogState = { ...this.catalogState, models: updatedModels }
+      this.onCatalogUpdate?.(this.catalogState)
+    }
+  }
+
   registerSession(acpSessionId: string, callbacks: SessionCallbacks): () => void {
     this.sessionHandlers.set(acpSessionId, callbacks)
     return () => {
@@ -274,11 +382,74 @@ export class AcpAgentLink {
     return res
   }
 
-  private updateCatalog(configOptions: readonly SessionConfigOption[] | null | undefined): void {
-    const next = extractCatalogFromConfigOptions(configOptions)
+  private handleMetaSessionUpdate(acpSessionId: string, update: SessionUpdate): void {
+    if (update.sessionUpdate === 'available_commands_update') {
+      const cmds = normalizeAvailableCommands(update.availableCommands)
+      this.sessionCommands.set(acpSessionId, cmds)
+      if (cmds.length > 0) {
+        this.cachedAvailableCommands = cmds
+        lastObservedCommands = cmds
+      }
+      return
+    }
+    if (update.sessionUpdate === 'current_mode_update') {
+      this.sessionModes.set(acpSessionId, normalizeAcpSessionMode(update.currentModeId))
+      return
+    }
+    if (update.sessionUpdate === 'config_option_update') {
+      const cfg = (update as { configOptions?: readonly SessionConfigOption[] | null }).configOptions
+      if (Array.isArray(cfg)) {
+        this.updateCatalog(cfg, acpSessionId)
+      }
+    }
+  }
+
+  private captureModesFromState(acpSessionId: string, modes: SessionModeState | null | undefined): void {
+    if (!modes) return
+    if (modes.currentModeId) {
+      this.sessionModes.set(acpSessionId, normalizeAcpSessionMode(modes.currentModeId))
+    }
+    if (Array.isArray(modes.availableModes) && modes.availableModes.length > 0) {
+      const filtered = modes.availableModes
+        .map((m) => m.id)
+        .filter((id): id is AcpSessionMode => (ACP_SESSION_MODES as readonly string[]).includes(id))
+      if (filtered.length > 0) {
+        this.sessionAvailableModes.set(acpSessionId, filtered)
+      }
+    }
+  }
+
+  private updateCatalog(
+    configOptions: readonly SessionConfigOption[] | null | undefined,
+    acpSessionId?: string,
+  ): void {
+    if (acpSessionId && Array.isArray(configOptions)) {
+      for (const opt of configOptions) {
+        if (opt.type === 'select' && (opt.category === 'mode' || opt.id === 'mode')) {
+          if (opt.currentValue) {
+            this.sessionModes.set(acpSessionId, normalizeAcpSessionMode(opt.currentValue))
+          }
+          const avail = flattenSelectOptions(opt.options)
+            .map((o) => o.value)
+            .filter((id): id is AcpSessionMode => (ACP_SESSION_MODES as readonly string[]).includes(id))
+          if (avail.length > 0) {
+            this.sessionAvailableModes.set(acpSessionId, avail)
+          }
+        }
+      }
+    }
+
+    const next = extractCatalogFromConfigOptions(configOptions, this.observedContextWindows)
     if (next.models.length > 0) {
       this.catalogState = next
       this.onCatalogUpdate?.(next)
+    } else if (next.modeOptionId !== null || next.thoughtOptionId !== null || next.modelOptionId !== null) {
+      this.catalogState = {
+        ...this.catalogState,
+        modelOptionId: next.modelOptionId ?? this.catalogState.modelOptionId,
+        thoughtOptionId: next.thoughtOptionId ?? this.catalogState.thoughtOptionId,
+        modeOptionId: next.modeOptionId ?? this.catalogState.modeOptionId,
+      }
     }
   }
 
@@ -307,7 +478,8 @@ export class AcpAgentLink {
       },
       { cancellationSignal: opts.signal },
     )
-    this.updateCatalog(res.configOptions)
+    this.updateCatalog(res.configOptions, res.sessionId)
+    this.captureModesFromState(res.sessionId, res.modes)
     this.captureTierFromResponse(res)
     return res
   }
@@ -330,11 +502,35 @@ export class AcpAgentLink {
       },
       { cancellationSignal: opts.signal },
     )
-    if (res && typeof res === 'object' && 'configOptions' in res) {
-      this.updateCatalog((res as LoadSessionResponse).configOptions)
+    if (res && typeof res === 'object') {
+      if ('configOptions' in res) {
+        this.updateCatalog((res as LoadSessionResponse).configOptions, acpSessionId)
+      }
+      if ('modes' in res) {
+        this.captureModesFromState(acpSessionId, (res as LoadSessionResponse).modes)
+      }
     }
     this.captureTierFromResponse(res)
     return res
+  }
+
+  async setSessionMode(
+    acpSessionId: string,
+    mode: AcpSessionMode,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const normalized = normalizeAcpSessionMode(mode)
+    if (this.catalogState.modeOptionId) {
+      await this.setConfigOption(acpSessionId, this.catalogState.modeOptionId, normalized, signal)
+      this.sessionModes.set(acpSessionId, normalized)
+      return
+    }
+    await this.connection.agent.request(
+      AGENT_METHODS.session_set_mode,
+      { sessionId: acpSessionId, modeId: normalized },
+      { cancellationSignal: signal },
+    )
+    this.sessionModes.set(acpSessionId, normalized)
   }
 
   async logout(signal?: AbortSignal): Promise<void> {
@@ -358,7 +554,7 @@ export class AcpAgentLink {
       { sessionId: acpSessionId, configId, value },
       { cancellationSignal: signal },
     )
-    this.updateCatalog(res.configOptions)
+    this.updateCatalog(res.configOptions, acpSessionId)
     return res
   }
 

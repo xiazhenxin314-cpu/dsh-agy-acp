@@ -1,63 +1,58 @@
 /**
  * Filters `system-prompt/assemble` sections for `agy-acp` sessions so DSH Trajectory
- * truthfully shows only what Antigravity ACP receives (`antigravity:runtime` + enabled
- * `deployment:soul`/`deployment:memory`), stripping unforwarded DSH identity/tool prompts.
+ * truthfully shows verbatim ONLY what `_meta.antigravity.systemPrompt.append` sends
+ * (`dsh:soul`, `dsh:memory`, `dsh:mcp-tools`, `dsh:image-gen`), stripping unforwarded
+ * DSH identity/tool/skill prompts and emitting `[]` when nothing is forwarded.
  *
  * @module host/adapter/trajectory-prompt
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AssembledSection, PromptPresentation } from '@deepseek-ai/dsh-system-prompt'
 import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import type { AgyAcpPluginConfig } from '../config.js'
 import type { McpBridgeToolDescriptor } from '../mcp/mcp-bridge.js'
 import { isMemoryPluginEnabled } from '../submodules/registry.js'
 import type { McpToolCatalog } from '../tools/mcp-catalog.js'
+import { buildForwardedSystemPromptParts } from './prompt-parts.js'
 
-const FORWARDED_MEMORY_SECTION_NAMES = new Set(['deployment:soul', 'deployment:memory'])
-const RUNTIME_SECTION_NAME = 'antigravity:runtime'
-const HARNESS_IDENTITY_ORDER = -1000
-
-export function buildAntigravityRuntimeSectionText(
-  tools: readonly McpBridgeToolDescriptor[],
-  memoryEnabled: boolean,
-): string {
-  const toolLine = tools.length > 0
-    ? `Enabled DSH loopback MCP tools (${tools.length}): ${tools.map((t) => `mcp_dsh_${t.name}`).join(', ')}.`
-    : 'Enabled DSH loopback MCP tools: none (all optional DSH MCP submodules are disabled for this session).'
-  const memoryLine = memoryEnabled
-    ? 'Workspace soul/memory forwarding: enabled (deployment:soul and deployment:memory forwarded when present).'
-    : 'Workspace soul/memory forwarding: disabled.'
-
-  return [
-    `Antigravity ACP native runtime (provider: ${AGY_PROVIDER_ID}).`,
-    'DeepSeek Harness core identity prompt, built-in DSH tool guides, and DSH skills are NOT forwarded to Antigravity ACP.',
-    toolLine,
-    memoryLine,
-  ].join('\n')
+const SECTION_ORDER_BY_ID: Readonly<Record<string, number>> = {
+  'dsh:soul': 0,
+  'dsh:memory': 10,
+  'dsh:mcp-tools': 20,
+  'dsh:image-gen': 30,
 }
 
 export function filterAntigravityTrajectorySections(
   sections: readonly AssembledSection[],
   tools: readonly McpBridgeToolDescriptor[],
   memoryEnabled: boolean,
+  imageGenDefaultHint?: string | null,
 ): AssembledSection[] {
-  const runtimeSection: AssembledSection = {
-    name: RUNTIME_SECTION_NAME,
-    order: HARNESS_IDENTITY_ORDER,
-    text: buildAntigravityRuntimeSectionText(tools, memoryEnabled),
+  const soulSection = memoryEnabled
+    ? sections.find((section) => section.name === 'deployment:soul' && !section.retire)
+    : undefined
+  const memorySection = memoryEnabled
+    ? sections.find((section) => section.name === 'deployment:memory' && !section.retire)
+    : undefined
+
+  const parts = buildForwardedSystemPromptParts({
+    soul: soulSection?.text ?? null,
+    memory: memorySection?.text ?? null,
+    mcpDescriptors: tools,
+    imageGenDefaultHint: imageGenDefaultHint ?? null,
+  })
+
+  if (parts.length === 0) {
+    return []
+  }
+
+  return parts.map((part, idx) => ({
+    name: part.id,
+    order: SECTION_ORDER_BY_ID[part.id] ?? 100 + idx,
+    text: part.content,
     interpolate: false,
-  }
-
-  if (!memoryEnabled) {
-    return [runtimeSection]
-  }
-
-  const forwardedMemory = sections.filter(
-    (section) => FORWARDED_MEMORY_SECTION_NAMES.has(section.name) && !section.retire,
-  )
-  return [runtimeSection, ...forwardedMemory]
+  }))
 }
 
 export function installAntigravityTrajectoryPromptFilter(
@@ -76,11 +71,12 @@ export function installAntigravityTrajectoryPromptFilter(
     const sessionId = context?.session?.id ?? agent?.id
     const memoryEnabled = isMemoryPluginEnabled() && (config.soulMemoryEnabled?.get?.() ?? true)
     const tools = mcpCatalog.describeForAgent(agent, sessionId)
+    const imageGenDefaultHint = mcpCatalog.getImageGenGuidance(sessionId)
     const rawSections = Array.isArray(result?.sections) ? result.sections : []
 
     return {
       ...result,
-      sections: filterAntigravityTrajectorySections(rawSections, tools, memoryEnabled),
+      sections: filterAntigravityTrajectorySections(rawSections, tools, memoryEnabled, imageGenDefaultHint),
     }
-  })
+  }, { prepend: true })
 }

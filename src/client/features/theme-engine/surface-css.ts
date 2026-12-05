@@ -71,8 +71,11 @@ html[data-agy-theme="gemini-optical"] body[data-ds-dark-theme] [data-conversatio
     radial-gradient(44% 38% at 80% 14%, rgba(168, 85, 247, .12), transparent 68%);
 }
 
-/* ── Hero preset auto-hide in Antigravity mode ── */
+/* ── Hero preset & session header AgentPresetLabel ("PTC 模式") auto-hide in Antigravity mode ── */
 html[data-agy-engine="agy-acp"][data-agy-hide-preset="true"] [data-slot="conversation.hero.agentPreset"] {
+  display: none !important;
+}
+html[data-agy-engine="agy-acp"] [data-slot="conversation.session.header.actions"] [data-slot-item][data-plugin="@deepseek-ai/dsh-client-ui-agent-preset"] {
   display: none !important;
 }
 

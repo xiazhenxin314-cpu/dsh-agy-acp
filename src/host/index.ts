@@ -3,13 +3,19 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { AGY_PROVIDER_ID } from '../shared/constants.js'
+import type { AgyPersistedModelSelection, AgyTelemetryProjectionState } from '../shared/contracts.js'
 import { closeAllActiveAcpLinks } from './acp/agent-link.js'
 import { AgyAuthManager } from './acp/auth-manager.js'
 import { AgyProcessPool } from './acp/process-pool.js'
 import { AcpSessionStore } from './acp/session-store.js'
 import { TurnBridgeManager } from './acp/turn-bridge.js'
 import { AgyAcpLlmAdapter } from './adapter/llm-adapter.js'
+import { installAntigravityPreStepFilter } from './adapter/pre-step-filter.js'
 import { installAntigravityTrajectoryPromptFilter } from './adapter/trajectory-prompt.js'
+import {
+  getSessionDesiredAcpMode,
+  installAcpCommandBridge,
+} from './commands/acp-command-bridge.js'
 import { Config, type AgyAcpPluginConfig } from './config.js'
 import {
   createAgyRuntimeProjectionDefinition,
@@ -21,17 +27,66 @@ import { McpBridge } from './mcp/mcp-bridge.js'
 import { registerAgyWebRoutes } from './routes/api.js'
 import { getOptionalService } from './service-lookup.js'
 import { clearSubmoduleSessionState } from './submodules/registry.js'
+import {
+  clearLiveAgyTelemetry,
+  createAgyTelemetryProjectionDefinition,
+} from './telemetry/projection.js'
 import { McpToolCatalog } from './tools/mcp-catalog.js'
 import { installAcpProxyToolRegistry } from './tools/proxy-registry.js'
+import { AgyBrainReader } from './workbench/brain-reader.js'
 
 export { Config }
 export const name = 'agy-acp'
 export const inject = ['llm', 'agents', 'sessionProjections'] as const
 
+function parsePersistedSelection(raw: unknown): AgyPersistedModelSelection | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const obj = parsed as Record<string, unknown>
+    if (typeof obj.provider !== 'string' || !obj.provider.trim()) return null
+    if (typeof obj.model !== 'string' || !obj.model.trim()) return null
+    const effort = typeof obj.reasoningEffort === 'string' && obj.reasoningEffort.trim()
+      ? obj.reasoningEffort.trim()
+      : undefined
+    return {
+      provider: obj.provider.trim(),
+      model: obj.model.trim(),
+      ...(effort ? { reasoningEffort: effort } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
 export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
   const sessionStore = new AcpSessionStore(ctx)
   const turnBridge = new TurnBridgeManager()
-  const defaultsTracker = new FamilyDefaultTracker()
+  const brainReader = new AgyBrainReader(sessionStore)
+
+  let persistQueue: Promise<void> = Promise.resolve()
+  const defaultsTracker = new FamilyDefaultTracker({
+    initialDsh: parsePersistedSelection(config.lastDshSelection?.get?.()),
+    initialAgy: parsePersistedSelection(config.lastAgySelection?.get?.()),
+    persistSelection: (family, selection) => {
+      const json = JSON.stringify(selection)
+      const configKey = family === 'agy' ? 'lastAgySelection' : 'lastDshSelection'
+      if (family === 'agy') config.lastAgySelection?.set?.(json)
+      else config.lastDshSelection?.set?.(json)
+
+      const editor = getOptionalService<{
+        edit(entry: unknown, fn: (c: Record<string, unknown>) => Record<string, unknown>): Promise<void>
+      }>(ctx, 'configEditor')
+      const entry = ctx.fiber?.entry
+      if (editor && entry !== undefined) {
+        persistQueue = persistQueue
+          .then(() => editor.edit(entry, (current) => ({ ...current, [configKey]: json })))
+          .catch(() => {})
+      }
+    },
+  })
+
   const mcpBridge = new McpBridge({
     log: (msg) => ctx.logger.debug(msg),
   })
@@ -79,6 +134,7 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
   const observedAgySessions = new Set<string>()
   let disposed = false
   let projectionHandle: ProjectionHandle<AgyRuntimeProjectionState> | undefined
+  let telemetryProjectionHandle: ProjectionHandle<AgyTelemetryProjectionState> | undefined
 
   const listAgySessionIds = (): string[] => {
     const ids = new Set<string>(sessionStore.listSessionIds())
@@ -99,12 +155,28 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
     mcpBridge,
     mcpCatalog,
     config,
+    brainReader,
   })
   ctx.effect(() => ctx.llm.registerAdapter([AGY_PROVIDER_ID], adapter), 'dsh-agy-acp: llm adapter')
   ctx.effect(() => installAcpProxyToolRegistry(ctx, turnBridge, isSessionLocked), 'dsh-agy-acp: proxy tool registry')
   ctx.effect(
     () => installAntigravityTrajectoryPromptFilter(ctx, config, mcpCatalog),
     'dsh-agy-acp: trajectory prompt filter',
+  )
+  ctx.effect(
+    () => installAntigravityPreStepFilter(ctx, config),
+    'dsh-agy-acp: pre-step decontamination filter',
+  )
+  ctx.effect(
+    () => installAcpCommandBridge({
+      ctx,
+      config,
+      pool,
+      sessionStore,
+      getRuntimeProjectionHandle: () => projectionHandle,
+      observedAgySessions,
+    }),
+    'dsh-agy-acp: acp slash command & skill bridge',
   )
 
   const injectOptional = (service: string, mount: (scopedCtx: Context) => void): void => {
@@ -136,6 +208,13 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
         pool,
         defaultsTracker,
         authManager,
+        sessionStore,
+        brainReader,
+        getTelemetryProjectionHandle: () => telemetryProjectionHandle,
+        getDesiredModeForSession: (sessionId) => {
+          const agentsSvc = getOptionalService<{ get?(id: unknown): Agent | undefined }>(ctx, 'agents')
+          return getSessionDesiredAcpMode(sessionId, agentsSvc?.get?.(sessionId), config)
+        },
         isSessionLocked,
         listAgySessionIds,
       }),
@@ -152,6 +231,8 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
     void turnBridge.cancelSession(agent.id)
     adapter.releaseSession(agent.id)
     clearSubmoduleSessionState(agent.id)
+    clearLiveAgyTelemetry(agent.id)
+    brainReader.clearSession(agent.id)
   })
 
   // Register Turn-1 projection + Gate 1 (even if sessionController mounts late) & Gate 2.
@@ -162,6 +243,8 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
       observedAgySessions.add(sessionId)
     },
   )
+
+  const telemetryProjectionDef = createAgyTelemetryProjectionDefinition()
 
   ctx.effect(() => () => {
     disposed = true
@@ -176,6 +259,11 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
       const h = projectionHandle
       projectionHandle = undefined
       void h.dispose()
+    }
+    if (telemetryProjectionHandle) {
+      const th = telemetryProjectionHandle
+      telemetryProjectionHandle = undefined
+      void th.dispose()
     }
     adapter.dispose()
     void mcpBridge.close()
@@ -201,5 +289,13 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
     gateDisposers.push(() => {
       void injectScope.dispose()
     })
+  })
+
+  void ctx.sessionProjections.register(telemetryProjectionDef).then((handle) => {
+    if (disposed) {
+      void handle.dispose()
+      return
+    }
+    telemetryProjectionHandle = handle
   })
 }
