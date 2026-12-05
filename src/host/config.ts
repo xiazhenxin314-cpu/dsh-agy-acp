@@ -41,6 +41,8 @@ export interface AgyAcpPluginConfig {
   heroBadge: VolatileField<string>
   /** Volatile local remark/label for the active Antigravity account. */
   accountRemark: VolatileField<string>
+  /** Volatile persisted email captured from official `agy acp --login` output. */
+  accountEmail: VolatileField<string>
 }
 
 export const Config = z.object({
@@ -124,4 +126,9 @@ export const Config = z.object({
     .default('')
     .volatile()
     .description('Local remark or alias for the signed-in Antigravity account.'),
+  accountEmail: z
+    .string()
+    .default('')
+    .volatile()
+    .description('Email address captured from official agy acp --login output.'),
 }) as unknown as z<AgyAcpPluginConfig>

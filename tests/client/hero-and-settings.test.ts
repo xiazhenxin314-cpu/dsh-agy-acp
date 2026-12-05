@@ -275,21 +275,13 @@ test('Figure 2 Settings tab renders 3 clean cards, 2-step logout, OAuth drawer, 
   await drain()
   assert.equal(fixture.rootAttributes.get('data-agy-hide-preset'), 'false')
 
-  // Save accountRemark + toggle Soul & Memory -> posts to /api/agy-acp/config.
-  const remarkInput = findElement(tree, el => el.type === 'input' && el.props.id === 'agy-acp-remark-input')
-  assert.ok(remarkInput)
-  if (typeof remarkInput.props.onChange === 'function') remarkInput.props.onChange({ currentTarget: { value: 'Work account' } })
-  tree = renderPage()
-  const remarkSaveBtn = findAllElements(tree, el => el.type === 'button').find(b => b.props.children === 'settings.account.remarkSave')
-  assert.ok(remarkSaveBtn)
-  if (typeof remarkSaveBtn.props.onClick === 'function') remarkSaveBtn.props.onClick()
-  await drain()
+  // Account remark row is removed; toggle Soul & Memory -> posts to /api/agy-acp/config.
+  assert.equal(findElement(tree, el => el.type === 'input' && el.props.id === 'agy-acp-remark-input'), undefined)
   const memorySwitch = findAllElements(tree, el => el.type === 'input' && el.props.role === 'switch')
     .find(el => el.props['aria-label'] === 'settings.modules.memoryTitle')
   assert.ok(memorySwitch)
   if (typeof memorySwitch.props.onChange === 'function') memorySwitch.props.onChange({ currentTarget: { checked: false } })
   await drain()
-  assert.equal(liveStatus.accountRemark, 'Work account')
   assert.equal(liveStatus.soulMemoryEnabled, false)
   assert.ok(findElement(tree, el => el.props.children === 'settings.runtime.strictLockOff'))
 

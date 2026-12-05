@@ -229,6 +229,8 @@ export function validateLocalCallbackUrl(rawUrl: string, expectedPort: number | 
 export interface AgyAuthManagerOptions {
   readonly getAgyBin: () => string
   readonly getRemark: () => string
+  readonly getPersistedEmail?: () => string
+  readonly persistEmail?: (email: string) => void
   readonly pool?: Pick<AgyProcessPool, 'ensureLink'> & { dispose?: () => Promise<void> }
   readonly recyclePool?: () => Promise<void>
   readonly logger?: { debug?(...args: unknown[]): void; warn?(...args: unknown[]): void }
@@ -272,11 +274,19 @@ export class AgyAuthManager {
     })
   }
 
+  private setAccountEmail(email: string | null): void {
+    const normalized = email?.trim() || null
+    if (this.accountEmail === normalized) return
+    this.accountEmail = normalized
+    this.options.persistEmail?.(normalized ?? '')
+  }
+
   private snapshot(): AgyAuthStatus {
     const activeTier = this.signedIn ? (this.tier ?? getObservedAgyTier()) : null
+    const knownEmail = this.accountEmail ?? (this.options.getPersistedEmail?.().trim() || null)
     return {
       signedIn: this.signedIn,
-      accountEmail: this.signedIn ? this.accountEmail : null,
+      accountEmail: this.signedIn ? knownEmail : null,
       tierName: activeTier?.name ?? null,
       tierId: activeTier?.id ?? null,
       quotaGroups: this.quotaGroups,
@@ -305,7 +315,7 @@ export class AgyAuthManager {
       this.quotaGroups = result.quotaGroups
       if (!result.signedIn) {
         this.tier = null
-        this.accountEmail = null
+        this.setAccountEmail(null)
         clearObservedAgyTier()
       } else if (this.loginState === 'error' && !this.loginChild) {
         this.loginState = 'idle'
@@ -428,7 +438,7 @@ export class AgyAuthManager {
     const tryParseOutput = (requireLineTerminator: boolean): void => {
       if (this.loginChild !== child) return
       const email = parseLoggedInEmail(combinedOutput)
-      if (email) this.accountEmail = email
+      if (email) this.setAccountEmail(email)
       if (this.authUrl) return
       const candidate = requireLineTerminator
         ? (() => {
@@ -483,7 +493,7 @@ export class AgyAuthManager {
         clearPartialTimer()
         if (this.loginChild !== child) { resolve(code); return }
         const finalEmail = parseLoggedInEmail(combinedOutput)
-        if (finalEmail) this.accountEmail = finalEmail
+        if (finalEmail) this.setAccountEmail(finalEmail)
         if (this.loginLifetimeTimer !== undefined) {
           clearTimeout(this.loginLifetimeTimer)
           this.loginLifetimeTimer = undefined
@@ -603,7 +613,7 @@ export class AgyAuthManager {
     this.loginState = 'idle'
     this.authUrl = null
     this.loginError = null
-    this.accountEmail = null
+    this.setAccountEmail(null)
 
     if (this.options.pool) {
       const link = await this.options.pool.ensureLink()

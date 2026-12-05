@@ -96,26 +96,16 @@ export function AgyGeneralThemeRow({ themes, t }: { themes: ThemeController; t: 
   )
 }
 
-function AccountCard({ status, engine, auth, t }: {
-  status: AgyStatusResponse; engine: EngineStore; auth: AuthStore; t: AgyTranslate
+function AccountCard({ status, auth, t }: {
+  status: AgyStatusResponse; auth: AuthStore; t: AgyTranslate
 }) {
-  const engineSnap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const authSnap = useSyncExternalStore(auth.subscribe, auth.getSnapshot)
   const authStatus = authSnap.authStatus ?? status.authStatus
   const signedIn = authStatus?.signedIn ?? false
   const accountEmail = authStatus?.accountEmail ?? null
   const loginState = authStatus?.loginState ?? 'idle'
-  const allQuotaGroups = authStatus?.quotaGroups ?? []
-  const geminiQuotaGroups = allQuotaGroups.filter(g => /gemini/i.test(g.name))
-  const quotaGroups = geminiQuotaGroups.length > 0 ? geminiQuotaGroups : allQuotaGroups
-  const savedRemark = status.accountRemark ?? authStatus?.remark ?? ''
-  const [remarkDraft, setRemarkDraft] = useState(savedRemark)
-  const [lastSavedRemark, setLastSavedRemark] = useState(savedRemark)
+  const quotaGroups = authStatus?.quotaGroups ?? []
   const [callbackDraft, setCallbackDraft] = useState('')
-
-  useEffect(() => {
-    if (savedRemark !== lastSavedRemark) { setRemarkDraft(savedRemark); setLastSavedRemark(savedRemark) }
-  }, [savedRemark, lastSavedRemark])
 
   useEffect(() => {
     if (signedIn && callbackDraft) setCallbackDraft('')
@@ -129,9 +119,7 @@ function AccountCard({ status, engine, auth, t }: {
     || authSnap.actionError === 'callbackFailed'
   )
   const safeAuthUrl = authStatus?.authUrl && /^https:\/\//i.test(authStatus.authUrl) ? authStatus.authUrl : null
-  const saveRemark = () => {
-    if (remarkDraft !== savedRemark) void engine.updateConfig({ accountRemark: remarkDraft })
-  }
+  const cliVersionLabel = status.agyVersion ? `agy v${status.agyVersion}` : 'agy CLI'
 
   return (
     <section className="agy-acp-settings-card" data-agy-card="account">
@@ -146,9 +134,6 @@ function AccountCard({ status, engine, auth, t }: {
             <span className="agy-acp-pill" data-tone={authStatus?.tierName ? 'info' : 'muted'} title={t('settings.account.tierLabel')}>
               {authStatus?.tierName ?? t('settings.account.tierUnknown')}
             </span>
-          )}
-          {signedIn && accountEmail && (
-            <span className="agy-acp-settings-desc">{accountEmail}</span>
           )}
         </div>
         <div className="agy-acp-settings-actions">
@@ -170,6 +155,19 @@ function AccountCard({ status, engine, auth, t }: {
           )}
         </div>
       </div>
+
+      {signedIn && (
+        <div className="agy-acp-account-identity">
+          {accountEmail ? (
+            <span className="agy-acp-settings-label" data-agy-account-email="">{accountEmail}</span>
+          ) : (
+            <span className="agy-acp-settings-desc" data-agy-account-fallback="">
+              {t('settings.account.signedInViaCli', { cli: cliVersionLabel })}
+            </span>
+          )}
+          {accountEmail && <span className="agy-acp-settings-desc">· {cliVersionLabel}</span>}
+        </div>
+      )}
 
       {!status.agyInstalled && <div className="agy-acp-banner-warn" role="status">{t('settings.account.cliMissing')}</div>}
       {authSnap.actionError === 'logoutFailed' && (
@@ -227,19 +225,6 @@ function AccountCard({ status, engine, auth, t }: {
             ))}
           </div>
         )}
-      </div>
-
-      <div className="agy-acp-settings-row agy-acp-settings-divider">
-        <label className="agy-acp-settings-label" htmlFor="agy-acp-remark-input">{t('settings.account.remarkLabel')}</label>
-        <div className="agy-acp-settings-control">
-          <input id="agy-acp-remark-input" type="text" className="agy-acp-settings-input agy-acp-settings-input-remark"
-            value={remarkDraft} placeholder={t('settings.account.remarkPlaceholder')} onChange={e => setRemarkDraft(e.currentTarget.value)}
-            onKeyDown={e => { if (!e.nativeEvent?.isComposing && e.keyCode !== 229 && e.key === 'Enter') saveRemark() }} />
-          <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary"
-            disabled={remarkDraft === savedRemark} onClick={saveRemark}>
-            {t('settings.account.remarkSave')}
-          </button>
-        </div>
       </div>
     </section>
   )
@@ -375,7 +360,7 @@ export function AgySettingsPage({ engine, themes, auth, t }: SettingsPageProps) 
         {(engineSnap.configError || themeSnap.saveFailed) && (
           <div className="agy-acp-banner-error" role="alert">{themeSnap.saveFailed ? t('theme.saveFailed') : t('settings.saveFailed')}</div>
         )}
-        <AccountCard status={status} engine={engine} auth={auth} t={t} />
+        <AccountCard status={status} auth={auth} t={t} />
         <section className="agy-acp-settings-card" data-agy-card="modules">
           <div className="agy-acp-settings-card-head"><h3 className="agy-acp-settings-card-title">{t('settings.modules.title')}</h3></div>
           <div className="agy-acp-settings-rows">

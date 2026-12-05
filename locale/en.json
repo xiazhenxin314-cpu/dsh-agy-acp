@@ -20,6 +20,7 @@
   "settings.account.title": "Account & Quota",
   "settings.account.signedIn": "Signed in",
   "settings.account.signedOut": "Signed out",
+  "settings.account.signedInViaCli": "Signed in via local {cli} (sign in here to record account email)",
   "settings.account.tierLabel": "Plan tier",
   "settings.account.tierUnknown": "Unknown tier",
   "settings.account.remarkLabel": "Account remark",

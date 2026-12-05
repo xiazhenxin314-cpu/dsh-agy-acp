@@ -22,6 +22,7 @@ export const settingsPanelCss = `
 .agy-acp-settings-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap; }
 .agy-acp-settings-card-title-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; }
 .agy-acp-settings-card-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; color: var(--dsw-alias-label-primary); }
+.agy-acp-account-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: -6px; }
 .agy-acp-settings-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; flex-wrap: nowrap; }
 .agy-acp-pill {
   display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;

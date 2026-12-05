@@ -20,6 +20,7 @@
   "settings.account.title": "账号与配额",
   "settings.account.signedIn": "已登录",
   "settings.account.signedOut": "未登录",
+  "settings.account.signedInViaCli": "已通过本机 {cli} 登录（在此页重新登录后自动记录邮箱）",
   "settings.account.tierLabel": "订阅等级",
   "settings.account.tierUnknown": "未知等级",
   "settings.account.remarkLabel": "账号备注",

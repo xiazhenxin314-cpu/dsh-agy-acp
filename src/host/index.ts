@@ -48,6 +48,17 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
   const authManager = new AgyAuthManager({
     getAgyBin: () => config.agyBin,
     getRemark: () => config.accountRemark?.get?.() ?? '',
+    getPersistedEmail: () => config.accountEmail?.get?.() ?? '',
+    persistEmail: (email) => {
+      config.accountEmail?.set?.(email)
+      const editor = getOptionalService<{
+        edit(entry: unknown, fn: (c: Record<string, unknown>) => Record<string, unknown>): Promise<void>
+      }>(ctx, 'configEditor')
+      const entry = ctx.fiber?.entry
+      if (editor && entry !== undefined) {
+        void editor.edit(entry, (current) => ({ ...current, accountEmail: email })).catch(() => {})
+      }
+    },
     pool,
     logger: ctx.logger,
     recyclePool: async () => {
