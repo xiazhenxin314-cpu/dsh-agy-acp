@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="agyMemoryFront" x1="7" y1="10" x2="25" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="55%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="agyMemoryBack" x1="11" y1="6" x2="29" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <mask id="agyMemoryBackGap">
+      <rect width="36" height="36" fill="#FFFFFF"/>
+      <rect x="5.4" y="8.4" width="21.2" height="23.2" rx="4.6" fill="#000000"/>
+    </mask>
+    <mask id="agyMemoryStarCutout">
+      <rect width="36" height="36" fill="#FFFFFF"/>
+      <path d="M16 14.3L17.65 18.35L21.7 20L17.65 21.65L16 25.7L14.35 21.65L10.3 20L14.35 18.35L16 14.3Z" fill="#000000"/>
+    </mask>
+  </defs>
+  <rect x="11" y="6" width="18" height="20" rx="3.2" fill="url(#agyMemoryBack)" opacity="0.88" mask="url(#agyMemoryBackGap)"/>
+  <rect x="7" y="10" width="18" height="20" rx="3.2" fill="url(#agyMemoryFront)" mask="url(#agyMemoryStarCutout)"/>
+</svg>

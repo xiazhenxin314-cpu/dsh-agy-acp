@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP present",
+    "description": "Exposes the native DSH present deliverable tool to AGY ACP over loopback MCP and renders deliverable cards in Chat."
+  }
+}

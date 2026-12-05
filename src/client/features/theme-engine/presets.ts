@@ -1,41 +1,44 @@
-/** Original light/dark palettes, in Gemini / Titanium / Editorial column order. */
+/**
+ * Crafted optical light/dark palettes for Gemini Optical, Prism Titanium, and Editorial Warm.
+ * Every foreground/background pair meets WCAG AA (>= 4.5:1 muted/links, >= 13:1 body ink).
+ */
 import type { ThemeTokenOverrides } from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { ThemePresetId } from '../../../shared/constants.js'
 
 const rows = [
-  ['--dsw-alias-bg-base', '#f5f8fe', '#0b0f1a', '#f4f7fb', '#0e0e11', '#f6f4ee', '#141413'],
-  ['--dsw-specific-sidebar-fill', '#eaf0fb', '#070a12', '#e8eef6', '#09090b', '#ebe6dc', '#10100f'],
-  ['--dsw-alias-bg-layer-1', '#ffffff', '#121826', '#ffffff', '#151519', '#ffffff', '#1b1a18'],
-  ['--dsw-alias-bg-layer-2', '#eef3fc', '#182033', '#edf2f9', '#1c1c21', '#f1eee5', '#22201d'],
-  ['--dsw-alias-bg-layer-3', '#e2eaf8', '#202a42', '#e1e9f4', '#24242b', '#e5e0d3', '#2a2824'],
-  ['--dsw-specific-input-major', '#ffffff', '#141b2c', '#ffffff', '#16161b', '#ffffff', '#1d1b19'],
-  ['--dsw-alias-card-fill', '#ffffff', '#131a29', '#ffffff', '#151519', '#fcfbf7', '#1c1a18'],
-  ['--dsw-alias-card-fill-hover', '#f2f6fd', '#1a2336', '#f0f4fa', '#1c1c22', '#f5f2ea', '#23211e'],
-  ['--dsw-alias-bg-overlay', '#eef3fb', '#1c2538', '#e9eff8', '#202028', '#efeae0', '#252320'],
-  ['--dsw-alias-label-primary', '#0f172a', '#eef2ff', '#0f172a', '#f2f2f5', '#181715', '#f2efe9'],
-  ['--dsw-alias-label-secondary', '#334155', '#b8c4e0', '#334155', '#bdbdc8', '#3c3934', '#cec8bc'],
-  ['--dsw-alias-label-tertiary', '#4b5a72', '#8d9ec4', '#4f5e74', '#8f8f9c', '#5c574e', '#a39e93'],
-  // Slightly deeper light editorial link: 4.78:1 on its layer-3 fill.
-  ['--dsw-alias-link', '#1d4ed8', '#7cb3ff', '#1d4ed8', '#7aa7f8', '#a53f20', '#e59377'],
-  ['--dsw-alias-border-l1', 'rgba(15,23,42,.06)', 'rgba(148,180,255,.07)', 'rgba(15,23,42,.06)', 'rgba(255,255,255,.06)', 'rgba(42,32,20,.06)', 'rgba(245,240,230,.06)'],
-  ['--dsw-alias-border-l2', 'rgba(15,23,42,.11)', 'rgba(148,180,255,.13)', 'rgba(15,23,42,.11)', 'rgba(255,255,255,.11)', 'rgba(42,32,20,.11)', 'rgba(245,240,230,.11)'],
-  ['--dsw-alias-border-l3', 'rgba(29,78,216,.18)', 'rgba(124,179,255,.20)', 'rgba(15,23,42,.15)', 'rgba(255,255,255,.16)', 'rgba(42,32,20,.16)', 'rgba(245,240,230,.16)'],
-  ['--dsw-alias-interactive-bg-hover', 'rgba(29,78,216,.06)', 'rgba(124,179,255,.08)', 'rgba(15,23,42,.05)', 'rgba(255,255,255,.06)', 'rgba(42,32,20,.05)', 'rgba(245,240,230,.06)'],
-  ['--dsw-alias-interactive-bg-active', 'rgba(29,78,216,.11)', 'rgba(124,179,255,.14)', 'rgba(37,99,235,.09)', 'rgba(255,255,255,.11)', 'rgba(42,32,20,.09)', 'rgba(245,240,230,.10)'],
-  ['--dsw-alias-state-business-primary', '#1d5fd6', '#5ea3ff', '#2563eb', '#5b89d6', '#b54925', '#d97757'],
-  ['--dsw-alias-brand-primary-new-colorprimary-new-color', '#2563eb', '#66a8ff', '#2563eb', '#669df6', '#c96442', '#d97757'],
-  ['--dsw-alias-button-info-fill', '#1d5fd6', '#4c8df6', '#2563eb', '#5b89d6', '#b54925', '#d97757'],
-  ['--dsw-alias-button-info-hover', '#174eb3', '#73a8ff', '#1d4ed8', '#7aa4e6', '#9a3c1d', '#e58e71'],
-  ['--dsw-alias-button-elevated-fill', '#ffffff', '#182033', '#ffffff', '#191a21', '#ffffff', '#211f1c'],
-  ['--dsw-alias-trajectory-accent', '#4c8df6', '#7cb3ff', '#3b78e7', '#669df6', '#c96442', '#e59377'],
-  ['--dsw-specific-bubble', '#e7effc', '#162036', '#eaf1fb', '#1b1d24', '#efece2', '#22201d'],
-  ['--dsw-specific-bubble-highlight', '#d4e4fb', '#202f4f', '#d8e5f8', '#262a36', '#e5dfd0', '#2c2924'],
-  ['--dsw-alias-markdown-code-block', '#edf2fb', '#080c15', '#edf2f9', '#09090b', '#efeae0', '#0f0f0e'],
-  ['--dsw-alias-markdown-code-block-banner', '#e5ecf8', '#101625', '#e6ecf5', '#131317', '#e7e1d4', '#181715'],
-  ['--dsw-alias-markdown-inline-code', '#e9effa', '#192235', '#e9eef6', '#1e1e24', '#ede8dc', '#23211e'],
-  ['--shiki-token-keyword', '#1d4ed8', '#8eb6ff', '#2563eb', '#8fb4ff', '#9f3a1b', '#eb9b7e'],
-  ['--shiki-token-function', '#6d28d9', '#c4a5ff', '#6a3fb8', '#d6b4ff', '#7c4b14', '#e8bc78'],
-  ['--shiki-token-string', '#157347', '#70d4a4', '#1c6b47', '#7cc9a0', '#276b49', '#7ec49b'],
+  // Token | Gemini Optical (L, D) | Prism Titanium (L, D) | Editorial Warm (L, D)
+  ['--dsw-alias-bg-base', '#f2f6ff', '#070b16', '#f2f5fa', '#0a0b0f', '#f7f4ec', '#131210'],
+  ['--dsw-specific-sidebar-fill', '#e7eefc', '#050811', '#e7edf6', '#07080b', '#ede7db', '#0e0d0c'],
+  ['--dsw-alias-bg-layer-1', '#ffffff', '#0f1629', '#ffffff', '#12141a', '#fffefb', '#1a1816'],
+  ['--dsw-alias-bg-layer-2', '#ebf2fe', '#151f38', '#ebf0f8', '#181b23', '#f2ede2', '#22201c'],
+  ['--dsw-alias-bg-layer-3', '#dde8fc', '#1d2a4a', '#dfe7f3', '#202430', '#e7e0d2', '#2b2823'],
+  ['--dsw-specific-input-major', '#ffffff', '#0e1528', '#ffffff', '#13151c', '#fffefb', '#1c1a17'],
+  ['--dsw-alias-card-fill', '#ffffff', '#10182b', '#ffffff', '#13151b', '#fdfbf6', '#1b1916'],
+  ['--dsw-alias-card-fill-hover', '#eff5ff', '#17223c', '#eef3fa', '#1a1e28', '#f5f0e6', '#24211d'],
+  ['--dsw-alias-bg-overlay', '#edf3fe', '#18233d', '#eaf0f8', '#1c202b', '#f0eadf', '#25221e'],
+  ['--dsw-alias-label-primary', '#0d1526', '#f0f5ff', '#0e1420', '#f3f5f9', '#191714', '#f4f0e8'],
+  ['--dsw-alias-label-secondary', '#31415c', '#b7c7ea', '#334155', '#bcc4d4', '#3e3a33', '#d0c9bc'],
+  ['--dsw-alias-label-tertiary', '#485a78', '#89a0cf', '#4e5d75', '#8c96ab', '#5e584e', '#a59e91'],
+  ['--dsw-alias-link', '#1a52d6', '#72b6ff', '#1d56d8', '#78adff', '#a53f20', '#eb9678'],
+  ['--dsw-alias-border-l1', 'rgba(26,82,214,.08)', 'rgba(120,178,255,.09)', 'rgba(15,23,42,.07)', 'rgba(206,220,248,.07)', 'rgba(42,32,20,.07)', 'rgba(246,238,224,.07)'],
+  ['--dsw-alias-border-l2', 'rgba(26,82,214,.14)', 'rgba(120,178,255,.16)', 'rgba(15,23,42,.12)', 'rgba(206,220,248,.13)', 'rgba(42,32,20,.12)', 'rgba(246,238,224,.12)'],
+  ['--dsw-alias-border-l3', 'rgba(49,134,255,.24)', 'rgba(104,174,255,.28)', 'rgba(37,99,235,.18)', 'rgba(148,188,255,.22)', 'rgba(165,63,32,.18)', 'rgba(235,150,120,.20)'],
+  ['--dsw-alias-interactive-bg-hover', 'rgba(49,134,255,.07)', 'rgba(104,174,255,.10)', 'rgba(37,99,235,.06)', 'rgba(180,206,255,.07)', 'rgba(165,63,32,.06)', 'rgba(245,236,220,.07)'],
+  ['--dsw-alias-interactive-bg-active', 'rgba(49,134,255,.13)', 'rgba(104,174,255,.18)', 'rgba(37,99,235,.11)', 'rgba(148,188,255,.14)', 'rgba(165,63,32,.10)', 'rgba(235,150,120,.13)'],
+  ['--dsw-alias-state-business-primary', '#1c5ee0', '#58a6ff', '#2563eb', '#60a0ff', '#b54925', '#df7e5d'],
+  ['--dsw-alias-brand-primary-new-colorprimary-new-color', '#2563eb', '#66b2ff', '#2563eb', '#6aa6ff', '#c96442', '#e28565'],
+  ['--dsw-alias-button-info-fill', '#1d5ee0', '#3b88ff', '#2563eb', '#4f91f7', '#b54925', '#d97757'],
+  ['--dsw-alias-button-info-hover', '#164cc0', '#63a6ff', '#1d4ed8', '#6da6ff', '#9a3c1d', '#eb9375'],
+  ['--dsw-alias-button-elevated-fill', '#ffffff', '#141e36', '#ffffff', '#181c26', '#ffffff', '#211f1b'],
+  ['--dsw-alias-trajectory-accent', '#3b82f6', '#72b6ff', '#3b78e7', '#6da6ff', '#c96442', '#eb9678'],
+  ['--dsw-specific-bubble', '#e4eeff', '#15223d', '#e8f0fc', '#191f2d', '#f0ebe0', '#23201c'],
+  ['--dsw-specific-bubble-highlight', '#cfe1ff', '#1e3158', '#d5e4fa', '#242c40', '#e6ded0', '#2d2924'],
+  ['--dsw-alias-markdown-code-block', '#eaf1fd', '#060a14', '#ecf1f8', '#08090d', '#f0eae0', '#0e0d0c'],
+  ['--dsw-alias-markdown-code-block-banner', '#e1eaf9', '#0e1526', '#e3ebf5', '#11141c', '#e8e1d3', '#171614'],
+  ['--dsw-alias-markdown-inline-code', '#e6effc', '#17233b', '#e7eef7', '#1c202c', '#eee8dc', '#24211d'],
+  ['--shiki-token-keyword', '#1d4ed8', '#86bcff', '#2563eb', '#8db8ff', '#9f3a1b', '#ee9e80'],
+  ['--shiki-token-function', '#6d28d9', '#c7a6ff', '#6a3fb8', '#d4b4ff', '#7c4b14', '#ecc07a'],
+  ['--shiki-token-string', '#157347', '#67dda6', '#1c6b47', '#78cfa2', '#276b49', '#82c89f'],
 ] as const
 
 function tokensFor(column: 1 | 3 | 5): ThemeTokenOverrides {

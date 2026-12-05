@@ -2,6 +2,7 @@ import { useId, useRef, useState, useSyncExternalStore, type MouseEvent } from '
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { THEME_IDS } from '../../../shared/constants.js'
 import type { AgyTranslate } from '../../messages.js'
+import { DeepSeekWhaleIcon, GeminiAuroraIcon } from '../brand-marks/BrandIcons.js'
 import type { ThemeController } from './controller.js'
 
 interface ThemePickerProps {
@@ -24,7 +25,8 @@ export function ThemePicker({ themes, useDocumentPortal, t }: ThemePickerProps) 
   const id = useId()
   const [open, setOpen] = useState(false)
   if (!state.available || !state.config) return null
-  const linked = state.config.agyAutoLink && !state.config.manualOverride
+  const isAgy = state.family === 'agy-acp'
+  const heading = t(isAgy ? 'theme.headingAgy' : 'theme.headingDsh')
   const label = t('theme.choose', { theme: t(`theme.${state.active}`) })
 
   function anchor(event: MouseEvent<HTMLButtonElement>) {
@@ -64,7 +66,7 @@ export function ThemePicker({ themes, useDocumentPortal, t }: ThemePickerProps) 
         popover="auto"
         className="agy-acp-theme-popover"
         role="group"
-        aria-label={t('theme.title')}
+        aria-label={heading}
         onToggle={(e) => {
           const isOpen = (e as unknown as { newState?: string }).newState === 'open'
           setOpen(isOpen)
@@ -76,7 +78,10 @@ export function ThemePicker({ themes, useDocumentPortal, t }: ThemePickerProps) 
           }
         }}
       >
-        <div className="agy-acp-theme-heading">{t('theme.title')}</div>
+        <div className="agy-acp-theme-heading">
+          {isAgy ? <GeminiAuroraIcon size={13} /> : <DeepSeekWhaleIcon size={15} />}
+          <span>{heading}</span>
+        </div>
         {THEME_IDS.map(preset => (
           <button key={preset} type="button" className="agy-acp-theme-option" aria-pressed={state.active === preset}
             disabled={state.saving} onClick={() => {
@@ -85,14 +90,11 @@ export function ThemePicker({ themes, useDocumentPortal, t }: ThemePickerProps) 
               trigger.current?.focus({ preventScroll: true })
             }}>
             <span className="agy-acp-theme-swatch" data-theme={preset} aria-hidden="true" />
-            {t(`theme.${preset}`)}
+            <span>{t(`theme.${preset}`)}</span>
             {state.active === preset && <span className="agy-acp-theme-check" aria-hidden="true">✓</span>}
           </button>
         ))}
-        <label className="agy-acp-theme-link">
-          <input type="checkbox" checked={linked} disabled={state.saving} onChange={e => { void themes.autoLink(e.target.checked) }} />
-          {t('theme.autoLink')}
-        </label>
+        <div className="agy-acp-theme-foot">{t('theme.perEngineHint')}</div>
       </div>
     </Portal>
   </>

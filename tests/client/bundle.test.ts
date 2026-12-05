@@ -12,6 +12,10 @@ function loadClient(globals: object = {}) {
   const declarations: { id: string; factory: (load: (id: string) => unknown) => unknown }[] = []
   runInNewContext(code, {
     AbortController,
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
     window: { __ModuleLoader__: { load: (declaration: (typeof declarations)[number]) => declarations.push(declaration) } },
     ...globals,
   }, { filename: 'lib/client.js', timeout: 1000 })
@@ -25,6 +29,8 @@ function loadClient(globals: object = {}) {
       useState: <T,>(init: T) => [init, () => {}] as const,
       useRef: <T,>(init: T) => ({ current: init }),
       useId: () => 'test-id',
+      useMemo: <T,>(fn: () => T) => fn(),
+      useEffect: () => {},
     }
     if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: Symbol('Fragment') }
     return {}
@@ -38,21 +44,44 @@ test('the built client factory loads without the DOM or any DSH runtime import',
 })
 
 test('a partial profile registers only the supported slots and releases all effects', async () => {
-  const { context, globals, registrations, styles, stop, requests, dictionaries } = createFixture()
+  const { context, globals, registrations, styles, stop, requests, dictionaries, rootAttributes } = createFixture()
   loadClient(globals).apply(context)
   await drain()
   const names = [...new Set([...registrations].map(record => record.options.name))].sort()
-  assert.deepEqual(names, ['conversation.input.left', 'settings.general.group.display.item', 'sidebar.session.action', 'tool.call.toolview'])
+  assert.deepEqual(names, [
+    'conversation.hero.brand.mark',
+    'conversation.hero.frame',
+    'conversation.hero.options',
+    'conversation.input.left',
+    'settings.general.group.display.item',
+    'settings.section',
+    'settings.section.icon',
+    'sidebar.session.action',
+    'sidebar.session.row.hover',
+    'sidebar.session.row.leading',
+    'sidebar.session.row.trailing',
+    'tool.call.toolview',
+  ])
   const tools = [...registrations].filter(record => record.options.name === 'tool.call.toolview')
   assert.deepEqual(tools.map(({ options }) => options.key), [
     'acp_read', 'acp_edit', 'acp_execute', 'acp_search', 'acp_fetch', 'acp_think', 'acp_other',
   ])
   assert.equal([...registrations].find(record => record.options.name === 'sidebar.session.action')?.options.order, -100)
+  assert.equal([...registrations].find(record => record.options.name === 'conversation.hero.options')?.options.order, 20)
+  const settingsTab = [...registrations].find(record => record.options.name === 'settings.section')
+  assert.equal(settingsTab?.options.id, 'agy-acp')
+  assert.equal(settingsTab?.options.order, 70)
+  const settingsIcon = [...registrations].find(record => record.options.name === 'settings.section.icon')
+  assert.equal(settingsIcon?.options.id, 'agy-acp')
   assert.deepEqual([...styles], ['@xiaoxia/dsh-agy-acp/client.css'])
+  assert.equal(rootAttributes.get('data-agy-engine'), 'dsh')
+  assert.equal(rootAttributes.get('data-agy-hide-preset'), 'true')
+  assert.equal(rootAttributes.get('data-agy-filter-sidebar'), 'true')
+  assert.equal(rootAttributes.get('data-agy-static'), 'false')
   assert.equal(requests[0].path, '/api/agy-acp/status')
   stop()
   assert.equal(requests[0].signal.aborted, true)
-  assert.equal(registrations.size + dictionaries.size + styles.size, 0)
+  assert.equal(registrations.size + dictionaries.size + styles.size + rootAttributes.size, 0)
 })
 
 for (const { locked, main, expected } of [
@@ -84,7 +113,7 @@ test('a manual native choice removes the hybrid override immediately and rolls b
   const fixture = createFixture({ theme: { overrideTokens: (_: string, tokens: object) => {
     layers.add(tokens)
     return () => { layers.delete(tokens) }
-  } } }, { ...status, themeConfig: { ...status.themeConfig, activeTheme: 'editorial-warm', manualOverride: true } })
+  } } }, { ...status, themeConfig: { ...status.themeConfig, dshTheme: 'editorial-warm', activeTheme: 'editorial-warm' } })
   loadClient(fixture.globals).apply(fixture.context)
   await drain()
   const root = fixture.rootAttributes
@@ -98,7 +127,7 @@ test('a manual native choice removes the hybrid override immediately and rolls b
   assert.equal(root.has('data-agy-theme'), false)
   assert.equal(layers.size, 0)
   assert.equal(fixture.requests[1].path, '/api/agy-acp/config')
-  assert.deepEqual(JSON.parse(fixture.requests[1].body ?? ''), { activeTheme: 'dsh-native', manualOverride: true })
+  assert.deepEqual(JSON.parse(fixture.requests[1].body ?? ''), { dshTheme: 'dsh-native' })
   await drain()
   assert.equal(root.get('data-agy-theme'), 'editorial-warm')
   assert.equal(layers.size, 1)
@@ -133,7 +162,7 @@ test('a blank switch refreshes the AGY catalog if startup discovery had not comp
 
 test('an overlapping main-view retain does not flash the native theme during navigation', async t => {
   const { list, services, sourceProjection } = createNavigation(true)
-  sourceProjection.set({ locked: true, family: 'agy-acp' })
+  sourceProjection.set({ locked: true, family: 'agy-acp', cordisEnabled: false })
   const fixture = createFixture({ ...services, theme: { overrideTokens: () => () => {} } })
   t.after(fixture.stop)
   loadClient(fixture.globals).apply(fixture.context)

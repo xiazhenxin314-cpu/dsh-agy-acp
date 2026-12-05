@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP memory",
+    "description": "Injects active DSH SOUL/MEMORY sections and exposes memory_* tools to AGY ACP sessions over loopback MCP."
+  }
+}

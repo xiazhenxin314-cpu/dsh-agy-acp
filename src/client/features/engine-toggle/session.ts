@@ -25,6 +25,10 @@ export function mainSessionId(list: SessionListState) {
   return mainSessionRetention(list) ?? undefined
 }
 
-export function projectedFamily(runtime?: AgyRuntimeProjectionView, model?: ModelSelectionProjection) {
-  return runtime?.family ?? familyOfProvider((model?.next ?? model?.lastUsed)?.provider)
+export function projectedFamily(
+  runtime?: AgyRuntimeProjectionView,
+  model?: ModelSelectionProjection,
+  fallbackProvider?: string | null,
+) {
+  return runtime?.family ?? familyOfProvider((model?.next ?? model?.lastUsed)?.provider ?? fallbackProvider)
 }

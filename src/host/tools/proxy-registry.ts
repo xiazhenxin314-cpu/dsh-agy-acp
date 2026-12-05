@@ -4,23 +4,57 @@ import type {} from '@deepseek-ai/dsh-tools'
 import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import type { TurnBridgeManager } from '../acp/turn-bridge.js'
 import { getOptionalService } from '../service-lookup.js'
+import {
+  clearCapturedAgentTools,
+  setCapturedAgentTools,
+  snapshotAllowedTools,
+  type ToolsServiceLike,
+} from './mcp-catalog.js'
 import { createAcpProxyTools } from './proxy-definitions.js'
 
 /**
  * Dynamically mounts/unmounts synthetic ACP proxy tools + `tools.restrict({ allow: [] })`
  * on each `agent.ctx` whenever the session selects `agy-acp` (including blank-session
  * pre-Turn-1 toggling before `ToolStep.capture()` runs).
+ *
+ * Snapshots whitelisted DSH tools (`memory_*`, `cordis_*`, `present`, never `run_code`)
+ * BEFORE restricting `agent.ctx.tools` so the MCP bridge can invoke them.
  */
-export function installAcpProxyToolRegistry(ctx: Context, turnBridge: TurnBridgeManager): () => void {
+export function installAcpProxyToolRegistry(
+  ctx: Context,
+  turnBridge: TurnBridgeManager,
+  isSessionLocked?: (sessionId: string) => boolean,
+): () => void {
   const proxyTools = createAcpProxyTools(turnBridge)
   const mountedByAgent = new Map<string, () => void>()
   const agentLookup = new Map<string, Agent>()
+  let syncDepth = 0
+
+  const isAgentUnlocked = (agent: Agent): boolean => {
+    if (isSessionLocked?.(agent.id)) return false
+    const agentsSvc = getOptionalService<{
+      turnBoundaryOf?: (session: Agent['session']) => { openTurnStartSeq?: unknown; lastTurn?: number } | undefined
+    }>(ctx, 'agents')
+    if (typeof agentsSvc?.turnBoundaryOf === 'function') {
+      const boundary = agentsSvc.turnBoundaryOf(agent.session)
+      if (boundary && (boundary.openTurnStartSeq !== null || (boundary.lastTurn ?? 0) > 0)) {
+        return false
+      }
+    }
+    return true
+  }
 
   const unmountFor = (sessionId: string): void => {
+    clearCapturedAgentTools(sessionId)
     const dispose = mountedByAgent.get(sessionId)
     if (dispose) {
       mountedByAgent.delete(sessionId)
-      dispose()
+      syncDepth += 1
+      try {
+        dispose()
+      } finally {
+        syncDepth -= 1
+      }
     }
   }
 
@@ -34,16 +68,22 @@ export function installAcpProxyToolRegistry(ctx: Context, turnBridge: TurnBridge
       return
     }
 
-    const toolsService = getOptionalService<Context['tools']>(agent.ctx, 'tools')
+    const toolsService = getOptionalService<Context['tools'] & ToolsServiceLike>(agent.ctx, 'tools')
     if (!toolsService) return
 
+    const rootTools = getOptionalService<ToolsServiceLike>(ctx, 'tools')
+    const captured = snapshotAllowedTools(toolsService, rootTools, agent)
+    setCapturedAgentTools(agent.id, captured)
+
     const disposers: Array<() => void> = []
+    syncDepth += 1
     try {
       disposers.push(toolsService.restrict({ allow: [] }))
       for (const tool of proxyTools) {
         disposers.push(toolsService.register(tool))
       }
     } catch (err) {
+      clearCapturedAgentTools(agent.id)
       for (const d of disposers.reverse()) {
         try {
           d()
@@ -53,10 +93,13 @@ export function installAcpProxyToolRegistry(ctx: Context, turnBridge: TurnBridge
       }
       ctx.logger.warn(`dsh-agy-acp: failed to mount proxy tools for agent "${agent.id}":`, err)
       return
+    } finally {
+      syncDepth -= 1
     }
 
     let removeAgentEffect: (() => void) | undefined
     const cleanup = (): void => {
+      clearCapturedAgentTools(agent.id)
       try {
         removeAgentEffect?.()
       } catch {
@@ -72,15 +115,25 @@ export function installAcpProxyToolRegistry(ctx: Context, turnBridge: TurnBridge
     }
     mountedByAgent.set(agent.id, cleanup)
     removeAgentEffect = agent.ctx.effect(() => () => {
+      clearCapturedAgentTools(agent.id)
       if (mountedByAgent.get(agent.id) === cleanup) {
         mountedByAgent.delete(agent.id)
       }
     }, 'dsh-agy-acp: proxy tool registration')
   }
 
+  const resolveInitialProvider = (agent: Agent): string | undefined => {
+    const explicit = agent.model.current()?.provider
+    if (explicit) return explicit
+    const defaultModelSvc = getOptionalService<{
+      currentSelection?: () => { provider?: string } | undefined
+    }>(ctx, 'agentDefaultModel')
+    return defaultModelSvc?.currentSelection?.()?.provider
+  }
+
   const offCreated = ctx.on('agent/created', ({ agent }) => {
     agentLookup.set(agent.id, agent)
-    syncForAgent(agent, agent.model.current()?.provider)
+    syncForAgent(agent, resolveInitialProvider(agent))
     return undefined
   })
 
@@ -92,21 +145,40 @@ export function installAcpProxyToolRegistry(ctx: Context, turnBridge: TurnBridge
     syncForAgent(agent, sel?.provider)
   })
 
+  const offToolsChange = (ctx as unknown as {
+    on(event: 'tools/change', listener: () => void): () => void
+  }).on('tools/change', () => {
+    if (syncDepth > 0) return
+    syncDepth += 1
+    try {
+      for (const agent of agentLookup.values()) {
+        if (!mountedByAgent.has(agent.id)) continue
+        if (resolveInitialProvider(agent) !== AGY_PROVIDER_ID) continue
+        if (!isAgentUnlocked(agent)) continue
+        unmountFor(agent.id)
+        syncForAgent(agent, AGY_PROVIDER_ID)
+      }
+    } finally {
+      syncDepth -= 1
+    }
+  })
+
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => {
     agentLookup.delete(agent.id)
     unmountFor(agent.id)
   })
 
   // Handle any agents already alive if plugin hot-reloaded.
-  const agentsService = (ctx as unknown as { agents?: { list?: () => readonly Agent[] } }).agents
+  const agentsService = getOptionalService<{ list?: () => readonly Agent[] }>(ctx, 'agents')
   for (const existing of agentsService?.list?.() ?? []) {
     agentLookup.set(existing.id, existing)
-    syncForAgent(existing, existing.model.current()?.provider)
+    syncForAgent(existing, resolveInitialProvider(existing))
   }
 
   return () => {
     offCreated()
     offEvent()
+    offToolsChange()
     offDisposed()
     for (const sessionId of [...mountedByAgent.keys()]) {
       unmountFor(sessionId)

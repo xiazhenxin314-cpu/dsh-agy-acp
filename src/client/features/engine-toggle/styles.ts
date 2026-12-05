@@ -50,16 +50,32 @@ body[data-ds-dark-theme] .agy-acp-engine-switch[data-engine="AGY"] {
 .agy-acp-engine-switch[data-locked="true"] .agy-acp-engine-track { filter: saturate(.78); opacity: .82; }
 .agy-acp-engine-switch:disabled { opacity: .55; cursor: default; }
 .agy-acp-engine-caption {
-  min-width: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 3px;
-  font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary);
+  min-width: 22px; display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  color: var(--dsw-alias-label-secondary);
+}
+.agy-acp-brand-gemini, .agy-acp-brand-whale {
+  display: block; flex: none;
+  transition: transform 200ms cubic-bezier(.22, 1, .36, 1), filter 200ms cubic-bezier(.22, 1, .36, 1);
+}
+.agy-acp-engine-switch:hover:not(:disabled) .agy-acp-brand-gemini {
+  transform: scale(1.08);
+  filter: drop-shadow(0 0 6px rgba(49, 134, 255, .45));
+}
+.agy-acp-engine-switch:hover:not(:disabled) .agy-acp-brand-whale {
+  transform: scale(1.06);
 }
 .agy-acp-engine-switch[data-engine="AGY"] .agy-acp-engine-caption { color: var(--dsw-alias-label-primary); }
 .agy-acp-engine-bar[data-wide="false"] .agy-acp-engine-switch {
   position: relative; margin: 0; width: 36px; height: 36px;
+  border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 12px; corner-shape: round;
-  background: var(--agy-acp-track); box-shadow: var(--agy-acp-glow); color: #f5faff;
+  background: var(--dsw-alias-bg-layer-1); box-shadow: 0 2px 8px rgba(15, 23, 42, .08);
+  color: var(--dsw-alias-label-primary);
 }
-.agy-acp-engine-bar[data-wide="false"] .agy-acp-engine-switch[data-engine="AGY"] { color: #f8feff; }
+.agy-acp-engine-bar[data-wide="false"] .agy-acp-engine-switch[data-engine="AGY"] {
+  border-color: rgba(49, 134, 255, .36);
+  box-shadow: 0 0 12px -2px rgba(49, 134, 255, .36);
+}
 .agy-acp-engine-dot { width: 6px; height: 6px; flex: none; background: var(--agy-acp-dot, #467ae4); }
 .agy-acp-engine-bar[data-wide="false"] .agy-acp-engine-dot {
   position: absolute; bottom: 4px; inset-inline-end: 4px; background: #e8fbff;

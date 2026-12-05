@@ -1,18 +1,27 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm'
-import type {} from '@deepseek-ai/dsh-session-projection'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { AGY_PROVIDER_ID } from '../shared/constants.js'
+import { closeAllActiveAcpLinks } from './acp/agent-link.js'
+import { AgyAuthManager } from './acp/auth-manager.js'
 import { AgyProcessPool } from './acp/process-pool.js'
 import { AcpSessionStore } from './acp/session-store.js'
 import { TurnBridgeManager } from './acp/turn-bridge.js'
 import { AgyAcpLlmAdapter } from './adapter/llm-adapter.js'
+import { installAntigravityTrajectoryPromptFilter } from './adapter/trajectory-prompt.js'
 import { Config, type AgyAcpPluginConfig } from './config.js'
-import { createAgyRuntimeProjectionDefinition } from './gate/projection.js'
+import {
+  createAgyRuntimeProjectionDefinition,
+  type AgyRuntimeProjectionState,
+} from './gate/projection.js'
 import { FamilyDefaultTracker, installRpcModelGate } from './gate/rpc-gate.js'
 import { installExecutionBackstopGate } from './gate/step-gate.js'
+import { McpBridge } from './mcp/mcp-bridge.js'
 import { registerAgyWebRoutes } from './routes/api.js'
 import { getOptionalService } from './service-lookup.js'
+import { clearSubmoduleSessionState } from './submodules/registry.js'
+import { McpToolCatalog } from './tools/mcp-catalog.js'
 import { installAcpProxyToolRegistry } from './tools/proxy-registry.js'
 
 export { Config }
@@ -23,6 +32,10 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
   const sessionStore = new AcpSessionStore(ctx)
   const turnBridge = new TurnBridgeManager()
   const defaultsTracker = new FamilyDefaultTracker()
+  const mcpBridge = new McpBridge({
+    log: (msg) => ctx.logger.debug(msg),
+  })
+  const mcpCatalog = new McpToolCatalog(ctx, config)
 
   const pool = new AgyProcessPool(
     ctx,
@@ -32,6 +45,17 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
     },
   )
 
+  const authManager = new AgyAuthManager({
+    getAgyBin: () => config.agyBin,
+    getRemark: () => config.accountRemark?.get?.() ?? '',
+    pool,
+    logger: ctx.logger,
+    recyclePool: async () => {
+      await closeAllActiveAcpLinks()
+      ctx.emit('llm/models-updated', AGY_PROVIDER_ID)
+    },
+  })
+
   // Warm binary probe & model discovery asynchronously without blocking Fiber activation.
   void pool.probeBinary().then((info) => {
     if (info.installed) {
@@ -40,12 +64,37 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
     return undefined
   })
 
-  const adapter = new AgyAcpLlmAdapter(ctx, pool, sessionStore, turnBridge)
-  ctx.effect(() => ctx.llm.registerAdapter([AGY_PROVIDER_ID], adapter), 'dsh-agy-acp: llm adapter')
-  ctx.effect(() => installAcpProxyToolRegistry(ctx, turnBridge), 'dsh-agy-acp: proxy tool registry')
-
   const gateDisposers: Array<() => void> = []
+  const observedAgySessions = new Set<string>()
   let disposed = false
+  let projectionHandle: ProjectionHandle<AgyRuntimeProjectionState> | undefined
+
+  const listAgySessionIds = (): string[] => {
+    const ids = new Set<string>(sessionStore.listSessionIds())
+    for (const id of observedAgySessions) ids.add(id)
+    return [...ids]
+  }
+
+  const isSessionLocked = (sessionId: string): boolean => {
+    if (!projectionHandle) return false
+    const agentsSvc = getOptionalService<{ get?(id: unknown): Agent | undefined }>(ctx, 'agents')
+    const agent = agentsSvc?.get?.(sessionId)
+    if (!agent) return false
+    const state = projectionHandle.stateOf(agent.session)
+    return Boolean(state.locked || state.turnStarted)
+  }
+
+  const adapter = new AgyAcpLlmAdapter(ctx, pool, sessionStore, turnBridge, {
+    mcpBridge,
+    mcpCatalog,
+    config,
+  })
+  ctx.effect(() => ctx.llm.registerAdapter([AGY_PROVIDER_ID], adapter), 'dsh-agy-acp: llm adapter')
+  ctx.effect(() => installAcpProxyToolRegistry(ctx, turnBridge, isSessionLocked), 'dsh-agy-acp: proxy tool registry')
+  ctx.effect(
+    () => installAntigravityTrajectoryPromptFilter(ctx, config, mcpCatalog),
+    'dsh-agy-acp: trajectory prompt filter',
+  )
 
   const injectOptional = (service: string, mount: (scopedCtx: Context) => void): void => {
     const scope = (ctx.inject as unknown as (deps: string[], fn: (c: Context) => void) => { dispose?: () => void })(
@@ -69,7 +118,18 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
     void sessionStore.init(scopedCtx)
   })
   injectOptional('webServer', (scopedCtx) => {
-    scopedCtx.effect(() => registerAgyWebRoutes({ ctx: scopedCtx, config, pool, defaultsTracker }), 'dsh-agy-acp: web routes')
+    scopedCtx.effect(
+      () => registerAgyWebRoutes({
+        ctx: scopedCtx,
+        config,
+        pool,
+        defaultsTracker,
+        authManager,
+        isSessionLocked,
+        listAgySessionIds,
+      }),
+      'dsh-agy-acp: web routes',
+    )
   })
 
   // Clean up any active ACP turn when DSH turn stops, errors, or agent disposes.
@@ -79,11 +139,18 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
   })
   ctx.on('agent/disposed', ({ agent }) => {
     void turnBridge.cancelSession(agent.id)
+    adapter.releaseSession(agent.id)
+    clearSubmoduleSessionState(agent.id)
   })
 
   // Register Turn-1 projection + Gate 1 (even if sessionController mounts late) & Gate 2.
-  const projectionDef = createAgyRuntimeProjectionDefinition(() => config.strictSingleModelLock)
-  let projectionHandle: Awaited<ReturnType<typeof ctx.sessionProjections.register>> | undefined
+  const projectionDef = createAgyRuntimeProjectionDefinition(
+    () => config.strictSingleModelLock,
+    () => config.cordisDefaultEnabled?.get?.() ?? false,
+    (sessionId) => {
+      observedAgySessions.add(sessionId)
+    },
+  )
 
   ctx.effect(() => () => {
     disposed = true
@@ -99,6 +166,9 @@ export function apply(ctx: Context, config: AgyAcpPluginConfig): void {
       projectionHandle = undefined
       void h.dispose()
     }
+    adapter.dispose()
+    void mcpBridge.close()
+    void authManager.dispose()
     void pool.dispose()
     void sessionStore.close()
   }, 'dsh-agy-acp: gates, pool and store teardown')

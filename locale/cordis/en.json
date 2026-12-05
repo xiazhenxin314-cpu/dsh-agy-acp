@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP Cordis toolbox",
+    "description": "Exposes DSH Cordis inspection and plugin management tools (cordis_inspect, plugin_manager, plugin_market; excluding run_code) to AGY ACP sessions."
+  }
+}

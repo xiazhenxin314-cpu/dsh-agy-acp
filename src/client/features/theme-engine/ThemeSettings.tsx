@@ -9,25 +9,19 @@ export function ThemeSettings({ themes, t }: { themes: ThemeController; t: AgyTr
     <strong>{t('theme.title')}</strong>
     {(!available || !config) ? <span>{t('theme.unavailable')}</span> : <>
       <label>
-        <span>{t('theme.preset')}</span>
-        <select disabled={saving} value={config.manualOverride || !config.agyAutoLink ? config.activeTheme : 'follow'} onChange={e => {
+        <span>{t('theme.agySkin')}</span>
+        <select value={config.agyTheme} disabled={saving} onChange={e => {
           const preset = THEME_IDS.find(id => id === e.target.value)
-          void (preset ? themes.choose(preset) : themes.follow())
+          if (preset) void themes.chooseFor('agy-acp', preset)
         }}>
-          <option value="follow">{t('theme.follow')}</option>
           {THEME_IDS.map(id => <option key={id} value={id}>{t(`theme.${id}`)}</option>)}
         </select>
       </label>
       <label>
-        <span>{t('theme.autoLink')}</span>
-        <input type="checkbox" checked={config.agyAutoLink && !config.manualOverride} disabled={saving}
-          onChange={e => { void themes.autoLink(e.target.checked) }} />
-      </label>
-      <label>
-        <span>{t('theme.autoPreset')}</span>
-        <select value={config.agyAutoTheme} disabled={saving} onChange={e => {
+        <span>{t('theme.dshSkin')}</span>
+        <select value={config.dshTheme} disabled={saving} onChange={e => {
           const preset = THEME_IDS.find(id => id === e.target.value)
-          if (preset) void themes.setAutoTheme(preset)
+          if (preset) void themes.chooseFor('dsh', preset)
         }}>
           {THEME_IDS.map(id => <option key={id} value={id}>{t(`theme.${id}`)}</option>)}
         </select>

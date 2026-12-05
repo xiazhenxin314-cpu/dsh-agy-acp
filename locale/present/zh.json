@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP 交付物展示",
+    "description": "通过回环 MCP 向 AGY ACP 暴露原生 present 工具，并在对话流中同步渲染交付卡片。"
+  }
+}

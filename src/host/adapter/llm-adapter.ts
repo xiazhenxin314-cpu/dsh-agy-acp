@@ -1,3 +1,4 @@
+import type { McpServer } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -12,12 +13,23 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { AGY_PROVIDER_ID, DEFAULT_CONTEXT_WINDOW } from '../../shared/constants.js'
 import type { AgyAdvertisedModel } from '../../shared/contracts.js'
-import type { AcpAgentLink } from '../acp/agent-link.js'
+import type { AcpAgentLink, SessionOpenOptions } from '../acp/agent-link.js'
 import type { AgyProcessPool } from '../acp/process-pool.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
 import { InFlightAcpTurn, TurnBridgeManager } from '../acp/turn-bridge.js'
 import { bridgeAcpPermission } from '../approval/permission-bridge.js'
+import type { AgyAcpPluginConfig } from '../config.js'
+import type { McpBridge, McpBridgeToolDescriptor } from '../mcp/mcp-bridge.js'
+import { getOptionalService } from '../service-lookup.js'
+import { getCapturedPromptSections, isMemoryPluginEnabled } from '../submodules/registry.js'
+import type { McpToolCatalog } from '../tools/mcp-catalog.js'
 import { buildAcpPromptForTurn, buildAuxiliaryPrompt } from './compaction-guard.js'
+
+export interface AgyAdapterDeps {
+  readonly mcpBridge?: McpBridge
+  readonly mcpCatalog?: McpToolCatalog
+  readonly config?: Partial<AgyAcpPluginConfig>
+}
 
 const FALLBACK_MODELS: readonly AgyAdvertisedModel[] = [
   {
@@ -44,14 +56,66 @@ function toDshModelInfo(m: AgyAdvertisedModel): LlmModelInfo {
   }
 }
 
+function buildSystemPromptAppend(
+  dshSessionId: string | undefined,
+  descriptors: readonly McpBridgeToolDescriptor[],
+  config?: Partial<AgyAcpPluginConfig>,
+): string | undefined {
+  const parts: string[] = []
+  const memoryActive = isMemoryPluginEnabled() && (config?.soulMemoryEnabled?.get?.() ?? true)
+  if (memoryActive && dshSessionId) {
+    const sections = getCapturedPromptSections(dshSessionId)
+    if (sections?.soul) {
+      parts.push(`<dsh_soul>\n${sections.soul}\n</dsh_soul>`)
+    }
+    if (sections?.memory) {
+      parts.push(`<dsh_memory>\n${sections.memory}\n</dsh_memory>`)
+    }
+  }
+
+  if (descriptors.length > 0) {
+    const names = descriptors.map((d) => `mcp_dsh_${d.name}`)
+    const lines = [
+      `DeepSeek Harness MCP tools enabled in this session: ${names.join(', ')}.`,
+      'Call these exact `mcp_dsh_*` tools when interacting with DeepSeek Harness memory, Cordis runtime/plugin management, or deliverable presentation.',
+    ]
+    if (descriptors.some((d) => d.name === 'present')) {
+      lines.push(
+        'When producing separate final deliverable files for the user (reports, documents, spreadsheets, slides), call `mcp_dsh_present` with their paths so DSH Chat renders native deliverable cards.',
+      )
+    }
+    parts.push(`<dsh_mcp_tools>\n${lines.join('\n')}\n</dsh_mcp_tools>`)
+  }
+
+  return parts.length > 0 ? parts.join('\n\n') : undefined
+}
+
 export class AgyAcpLlmAdapter extends LlmAdapter {
+  private readonly sessionTenants = new Map<string, string>()
+
   constructor(
     private readonly ctx: Context,
     private readonly pool: AgyProcessPool,
     private readonly sessionStore: AcpSessionStore,
     private readonly turnBridge: TurnBridgeManager,
+    private readonly deps: AgyAdapterDeps = {},
   ) {
     super()
+  }
+
+  releaseSession(dshSessionId: string): void {
+    const tenantKey = this.sessionTenants.get(dshSessionId)
+    if (tenantKey) {
+      this.sessionTenants.delete(dshSessionId)
+      this.deps.mcpBridge?.releaseTenant(tenantKey)
+    }
+  }
+
+  dispose(): void {
+    for (const tenantKey of this.sessionTenants.values()) {
+      this.deps.mcpBridge?.releaseTenant(tenantKey)
+    }
+    this.sessionTenants.clear()
   }
 
   override providerInfo(_provider: string): LlmProviderInfo {
@@ -121,7 +185,7 @@ export class AgyAcpLlmAdapter extends LlmAdapter {
     }
 
     const dshSessionId = options.sessionId ? String(options.sessionId) : undefined
-    const agents = (this.ctx as unknown as { agents?: { get(id: unknown): Agent | undefined; turnBoundaryOf(s: Agent['session']): { lastTurn: number } } }).agents
+    const agents = getOptionalService<{ get(id: unknown): Agent | undefined; turnBoundaryOf(s: Agent['session']): { lastTurn: number } }>(this.ctx, 'agents')
     const agent = dshSessionId && options.sessionId ? agents?.get(options.sessionId) : undefined
     const turnNumber = agent && agents ? agents.turnBoundaryOf(agent.session).lastTurn : 1
 
@@ -146,73 +210,146 @@ export class AgyAcpLlmAdapter extends LlmAdapter {
 
     let acpSessionId: string | undefined
     let isFreshAcpSession = false
+    let ephemeralTenantKey: string | undefined
+
+    const prepareSessionOpen = async (): Promise<{
+      openArg: AbortSignal | SessionOpenOptions | undefined
+      pendingTenantKey: string | undefined
+    }> => {
+      const descriptors = this.deps.mcpCatalog?.listDescriptorsForSession(dshSessionId) ?? []
+      const systemPromptAppend = buildSystemPromptAppend(dshSessionId, descriptors, this.deps.config)
+      let mcpServers: McpServer[] | undefined
+      let pendingTenantKey: string | undefined
+
+      if (descriptors.length > 0 && this.deps.mcpBridge && this.deps.mcpCatalog) {
+        const bridge = this.deps.mcpBridge
+        const catalog = this.deps.mcpCatalog
+        await bridge.start()
+        const reg = bridge.registerTenant({
+          listTools: () => catalog.listDescriptorsForSession(dshSessionId),
+          callTool: (name, args, sig) => catalog.callTool(dshSessionId, agent, name, args, sig),
+        })
+        pendingTenantKey = reg.tenantKey
+        mcpServers = [
+          {
+            type: 'http',
+            name: 'dsh',
+            url: reg.url,
+            headers: reg.headers.map((h) => ({ name: h.name, value: h.value })),
+          },
+        ]
+      }
+
+      if (!mcpServers && !systemPromptAppend) {
+        return { openArg: options.signal, pendingTenantKey: undefined }
+      }
+
+      return {
+        pendingTenantKey,
+        openArg: {
+          ...(mcpServers ? { mcpServers } : {}),
+          ...(systemPromptAppend ? { systemPromptAppend } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
+      }
+    }
+
+    const commitTenant = (pendingTenantKey: string | undefined): void => {
+      if (!pendingTenantKey) return
+      if (dshSessionId) {
+        this.releaseSession(dshSessionId)
+        this.sessionTenants.set(dshSessionId, pendingTenantKey)
+      } else {
+        ephemeralTenantKey = pendingTenantKey
+      }
+    }
+
+    const caps = link.capabilities as { loadSession?: unknown; sessionCapabilities?: { load?: unknown } } | undefined
+    const supportsLoad = Boolean(caps?.loadSession || caps?.sessionCapabilities?.load)
 
     if (saved && saved.lastSurfaceReplaceGeneration === currentReplaceGen && saved.cwd === cwd) {
-      try {
-        // Attempt reuse on live link; if server restarted, try session/load.
-        if (link.capabilities?.loadSession) {
-          await link.loadSession(saved.acpSessionId, cwd, options.signal)
+      if (supportsLoad) {
+        const { openArg, pendingTenantKey } = await prepareSessionOpen()
+        try {
+          await link.loadSession(saved.acpSessionId, cwd, openArg)
+          commitTenant(pendingTenantKey)
+          acpSessionId = saved.acpSessionId
+        } catch {
+          this.deps.mcpBridge?.releaseTenant(pendingTenantKey)
+          acpSessionId = undefined
         }
+      } else {
         acpSessionId = saved.acpSessionId
-      } catch {
-        acpSessionId = undefined
       }
     }
 
     if (!acpSessionId) {
-      const created = await link.newSession(cwd, options.signal)
-      acpSessionId = created.sessionId
-      isFreshAcpSession = true
+      const { openArg, pendingTenantKey } = await prepareSessionOpen()
+      try {
+        const created = await link.newSession(cwd, openArg)
+        commitTenant(pendingTenantKey)
+        acpSessionId = created.sessionId
+        isFreshAcpSession = true
+      } catch (err) {
+        this.deps.mcpBridge?.releaseTenant(pendingTenantKey)
+        throw err
+      }
     }
-
-    await this.applyModelSelection(link, acpSessionId, options.model, options.reasoningEffort, options.signal)
-
-    const prevSynced = isFreshAcpSession ? 0 : (saved?.syncedMessageCount ?? 0)
-    const { blocks, nextSyncedCount } = buildAcpPromptForTurn(options.messages, prevSynced, isFreshAcpSession)
-
-    const turn = new InFlightAcpTurn(
-      dshSessionId ?? `ephemeral-${Date.now()}`,
-      turnNumber,
-      acpSessionId,
-      () => link.cancel(acpSessionId),
-    )
-
-    if (dshSessionId) {
-      await this.sessionStore.set(dshSessionId, {
-        acpSessionId,
-        cwd,
-        syncedMessageCount: nextSyncedCount,
-        lastSurfaceReplaceGeneration: currentReplaceGen,
-        currentModel: options.model,
-        ...(options.reasoningEffort ? { currentEffort: String(options.reasoningEffort) } : {}),
-      })
-      this.turnBridge.set(turn)
-    }
-
-    const unregister = link.registerSession(acpSessionId, {
-      onUpdate: (update) => turn.onUpdate(update),
-      onPermission: async (req, sig) => {
-        if (!agent) return { outcome: { outcome: 'cancelled' } }
-        return bridgeAcpPermission(this.ctx, agent, req, sig)
-      },
-    })
-
-    void link.prompt(acpSessionId, blocks, options.signal).then(
-      (res) => {
-        unregister()
-        turn.onPromptComplete(res)
-      },
-      (err) => {
-        unregister()
-        turn.onPromptError(err)
-      },
-    )
 
     try {
-      yield* turn.pumpStep(options.signal)
+      await this.applyModelSelection(link, acpSessionId, options.model, options.reasoningEffort, options.signal)
+
+      const prevSynced = isFreshAcpSession ? 0 : (saved?.syncedMessageCount ?? 0)
+      const { blocks, nextSyncedCount } = buildAcpPromptForTurn(options.messages, prevSynced, isFreshAcpSession)
+
+      const turn = new InFlightAcpTurn(
+        dshSessionId ?? `ephemeral-${Date.now()}`,
+        turnNumber,
+        acpSessionId,
+        () => link.cancel(acpSessionId),
+      )
+
+      if (dshSessionId) {
+        await this.sessionStore.set(dshSessionId, {
+          acpSessionId,
+          cwd,
+          syncedMessageCount: nextSyncedCount,
+          lastSurfaceReplaceGeneration: currentReplaceGen,
+          currentModel: options.model,
+          ...(options.reasoningEffort ? { currentEffort: String(options.reasoningEffort) } : {}),
+        })
+        this.turnBridge.set(turn)
+      }
+
+      const unregister = link.registerSession(acpSessionId, {
+        onUpdate: (update) => turn.onUpdate(update),
+        onPermission: async (req, sig) => {
+          if (!agent) return { outcome: { outcome: 'cancelled' } }
+          return bridgeAcpPermission(this.ctx, agent, req, sig)
+        },
+      })
+
+      void link.prompt(acpSessionId, blocks, options.signal).then(
+        (res) => {
+          unregister()
+          turn.onPromptComplete(res)
+        },
+        (err) => {
+          unregister()
+          turn.onPromptError(err)
+        },
+      )
+
+      try {
+        yield* turn.pumpStep(options.signal)
+      } finally {
+        if (dshSessionId && (turn.isDone || turn.isAborted)) {
+          this.turnBridge.delete(dshSessionId, turnNumber)
+        }
+      }
     } finally {
-      if (dshSessionId && (turn.isDone || turn.isAborted)) {
-        this.turnBridge.delete(dshSessionId, turnNumber)
+      if (ephemeralTenantKey) {
+        this.deps.mcpBridge?.releaseTenant(ephemeralTenantKey)
       }
     }
   }

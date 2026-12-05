@@ -3,6 +3,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { RuntimeFamily } from '../../../shared/family.js'
 import type { AgyTranslate } from '../../messages.js'
+import { DeepSeekWhaleIcon, GeminiAuroraIcon } from '../brand-marks/BrandIcons.js'
 import { ThemePicker } from '../theme-engine/ThemePicker.js'
 import type { ThemeController } from '../theme-engine/controller.js'
 import type { EngineStore } from './store.js'
@@ -13,13 +14,10 @@ export function LockIcon() {
   </svg>
 }
 
-function EngineMark({ agy }: { agy: boolean }) {
-  return <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-    {agy ? <><path fill="currentColor" d="M10 1.5 12.65 7.3 18.5 10 12.65 12.7 10 18.5 7.35 12.7 1.5 10 7.35 7.3Z" />
-      <path stroke="#b6f4ff" strokeOpacity=".75" d="m10 3.8 1.1 5.1 5.1 1.1-5.1 1.1-1.1 5.1" /></>
-      : <><path stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" d="M3.4 6 10 2.6 16.6 6v7.8L10 17.4l-6.6-3.6Z" />
-        <path stroke="currentColor" strokeWidth="1.2" d="m3.6 6.2 6.4 3.5 6.4-3.5M10 9.7v7.4m-5.1-6.5 2.8 1.5" /></>}
-  </svg>
+function EngineMark({ agy, size = 18 }: { agy: boolean; size?: number }) {
+  return agy
+    ? <GeminiAuroraIcon size={size} className="agy-acp-brand-gemini" />
+    : <DeepSeekWhaleIcon size={Math.round(size * 1.12)} className="agy-acp-brand-whale" />
 }
 
 interface SwitchButtonProps {
@@ -29,8 +27,10 @@ interface SwitchButtonProps {
   locked: boolean
   inactive: boolean
   switching: boolean
-  current: 'AGY' | 'DSH'
-  target: 'AGY' | 'DSH'
+  current: string
+  target: string
+  currentAttr: 'AGY' | 'DSH'
+  targetAttr: 'AGY' | 'DSH'
   label: string
   issue?: string
   engine: EngineStore
@@ -39,7 +39,7 @@ interface SwitchButtonProps {
 }
 
 function LockedSwitchWithConfirm({
-  sessionId, wide, agy, inactive, switching, current, target, label, issue, engine, useDocumentPortal, t,
+  sessionId, wide, agy, inactive, switching, current, target, currentAttr, targetAttr, label, issue, engine, useDocumentPortal, t,
 }: Omit<SwitchButtonProps, 'locked'>) {
   const Portal = useDocumentPortal()
   const panel = useRef<HTMLDivElement>(null)
@@ -65,7 +65,7 @@ function LockedSwitchWithConfirm({
       ref={trigger}
       type="button"
       className="agy-acp-engine-switch"
-      data-engine={current}
+      data-engine={currentAttr}
       data-locked="true"
       data-problem={!!issue}
       popoverTarget={id}
@@ -80,9 +80,12 @@ function LockedSwitchWithConfirm({
     >
       {wide ? <>
         <span className="agy-acp-engine-track" aria-hidden="true"><span className="agy-acp-engine-thumb" /></span>
-        <span className="agy-acp-engine-caption" aria-hidden="true">{current}<LockIcon /></span>
+        <span className="agy-acp-engine-caption" aria-hidden="true">
+          <EngineMark agy={agy} size={17} />
+          <LockIcon />
+        </span>
       </> : <>
-        <EngineMark agy={agy} />
+        <EngineMark agy={agy} size={19} />
         <span className="agy-acp-engine-dot" aria-hidden="true" />
         <span className="agy-acp-rail-lock"><LockIcon /></span>
       </>}
@@ -121,7 +124,7 @@ function LockedSwitchWithConfirm({
             ref={confirmBtn}
             type="button"
             className="agy-acp-lock-confirm"
-            data-target={target}
+            data-target={targetAttr}
             onClick={() => {
               panel.current?.hidePopover()
               if (sessionId) void engine.switchEngine(sessionId)
@@ -152,7 +155,9 @@ export function EngineToggleBar({ sessionId, wide, engine, themes, useDocumentPo
   const locked = live && view.runtime?.locked === true
   const current = agy ? 'AGY' : 'DSH'
   const target = agy ? 'DSH' : 'AGY'
-  const label = locked ? t('engine.locked', { current, target }) : t('engine.useAgy')
+  const currentName = agy ? 'Antigravity' : 'DeepSeek Harness'
+  const targetName = agy ? 'DeepSeek Harness' : 'Antigravity'
+  const label = locked ? t('engine.locked', { current: currentName, target: targetName }) : t('engine.useAgy')
   const issue = view.error ? t(view.error) : view.statusFailed ? t('engine.statusFailed')
     : theme.saveFailed ? t('theme.saveFailed') : undefined
 
@@ -168,8 +173,10 @@ export function EngineToggleBar({ sessionId, wide, engine, themes, useDocumentPo
           agy={agy}
           inactive={inactive}
           switching={view.switching}
-          current={current}
-          target={target}
+          current={currentName}
+          target={targetName}
+          currentAttr={current}
+          targetAttr={target}
           label={label}
           issue={issue}
           engine={engine}
@@ -184,9 +191,12 @@ export function EngineToggleBar({ sessionId, wide, engine, themes, useDocumentPo
           onClick={() => { if (sessionId) void engine.switchEngine(sessionId) }}>
           {wide ? <>
             <span className="agy-acp-engine-track" aria-hidden="true"><span className="agy-acp-engine-thumb" /></span>
-            <span className="agy-acp-engine-caption" aria-hidden="true">{current}{locked && <LockIcon />}</span>
+            <span className="agy-acp-engine-caption" aria-hidden="true">
+              <EngineMark agy={agy} size={17} />
+              {locked && <LockIcon />}
+            </span>
           </> : <>
-            <EngineMark agy={agy} />
+            <EngineMark agy={agy} size={19} />
             <span className="agy-acp-engine-dot" aria-hidden="true" />
             {locked && <span className="agy-acp-rail-lock"><LockIcon /></span>}
           </>}
@@ -198,9 +208,11 @@ export function EngineToggleBar({ sessionId, wide, engine, themes, useDocumentPo
 }
 
 export function EngineIndicator({ family, locked, t }: { family: RuntimeFamily; locked: boolean; t: AgyTranslate }) {
-  const current = family === 'agy-acp' ? 'AGY' : 'DSH'
-  const label = t(locked ? 'engine.currentLocked' : 'engine.current', { current })
+  const agy = family === 'agy-acp'
+  const current = agy ? 'AGY' : 'DSH'
+  const currentName = agy ? 'Antigravity' : 'DeepSeek Harness'
+  const label = t(locked ? 'engine.currentLocked' : 'engine.current', { current: currentName })
   return <span className="agy-acp-engine-indicator" data-engine={current} role="img" title={label} aria-label={label}>
-    <span className="agy-acp-engine-dot" aria-hidden="true" />{current}{locked && <LockIcon />}
+    <EngineMark agy={agy} size={14} />{locked && <LockIcon />}
   </span>
 }

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP Cordis 工具箱",
+    "description": "向 AGY ACP 会话暴露 DSH 的 cordis_inspect、plugin_manager 与 plugin_market 工具（不含 run_code），支持空白页单次开关。"
+  }
+}

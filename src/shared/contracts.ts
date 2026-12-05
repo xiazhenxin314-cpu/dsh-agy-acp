@@ -8,6 +8,39 @@ export interface AgyRuntimeProjectionView {
   readonly lockedProvider: string | null
   readonly lockedModel: string | null
   readonly strictSingleModelLock: boolean
+  readonly cordisEnabled: boolean
+}
+
+export interface AgyAuthQuotaBucket {
+  readonly id: string
+  readonly name: string
+  readonly remainingFraction: number
+  readonly resetTime: string | null
+}
+
+export interface AgyAuthQuotaGroup {
+  readonly name: string
+  readonly buckets: readonly AgyAuthQuotaBucket[]
+}
+
+export type AgyAuthLoginState = 'idle' | 'pending' | 'error'
+
+export interface AgyAuthStatus {
+  readonly signedIn: boolean
+  readonly accountEmail: string | null
+  readonly tierName: string | null
+  readonly tierId: string | null
+  readonly quotaGroups: readonly AgyAuthQuotaGroup[]
+  readonly remark: string
+  readonly loginState: AgyAuthLoginState
+  readonly authUrl: string | null
+  readonly loginError: string | null
+}
+
+export interface AgySubmodulesStatus {
+  readonly memoryPluginEnabled: boolean
+  readonly cordisPluginEnabled: boolean
+  readonly presentPluginEnabled: boolean
 }
 
 /** Host -> Client status payload served by GET /api/agy-acp/status. */
@@ -22,6 +55,18 @@ export interface AgyStatusResponse {
   readonly themesEnabled: boolean
   readonly themeConfig: AgyThemeConfigSnapshot
   readonly strictSingleModelLock: boolean
+  readonly soulMemoryEnabled: boolean
+  readonly cordisDefaultEnabled: boolean
+  readonly presentEnabled: boolean
+  readonly hideHeroPresetInAgy: boolean
+  readonly filterSidebarByEngine: boolean
+  readonly staticVisualMode: boolean
+  readonly heroTitle: string
+  readonly heroBadge: string
+  readonly accountRemark: string
+  readonly authStatus: AgyAuthStatus
+  readonly submodules: AgySubmodulesStatus
+  readonly agySessionIds: readonly string[]
 }
 
 export interface ModelRouteRef {
@@ -40,17 +85,58 @@ export interface AgyAdvertisedModel {
 }
 
 export interface AgyThemeConfigSnapshot {
-  readonly activeTheme: ThemePresetId
-  readonly agyAutoLink: boolean
-  readonly agyAutoTheme: ThemePresetId
-  readonly manualOverride: boolean
-}
-
-export interface UpdateAgyConfigRequest {
+  readonly dshTheme: ThemePresetId
+  readonly agyTheme: ThemePresetId
+  /** @deprecated Legacy fields retained for backwards compatibility. */
   readonly activeTheme?: ThemePresetId
   readonly agyAutoLink?: boolean
   readonly agyAutoTheme?: ThemePresetId
   readonly manualOverride?: boolean
+}
+
+export interface AgyConfigSnapshot extends AgyThemeConfigSnapshot {
+  readonly soulMemoryEnabled: boolean
+  readonly cordisDefaultEnabled: boolean
+  readonly presentEnabled: boolean
+  readonly hideHeroPresetInAgy: boolean
+  readonly filterSidebarByEngine: boolean
+  readonly staticVisualMode: boolean
+  readonly heroTitle: string
+  readonly heroBadge: string
+  readonly accountRemark: string
+}
+
+export interface UpdateAgyConfigRequest {
+  readonly dshTheme?: ThemePresetId
+  readonly agyTheme?: ThemePresetId
+  readonly activeTheme?: ThemePresetId
+  readonly agyAutoLink?: boolean
+  readonly agyAutoTheme?: ThemePresetId
+  readonly manualOverride?: boolean
+  readonly soulMemoryEnabled?: boolean
+  readonly cordisDefaultEnabled?: boolean
+  readonly presentEnabled?: boolean
+  readonly hideHeroPresetInAgy?: boolean
+  readonly filterSidebarByEngine?: boolean
+  readonly staticVisualMode?: boolean
+  readonly heroTitle?: string
+  readonly heroBadge?: string
+  readonly accountRemark?: string
+}
+
+export interface UpdateSessionOptionsRequest {
+  readonly sessionId: string
+  readonly cordisEnabled: boolean
+}
+
+export interface SessionOptionsResponse {
+  readonly sessionId: string
+  readonly cordisEnabled: boolean
+}
+
+export interface AuthCallbackRequest {
+  readonly callbackUrl?: string
+  readonly code?: string
 }
 
 /** Structured metadata persisted on proxy tool results for Trajectory & Chat ToolView cards. */

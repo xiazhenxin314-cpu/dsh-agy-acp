@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="agyPresentCard" x1="6.5" y1="9.5" x2="27.5" y2="29.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="55%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="agyPresentArrow" x1="16" y1="20" x2="28.5" y2="7.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <mask id="agyPresentCardCutout">
+      <rect width="36" height="36" fill="#FFFFFF"/>
+      <path d="M16.2 19.8L25.8 10.2" stroke="#000000" stroke-width="5.6" stroke-linecap="round"/>
+      <path d="M20.2 8.2H27.8V15.8" stroke="#000000" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="10.5" y="22.8" width="9.5" height="2.4" rx="1.2" fill="#000000"/>
+    </mask>
+  </defs>
+  <rect x="6.5" y="9.5" width="20.5" height="20" rx="3.4" fill="url(#agyPresentCard)" mask="url(#agyPresentCardCutout)"/>
+  <path d="M16.2 19.8L27.5 8.5M21.2 8.5H27.5V14.8" stroke="url(#agyPresentArrow)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

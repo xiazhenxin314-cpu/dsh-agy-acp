@@ -1,15 +1,34 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
   <defs>
-    <linearGradient id="agyAcpFacet" x1="7" y1="6" x2="29" y2="30" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1E40AF"/>
-      <stop offset="55%" stop-color="#3186FF"/>
-      <stop offset="100%" stop-color="#38BDF8"/>
-    </linearGradient>
-    <mask id="agyAcpCutout">
-      <rect width="36" height="36" fill="#FFFFFF"/>
-      <path d="M18 11.2L20.1 15.9L24.8 18L20.1 20.1L18 24.8L15.9 20.1L11.2 18L15.9 15.9L18 11.2Z" fill="#000000"/>
-    </mask>
+    <clipPath id="agyGemClip">
+      <path d="M30.924 16.252c-2.542-1.095-4.766-2.595-6.675-4.502-1.907-1.907-3.409-4.132-4.502-6.675-.418-.973-.758-1.976-1.016-3.004C18.647 1.736 18.347 1.5 18 1.5s-.647.236-.731.572c-.259 1.027-.596 2.027-1.016 3.004-1.095 2.542-2.595 4.768-4.502 6.675-1.907 1.905-4.132 3.407-6.675 4.502-.973.418-1.976.758-3.004 1.016C1.736 17.353 1.5 17.653 1.5 18s.236.647.572.731c1.027.259 2.027.596 3.004 1.016 2.542 1.095 4.766 2.595 6.675 4.502 1.907 1.907 3.409 4.132 4.502 6.675.42.975.758 1.976 1.016 3.004a.756.756 0 0 0 .731.572c.347 0 .647-.236.731-.572.259-1.027.596-2.027 1.016-3.004 1.095-2.542 2.595-4.766 4.502-6.675 1.907-1.907 4.132-3.409 6.675-4.502.975-.42 1.976-.758 3.004-1.016a.756.756 0 0 0 .572-.731c0-.347-.236-.647-.572-.731-1.027-.259-2.027-.596-3.004-1.016Z"/>
+    </clipPath>
+    <radialGradient id="agyGemBlue" cx="74%" cy="54%" r="62%" fx="74%" fy="54%">
+      <stop offset="0%" stop-color="#3186FF"/>
+      <stop offset="68%" stop-color="#4285F4"/>
+      <stop offset="100%" stop-color="#5E9BFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="agyGemRed" cx="52%" cy="18%" r="48%" fx="52%" fy="18%">
+      <stop offset="0%" stop-color="#FF3B30"/>
+      <stop offset="56%" stop-color="#EA4335" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#EA4335" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="agyGemGold" cx="19%" cy="49%" r="46%" fx="19%" fy="49%">
+      <stop offset="0%" stop-color="#FFBA00"/>
+      <stop offset="58%" stop-color="#FBBC04" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="agyGemGreen" cx="46%" cy="84%" r="48%" fx="46%" fy="84%">
+      <stop offset="0%" stop-color="#00C16A"/>
+      <stop offset="58%" stop-color="#34A853" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#34A853" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-  <path d="M18 5L29 11.4V24.6L18 31L7 24.6V11.4L18 5Z" fill="url(#agyAcpFacet)" mask="url(#agyAcpCutout)"/>
-  <circle cx="27.5" cy="8.5" r="2.5" fill="#38BDF8"/>
+  <g clip-path="url(#agyGemClip)">
+    <rect width="36" height="36" fill="#3186FF"/>
+    <rect width="36" height="36" fill="url(#agyGemBlue)"/>
+    <rect width="36" height="36" fill="url(#agyGemGreen)"/>
+    <rect width="36" height="36" fill="url(#agyGemGold)"/>
+    <rect width="36" height="36" fill="url(#agyGemRed)"/>
+  </g>
 </svg>

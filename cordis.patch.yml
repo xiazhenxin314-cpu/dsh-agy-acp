@@ -5,3 +5,12 @@
     - id: agy-acp-themes
       name: '@xiaoxia/dsh-agy-acp/themes'
       config: {}
+    - id: agy-acp-memory
+      name: '@xiaoxia/dsh-agy-acp/memory'
+      config: {}
+    - id: agy-acp-cordis
+      name: '@xiaoxia/dsh-agy-acp/cordis'
+      config: {}
+    - id: agy-acp-present
+      name: '@xiaoxia/dsh-agy-acp/present'
+      config: {}

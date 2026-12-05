@@ -27,16 +27,17 @@ export const themeCss = `
 }
 .agy-acp-theme-popover:popover-open { display: grid; gap: 3px; }
 .agy-acp-theme-heading {
-  padding: 2px 6px 5px; color: var(--dsw-alias-label-secondary);
-  font-weight: 650; font-size: 11px; letter-spacing: .035em;
+  display: flex; align-items: center; gap: 6px;
+  padding: 3px 6px 5px; color: var(--dsw-alias-label-secondary);
+  font-weight: 650; font-size: 11px; letter-spacing: .02em;
 }
 .agy-acp-theme-option { text-align: start; }
 .agy-acp-theme-check { color: var(--dsw-alias-link); margin-inline-start: auto; }
-.agy-acp-theme-link {
-  display: flex; align-items: center; gap: 6px; margin-top: 4px; padding: 8px 4px 4px;
-  border-top: 1px solid var(--dsw-alias-border-l2); font-size: 12px;
+.agy-acp-theme-foot {
+  margin-top: 4px; padding: 6px 6px 2px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 1.35;
 }
-.agy-acp-theme-link input, .agy-acp-theme-settings input { accent-color: var(--dsw-alias-link); }
 .agy-acp-theme-settings {
   display: grid; gap: 8px; padding-block: 10px;
   color: var(--dsw-alias-label-primary); font-size: 13px;

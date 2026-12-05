@@ -1,12 +1,15 @@
 # Antigravity ACP for DeepSeek Harness
 
-Integrates the local Antigravity CLI (`agy acp`) as a native DeepSeek Harness (DSH) model provider with full trajectory & tool-card projection, a strict Turn-1 DSH/AGY model-family hard gate, multi-preset frontend themes, and a top-left Deep Blue -> Neon engine switch.
+Integrates the local Antigravity CLI (`agy acp`) as a native DeepSeek Harness (DSH) model provider with full trajectory and tool-card projection, a strict Turn-1 DSH/AGY model-family hard gate, independent DSH/AGY themes, loopback MCP submodules, and a dedicated AGY ACP Settings page.
 
 ## Key Features
 
-- **Native DSH Trajectory & Tool Cards**: Streams AGY reasoning (`thinkingDetail`), assistant text, and live proxy tool calls (`acp_read`, `acp_edit`, `acp_execute`, `acp_search`, `acp_fetch`, `acp_think`, `acp_other`) directly into DSH's conversation and Trajectory view without executing tools locally.
-- **Turn-1 DSH <-> AGY Hard Gate**: Before the first prompt is sent, you can freely toggle between DSH and AGY ACP. Once Turn 1 begins, the session's runtime family is locked both on the Host (projection + `selectModel` RPC guard + `agent/pre-step` backstop) and in the UI (offering a one-click new session on the other engine).
-- **Top-Left Engine Toggle & Multi-Theme Engine**: Places a compact Deep Blue -> Neon switch directly beneath New Session (`sidebar.session.action`), paired with a 1-click theme switcher (`Gemini Optical`, `Prism Titanium`, `Editorial Warm`, and `DSH Native`) that auto-links in AGY mode while remaining manually overridable at any time.
+- **Native DSH Trajectory & Tool Cards**: Streams AGY reasoning (`thinkingDetail`), assistant text, and live proxy tool cards (`acp_read`, `acp_edit`, `acp_execute`, `acp_search`, `acp_fetch`, `acp_think`, `acp_other`) directly into DSH's conversation and trajectory views without executing tools locally.
+- **Turn-1 DSH <-> AGY Hard Gate & Model Isolation**: Before the first prompt is sent, toggle freely between DeepSeek Harness (blue whale) and Antigravity ACP (four-color Gemini sparkle) from the top-left switch. Once Turn 1 begins, the session's runtime family is locked on the Host (projection + `selectModel` RPC guard + `agent/pre-step` backstop). The composer model selector strictly isolates AGY models (and hides DSH-only options like Agent Teams) in AGY mode, while keeping DSH models and Agent Teams intact in DSH mode.
+- **Dual-Engine Visuals & Independent Skins**: DSH and AGY each persist their own theme preset (`DSH Native`, `Gemini Optical`, `Prism Titanium`, `Editorial Warm`). In AGY mode, the blank Hero presents a Gemini optical aurora stage, chromatic display title, flowing prismatic composer border, and optional Hero Agent Preset auto-hide.
+- **Sidebar Engine Icons & Filtering**: Marks every conversation with its engine icon (blue whale vs Gemini sparkle) and optionally filters sidebar sessions to match the active top-left toggle.
+- **Subpath MCP Modules (`./memory`, `./cordis`, `./present`)**: Modular sub-plugins under the same package inject per-`DSH_HOME` SOUL/MEMORY context and expose whitelisted `memory_*`, Cordis toolbox (`cordis_inspect`, `plugin_manager`, `plugin_market`; strictly excluding `run_code`), and `present` deliverable tools over an authenticated loopback HTTP+SSE MCP bridge.
+- **Dedicated `AGY ACP` Settings Tab**: View Google AI plan tier, Gemini model quota buckets, local account remark, one-click browser Google sign-in with authorization-code paste (no SSH required), sign-out, module switches, and per-engine appearance settings.
 
 ## Requirements & Boundaries
 

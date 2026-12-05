@@ -3,8 +3,10 @@ import { z as zod } from 'zod'
 import { AGY_PROJECTION_KEY } from '../../shared/constants.js'
 import type { AgyRuntimeProjectionView } from '../../shared/contracts.js'
 import { familyOfProvider, type RuntimeFamily } from '../../shared/family.js'
+import { isSessionCordisEnabled } from '../submodules/registry.js'
 
 export interface AgyRuntimeProjectionState {
+  readonly sessionId?: string
   readonly locked: boolean
   readonly turnStarted: boolean
   readonly family: RuntimeFamily | null
@@ -23,6 +25,7 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
 const familySchema = zod.union([zod.literal('dsh'), zod.literal('agy-acp')]).nullable()
 
 const stateSchema: zod.ZodType<AgyRuntimeProjectionState> = zod.object({
+  sessionId: zod.string().optional(),
   locked: zod.boolean(),
   turnStarted: zod.boolean(),
   family: familySchema,
@@ -38,6 +41,7 @@ const viewSchema: zod.ZodType<AgyRuntimeProjectionView> = zod.object({
   lockedProvider: zod.string().nullable(),
   lockedModel: zod.string().nullable(),
   strictSingleModelLock: zod.boolean(),
+  cordisEnabled: zod.boolean(),
 })
 
 /**
@@ -47,12 +51,15 @@ const viewSchema: zod.ZodType<AgyRuntimeProjectionView> = zod.object({
  */
 export function createAgyRuntimeProjectionDefinition(
   getStrictSingleModelLock: () => boolean,
+  getCordisDefault: () => boolean = () => false,
+  onAgySessionObserved?: (sessionId: string) => void,
 ): Required<ProjectionDefinition<typeof AGY_PROJECTION_KEY, AgyRuntimeProjectionState>> {
   return {
     key: AGY_PROJECTION_KEY,
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema,
-    init: () => ({
+    init: (header?: { readonly id?: unknown }) => ({
+      ...(header?.id !== undefined ? { sessionId: String(header.id) } : {}),
       locked: false,
       turnStarted: false,
       family: null,
@@ -118,13 +125,20 @@ export function createAgyRuntimeProjectionDefinition(
     },
     wire: {
       viewSchema,
-      view: (state) => ({
-        locked: state.locked || state.turnStarted,
-        family: state.family ?? (state.pendingProvider ? familyOfProvider(state.pendingProvider) : null),
-        lockedProvider: state.lockedProvider ?? state.pendingProvider,
-        lockedModel: state.lockedModel ?? state.pendingModel,
-        strictSingleModelLock: getStrictSingleModelLock(),
-      }),
+      view: (state) => {
+        const family = state.family ?? (state.pendingProvider ? familyOfProvider(state.pendingProvider) : null)
+        if ((state.locked || state.turnStarted) && family === 'agy-acp' && state.sessionId) {
+          onAgySessionObserved?.(state.sessionId)
+        }
+        return {
+          locked: state.locked || state.turnStarted,
+          family,
+          lockedProvider: state.lockedProvider ?? state.pendingProvider,
+          lockedModel: state.lockedModel ?? state.pendingModel,
+          strictSingleModelLock: getStrictSingleModelLock(),
+          cordisEnabled: isSessionCordisEnabled(state.sessionId, getCordisDefault()),
+        }
+      },
     },
   }
 }

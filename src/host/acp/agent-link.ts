@@ -8,6 +8,7 @@ import {
   type ContentBlock,
   type InitializeResponse,
   type LoadSessionResponse,
+  type McpServer,
   type NewSessionResponse,
   type PromptResponse,
   type RequestPermissionRequest,
@@ -33,6 +34,87 @@ export interface AcpCatalogState {
   modelOptionId: string | null
   thoughtOptionId: string | null
   modeOptionId: string | null
+}
+
+export interface AgyTierInfo {
+  readonly id: string | null
+  readonly name: string | null
+}
+
+export interface SessionOpenOptions {
+  readonly mcpServers?: McpServer[]
+  readonly systemPromptAppend?: string
+  readonly signal?: AbortSignal
+}
+
+const activeLinks = new Set<AcpAgentLink>()
+const tierObservers = new Set<(tier: AgyTierInfo | null) => void>()
+let lastObservedTier: AgyTierInfo | null = null
+
+export function getObservedAgyTier(): AgyTierInfo | null {
+  return lastObservedTier ? { ...lastObservedTier } : null
+}
+
+export function clearObservedAgyTier(): void {
+  lastObservedTier = null
+  for (const observer of [...tierObservers]) {
+    try {
+      observer(null)
+    } catch {
+      // isolate listener failures
+    }
+  }
+}
+
+export function subscribeObservedAgyTier(observer: (tier: AgyTierInfo | null) => void): () => void {
+  tierObservers.add(observer)
+  return () => {
+    tierObservers.delete(observer)
+  }
+}
+
+export async function closeAllActiveAcpLinks(): Promise<void> {
+  await Promise.all([...activeLinks].map((link) => link.close().catch(() => {})))
+}
+
+function recordObservedTier(tier: AgyTierInfo): void {
+  lastObservedTier = tier
+  for (const observer of [...tierObservers]) {
+    try {
+      observer({ ...tier })
+    } catch {
+      // isolate listener failures
+    }
+  }
+}
+
+function extractTierFromMeta(meta: unknown): AgyTierInfo | undefined {
+  if (!meta || typeof meta !== 'object') return undefined
+  const agy = (meta as { antigravity?: unknown }).antigravity
+  if (!agy || typeof agy !== 'object') return undefined
+  const tier = (agy as { tier?: unknown }).tier
+  if (typeof tier === 'string') {
+    const trimmed = tier.trim()
+    return trimmed ? { id: null, name: trimmed } : undefined
+  }
+  if (!tier || typeof tier !== 'object') return undefined
+  const rawId = (tier as { id?: unknown }).id
+  const rawName = (tier as { name?: unknown }).name
+  const id = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : null
+  const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : null
+  return id !== null || name !== null ? { id, name } : undefined
+}
+
+function normalizeOpenOptions(
+  signalOrOptions?: AbortSignal | SessionOpenOptions,
+  maybeSignal?: AbortSignal,
+): SessionOpenOptions {
+  if (signalOrOptions && typeof signalOrOptions === 'object' && 'aborted' in signalOrOptions) {
+    return { signal: signalOrOptions as AbortSignal }
+  }
+  const opts = (signalOrOptions as SessionOpenOptions | undefined) ?? {}
+  const signal = opts.signal ?? maybeSignal
+  return signal ? { ...opts, signal } : opts
 }
 
 function flattenSelectOptions(
@@ -100,6 +182,7 @@ export class AcpAgentLink {
   private readonly sessionHandlers = new Map<string, SessionCallbacks>()
   private readonly connection: ClientConnection
   private initResponse: InitializeResponse | undefined
+  private tierState: AgyTierInfo | undefined
   private catalogState: AcpCatalogState = {
     models: [],
     modelOptionId: null,
@@ -112,6 +195,7 @@ export class AcpAgentLink {
     private readonly onCatalogUpdate?: (catalog: AcpCatalogState) => void,
     private readonly onClosed?: (error?: unknown) => void,
   ) {
+    activeLinks.add(this)
     const writable = Writable.toWeb(child.stdin) as WritableStream<Uint8Array>
     const readable = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>
     const stream = ndJsonStream(writable, readable)
@@ -135,10 +219,17 @@ export class AcpAgentLink {
 
     this.connection = app.connect(stream)
     void this.connection.closed.then(
-      () => this.onClosed?.(),
-      (err) => this.onClosed?.(err),
+      () => {
+        activeLinks.delete(this)
+        this.onClosed?.()
+      },
+      (err) => {
+        activeLinks.delete(this)
+        this.onClosed?.(err)
+      },
     )
     child.once('exit', () => {
+      activeLinks.delete(this)
       this.onClosed?.()
     })
   }
@@ -149,6 +240,10 @@ export class AcpAgentLink {
 
   get catalog(): AcpCatalogState {
     return this.catalogState
+  }
+
+  get tier(): AgyTierInfo | undefined {
+    return this.tierState
   }
 
   get capabilities(): InitializeResponse['agentCapabilities'] | undefined {
@@ -187,26 +282,69 @@ export class AcpAgentLink {
     }
   }
 
-  async newSession(cwd: string, signal?: AbortSignal): Promise<NewSessionResponse> {
+  private captureTierFromResponse(res: unknown): void {
+    if (!res || typeof res !== 'object') return
+    const tier = extractTierFromMeta((res as { _meta?: unknown })._meta)
+    if (tier) {
+      this.tierState = tier
+      recordObservedTier(tier)
+    }
+  }
+
+  async newSession(
+    cwd: string,
+    signalOrOptions?: AbortSignal | SessionOpenOptions,
+    maybeSignal?: AbortSignal,
+  ): Promise<NewSessionResponse> {
+    const opts = normalizeOpenOptions(signalOrOptions, maybeSignal)
+    const append = opts.systemPromptAppend?.trim()
     const res = await this.connection.agent.request(
       AGENT_METHODS.session_new,
-      { cwd, mcpServers: [] },
-      { cancellationSignal: signal },
+      {
+        cwd,
+        mcpServers: opts.mcpServers ?? [],
+        ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}),
+      },
+      { cancellationSignal: opts.signal },
     )
     this.updateCatalog(res.configOptions)
+    this.captureTierFromResponse(res)
     return res
   }
 
-  async loadSession(acpSessionId: string, cwd: string, signal?: AbortSignal): Promise<LoadSessionResponse | void> {
+  async loadSession(
+    acpSessionId: string,
+    cwd: string,
+    signalOrOptions?: AbortSignal | SessionOpenOptions,
+    maybeSignal?: AbortSignal,
+  ): Promise<LoadSessionResponse | void> {
+    const opts = normalizeOpenOptions(signalOrOptions, maybeSignal)
+    const append = opts.systemPromptAppend?.trim()
     const res = await this.connection.agent.request(
       AGENT_METHODS.session_load,
-      { sessionId: acpSessionId, cwd, mcpServers: [] },
-      { cancellationSignal: signal },
+      {
+        sessionId: acpSessionId,
+        cwd,
+        mcpServers: opts.mcpServers ?? [],
+        ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}),
+      },
+      { cancellationSignal: opts.signal },
     )
     if (res && typeof res === 'object' && 'configOptions' in res) {
       this.updateCatalog((res as LoadSessionResponse).configOptions)
     }
+    this.captureTierFromResponse(res)
     return res
+  }
+
+  async logout(signal?: AbortSignal): Promise<void> {
+    await this.connection.agent.request(
+      AGENT_METHODS.logout,
+      {},
+      { cancellationSignal: signal },
+    )
+    this.tierState = undefined
+    clearObservedAgyTier()
   }
 
   async setConfigOption(
@@ -242,6 +380,7 @@ export class AcpAgentLink {
   }
 
   async close(): Promise<void> {
+    activeLinks.delete(this)
     this.sessionHandlers.clear()
     this.connection.close()
     if (this.child.exitCode === null && !this.child.killed) {

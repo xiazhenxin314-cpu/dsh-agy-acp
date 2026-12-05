@@ -102,18 +102,19 @@ async function collect(iterable: AsyncIterable<unknown>): Promise<unknown[]> {
 describe('agy runtime projection', () => {
   it('starts blank and exposes the strict-lock flag from its provider', () => {
     const definition = createAgyRuntimeProjectionDefinition(() => true)
-    assert.deepEqual(definition.wire.view(definition.init()), {
+    assert.deepEqual(definition.wire.view(definition.init({ id: 's1' } as any, 0)), {
       locked: false,
       family: null,
       lockedProvider: null,
       lockedModel: null,
       strictSingleModelLock: true,
+      cordisEnabled: false,
     })
   })
 
   it('surfaces a pending selection without locking the session', () => {
     const definition = createAgyRuntimeProjectionDefinition(() => false)
-    const state = definition.apply(definition.init(), selection(AGY, 'm1') as any)
+    const state = definition.apply(definition.init({ id: 's1' } as any, 0), selection(AGY, 'm1') as any)
     assert.equal(state.locked, false)
     assert.deepEqual(definition.wire.view(state), {
       locked: false,
@@ -121,6 +122,7 @@ describe('agy runtime projection', () => {
       lockedProvider: AGY,
       lockedModel: 'm1',
       strictSingleModelLock: false,
+      cordisEnabled: false,
     })
   })
 

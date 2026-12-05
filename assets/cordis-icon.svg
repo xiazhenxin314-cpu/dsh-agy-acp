@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="agyCordisHub" x1="7" y1="7" x2="29" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="55%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <mask id="agyCordisHole">
+      <rect width="36" height="36" fill="#FFFFFF"/>
+      <circle cx="18" cy="19.4" r="2.3" fill="#000000"/>
+    </mask>
+  </defs>
+  <g mask="url(#agyCordisHole)">
+    <line x1="18" y1="19.4" x2="18" y2="11" stroke="url(#agyCordisHub)" stroke-width="2.8" stroke-linecap="round"/>
+    <line x1="18" y1="19.4" x2="10.5" y2="24.2" stroke="url(#agyCordisHub)" stroke-width="2.8" stroke-linecap="round"/>
+    <line x1="18" y1="19.4" x2="25.5" y2="24.2" stroke="url(#agyCordisHub)" stroke-width="2.8" stroke-linecap="round"/>
+    <circle cx="18" cy="19.4" r="4.8" fill="url(#agyCordisHub)"/>
+    <circle cx="18" cy="11" r="3.8" fill="url(#agyCordisHub)"/>
+    <circle cx="10.5" cy="24.2" r="3.8" fill="url(#agyCordisHub)"/>
+    <circle cx="25.5" cy="24.2" r="3.8" fill="url(#agyCordisHub)"/>
+  </g>
+</svg>

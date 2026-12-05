@@ -73,6 +73,16 @@ export class AcpSessionStore {
     return this.table?.get(dshSessionId) ?? this.memory.get(dshSessionId)
   }
 
+  listSessionIds(): string[] {
+    const ids = new Set<string>(this.memory.keys())
+    if (this.table) {
+      for (const [k] of this.table.entries()) {
+        ids.add(k)
+      }
+    }
+    return [...ids]
+  }
+
   async set(dshSessionId: string, record: AcpSessionRecord): Promise<void> {
     this.memory.set(dshSessionId, record)
     if (this.table) {
