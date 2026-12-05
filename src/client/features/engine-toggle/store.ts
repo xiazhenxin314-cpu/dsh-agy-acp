@@ -59,18 +59,23 @@ function mergeConfigIntoStatus(
 ): AgyStatusResponse {
   const prevExt = status as AgyStatusResponse & ExtendedStatusFields
   const accountRemark = patch.accountRemark ?? status.accountRemark
-  const dshTheme = patch.dshTheme ?? patch.activeTheme ?? status.themeConfig.dshTheme ?? status.themeConfig.activeTheme ?? 'dsh-native'
-  const agyTheme = patch.agyTheme ?? patch.agyAutoTheme ?? status.themeConfig.agyTheme ?? status.themeConfig.agyAutoTheme ?? 'gemini-optical'
+  const hasThemePatch = patch.dshTheme !== undefined
+    || patch.activeTheme !== undefined
+    || patch.agyTheme !== undefined
+    || patch.agyAutoTheme !== undefined
+  const themeConfig = hasThemePatch
+    ? {
+        dshTheme: patch.dshTheme ?? patch.activeTheme ?? status.themeConfig.dshTheme ?? status.themeConfig.activeTheme ?? 'dsh-native',
+        agyTheme: patch.agyTheme ?? patch.agyAutoTheme ?? status.themeConfig.agyTheme ?? status.themeConfig.agyAutoTheme ?? 'gemini-optical',
+        activeTheme: patch.dshTheme ?? patch.activeTheme ?? status.themeConfig.dshTheme ?? status.themeConfig.activeTheme ?? 'dsh-native',
+        agyAutoLink: true,
+        agyAutoTheme: patch.agyTheme ?? patch.agyAutoTheme ?? status.themeConfig.agyTheme ?? status.themeConfig.agyAutoTheme ?? 'gemini-optical',
+        manualOverride: false,
+      }
+    : status.themeConfig
   const merged: AgyStatusResponse & ExtendedStatusFields = {
     ...status,
-    themeConfig: {
-      dshTheme,
-      agyTheme,
-      activeTheme: dshTheme,
-      agyAutoLink: true,
-      agyAutoTheme: agyTheme,
-      manualOverride: false,
-    },
+    themeConfig,
     soulMemoryEnabled: patch.soulMemoryEnabled ?? status.soulMemoryEnabled,
     cordisDefaultEnabled: patch.cordisDefaultEnabled ?? status.cordisDefaultEnabled,
     presentEnabled: patch.presentEnabled ?? status.presentEnabled,
@@ -461,9 +466,20 @@ export function createEngineStore(ctx: Context) {
     }
   }
 
+  function patchThemeConfig(themeConfig: AgyStatusResponse['themeConfig']) {
+    if (lifetime.signal.aborted) return
+    if (committedStatus) {
+      committedStatus = { ...committedStatus, themeConfig }
+    }
+    const snap = state.getSnapshot()
+    if (snap.status) {
+      patch({ status: { ...snap.status, themeConfig } })
+    }
+  }
+
   return {
     getSnapshot: state.getSnapshot, subscribe: state.subscribe,
-    refreshStatus, patchAuthStatus, fetchSessionCordis, updateSessionCordis, updateConfig, switchEngine,
+    refreshStatus, patchAuthStatus, patchThemeConfig, fetchSessionCordis, updateSessionCordis, updateConfig, switchEngine,
   }
 }
 

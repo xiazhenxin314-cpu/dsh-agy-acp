@@ -6,6 +6,8 @@ import { modelSelectorCss } from './features/model-selector/styles.js'
 import { settingsPanelCss } from './features/settings-panel/styles.js'
 import { sidebarSessionsCss } from './features/sidebar-sessions/styles.js'
 import { telemetryCss } from './features/telemetry/styles.js'
+import { composerCss } from './features/theme-engine/composer-css.js'
+import { glyphCss } from './features/theme-engine/glyph-css.js'
 import { surfaceCss } from './features/theme-engine/surface-css.js'
 import { themeCss } from './features/theme-engine/styles.js'
 import { WORKBENCH_STYLES } from './features/workbench/styles.js'
@@ -14,11 +16,15 @@ import { WORKBENCH_STYLES } from './features/workbench/styles.js'
 export function mountClientStyles() {
   if (typeof document === 'undefined') return () => {}
   const style = document.createElement('style')
+  style.setAttribute('data-plugin', 'true')
+  style.setAttribute('data-path', `${PLUGIN_ID}/client.css`)
   style.setAttribute('data-plugin-css', `${PLUGIN_ID}/client.css`)
   style.textContent = [
     engineCss,
     themeCss,
     surfaceCss,
+    composerCss,
+    glyphCss,
     toolCardCss,
     heroCordisCss,
     sidebarSessionsCss,

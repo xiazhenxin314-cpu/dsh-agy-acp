@@ -10,7 +10,7 @@ export function ThemeSettings({ themes, t }: { themes: ThemeController; t: AgyTr
     {(!available || !config) ? <span>{t('theme.unavailable')}</span> : <>
       <label>
         <span>{t('theme.agySkin')}</span>
-        <select value={config.agyTheme} disabled={saving} onChange={e => {
+        <select value={config.agyTheme ?? config.agyAutoTheme ?? 'gemini-optical'} disabled={saving} onChange={e => {
           const preset = THEME_IDS.find(id => id === e.target.value)
           if (preset) void themes.chooseFor('agy-acp', preset)
         }}>
@@ -19,13 +19,22 @@ export function ThemeSettings({ themes, t }: { themes: ThemeController; t: AgyTr
       </label>
       <label>
         <span>{t('theme.dshSkin')}</span>
-        <select value={config.dshTheme} disabled={saving} onChange={e => {
+        <select value={config.dshTheme ?? config.activeTheme ?? 'dsh-native'} disabled={saving} onChange={e => {
           const preset = THEME_IDS.find(id => id === e.target.value)
           if (preset) void themes.chooseFor('dsh', preset)
         }}>
           {THEME_IDS.map(id => <option key={id} value={id}>{t(`theme.${id}`)}</option>)}
         </select>
       </label>
+      <button
+        type="button"
+        className="agy-acp-theme-reset"
+        disabled={saving}
+        onClick={() => { void themes.resetDefaults() }}
+      >
+        {t('theme.reset')}
+      </button>
+      <span className="agy-acp-theme-reset-hint">{t('theme.resetNativeHint')}</span>
     </>}
     {saveFailed && <span className="agy-acp-error" role="alert">{t('theme.saveFailed')}</span>}
   </div>

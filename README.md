@@ -1,31 +1,36 @@
 # Antigravity ACP for DeepSeek Harness
 
-Integrates the local Antigravity CLI (`agy acp`) as a native DeepSeek Harness (DSH) model provider with truthful trajectory & tool-card projection, a strict Turn-1 DeepSeek Harness / Antigravity model-family hard gate, independent per-engine themes, modular loopback MCP sub-plugins, and a dedicated Antigravity Settings page.
+Integrates the local Antigravity CLI (`agy acp`) as a native DeepSeek Harness (DSH) model provider with truthful trajectory and tool-card projection, a strict Turn-1 DeepSeek Harness / Antigravity model-family hard gate, per-session slash-command & Turbo permission bridging, live telemetry & context occupancy, an Antigravity Subagents & Swarm Workbench, sticky per-family default model + thinking-effort persistence, and an optical/prismatic multi-theme UI engine.
 
-## Components (5 Subpaths in One Bundle)
+## Components (8 Entrypoints in One Bundle)
 
 | Subpath | Plugin Name | Role |
 | :--- | :--- | :--- |
-| `@xiaoxia/dsh-agy-acp` | `agy-acp` | Core ACP v1 stdio runtime (`AgyAcpLlmAdapter`), Turn-1 hard gate, truthful Trajectory filter, Loopback HTTP+SSE MCP bridge, Auth/Quota manager, and Client UI |
-| `@xiaoxia/dsh-agy-acp/themes` | `agy-acp-themes` | Enables independent per-engine skins (`DSH Native`, `Gemini Optical`, `Prism Titanium`, `Editorial Warm`) |
+| `@xiaoxia/dsh-agy-acp` | `agy-acp` | Core ACP v1 stdio runtime (`AgyAcpLlmAdapter`), Turn-1 hard gate, slash-command & Turbo permission bridge, truthful Trajectory filter, Loopback HTTP+SSE MCP bridge, sticky per-family model tracker, Auth/Quota manager, and Client UI |
+| `@xiaoxia/dsh-agy-acp/themes` | `agy-acp-themes` | Enables independent per-engine skins (`DSH Native`, `Gemini Optical`, `Prism Titanium`, `Editorial Warm`), Thunder Rainbow 6-state composer neon flow, glyph sparks, and Paradigm C Hero mark |
 | `@xiaoxia/dsh-agy-acp/memory` | `agy-acp-memory` | Captures per-`DSH_HOME` `deployment:soul` & `deployment:memory` sections and exposes `memory_*` MCP tools together |
 | `@xiaoxia/dsh-agy-acp/cordis` | `agy-acp-cordis` | Exposes Cordis Dev Toolbox MCP tools (`cordis_inspect`, `plugin_manager`, `plugin_market`; strictly excludes `run_code`), togglable per session in Hero |
 | `@xiaoxia/dsh-agy-acp/present` | `agy-acp-present` | Exposes DSH `present` deliverable tool over MCP and emits `deliverables/presented` so Chat renders native file cards |
+| `@xiaoxia/dsh-agy-acp/image-gen` | `agy-acp-image-gen` | Bridges 6 `dsh-image-gen` tools over Loopback MCP across both PTC and native profiles and transcodes `ImageAttachmentRef` inputs to MCP `ImageContent` |
+| `@xiaoxia/dsh-agy-acp/telemetry` | `agy-acp-telemetry` | Parses real ACP `usage_update` & cumulative `PromptResponse.usage` without emitting conflicting native `StreamChunk` usage, rendering Activity/Speed, Token/Cache, and Context Occupancy Ring pills in composer dock & turn tail |
+| `@xiaoxia/dsh-agy-acp/swarm` | `agy-acp-swarm` | Registers read-only `AgyBrainReader` over local Antigravity brain directories and provides the unified right-sidebar Antigravity Subagents & Swarm Workbench |
 
 ## Key Features
 
-- **Truthful DSH Trajectory & Native Tool Cards**: Streams Antigravity reasoning (`thinkingDetail`), assistant text, and 7 zero-execution display proxy tools (`acp_read`, `acp_edit`, `acp_execute`, `acp_search`, `acp_fetch`, `acp_think`, `acp_other`) directly into DSH Chat and Trajectory. Strips unforwarded DSH core identity prompts and restricts native DSH tools before Turn 1 so Trajectory reflects only what Antigravity actually receives.
-- **Turn-1 Hard Gate & Model Selector Isolation**: Toggle freely between DeepSeek Harness (blue whale) and Antigravity (four-color Gemini sparkle) on blank sessions. Once Turn 1 starts, the session's engine family is locked across Projection, `selectModel` RPC guard, and `agent/pre-step` / `llm/stream` backstops. The composer model picker isolates Antigravity models (and hides DSH-only options such as Agent Teams) in Antigravity mode, while hiding Antigravity models and preserving Agent Teams in DeepSeek Harness mode.
-- **Dual-Engine Skins & Hero Visual Craft**: DeepSeek Harness (`dshTheme`) and Antigravity (`agyTheme`) each persist their own theme independently. In Antigravity mode, the blank Hero renders an optical aurora stage, clickable 4-color Gemini sparkle (2-second spin), chromatic display title, opaque high-contrast input card inside a rotating prismatic neon border, optional **Static visual mode (0-GPU)**, per-`DSH_HOME` custom Hero headline & badge with cross-fade transition, Hero `Cordis` toggle, and optional Hero Agent Preset auto-hide.
-- **Sidebar Engine Badges & Filtering**: Marks every conversation row with its engine icon (blue whale vs Gemini sparkle), shows engine metadata on hover, and optionally filters sidebar sessions by the active top-left toggle (hiding stale overflow buttons automatically).
-- **Antigravity Settings Page**: Displays live sign-in status, persisted email captured from official `agy acp --login` output, Google AI plan tier, full `agy usage --json` quota groups (`Gemini Models` and `Claude and GPT models`), one-click browser Google sign-in with authorization-code paste (no SSH required), two-step ACP `logout`, module switches, and appearance/runtime controls.
+- **Slash Commands, Skills Isolation & Per-Session Turbo Mode**: Captures live `available_commands_update` (built-in commands plus workspace AGY skills) while blocking `~/.dsh/skills` leakage on Antigravity turns. Passes `/goal` natively, confirms `/learn` via `session/request_permission`, syncs `/plan`, and enables per-session **Turbo auto-approval** (`accept-edits` + short-circuit before `ctx.approval.request()`) when DSH permission is set to Full Access (`danger-full-access` / `never`).
+- **Telemetry & Context Window Accuracy (`./telemetry`)**: Tracks Gemini 4 (`1,048,576`) and Claude 5.5 (`1,000,000`) context windows via durable `agyAcpTelemetry` projections and `/api/agy-acp/telemetry` without triggering DSH `ContextMeter` dual-ring clashes or false compaction.
+- **Subagents, Artifacts & Swarm Workbench (`./swarm`)**: Preserves PascalCase `invoke_subagent` (`TypeName`, `Role`, `Prompt`) and `swarm` badges in tool cards, extracts `image` and `resource_link` artifacts cleanly, and renders live agent trees, board feeds, and transcripts in the right sidebar without polluting DSH `Session` storage.
+- **Truthful Trajectory, PTC Fix & Image Gen Bridge (`./image-gen`)**: Wraps parent PTC registries via `NativeToolRegistry` (`setRoot()`) so `run_code` is excluded while real DSH MCP tools stay discoverable, strips unbridged `<system-reminder>` context, shares verbatim `buildForwardedSystemPromptParts()` across runtime and Trajectory, and bridges image generation via Loopback MCP.
+- **Sticky Per-Family Model + Thinking Effort**: Persists `lastDshSelection` and `lastAgySelection` (provider, model, reasoningEffort) per `DSH_HOME`, automatically restoring each engine's last choice when switching engines or opening new sessions.
+- **Dual-Engine Skins & Thunder Rainbow Composer (`./themes`)**: Uses `ThemeRuntime` authoritative `colorScheme` and `164` paired light/dark tokens (`>= 7:1` body ink, `>= 4.5:1` secondary/syntax/state labels, no `--dsw-menu-surface-fill` or `--dsw-menu-backdrop-filter` overrides). Projects a 6-state Composer FSM (`idle-empty`, `focused-idle`, `typing-active`, `submitting`, `model-working`, `error-or-locked`) inside `conversation.input.overlay` with `superellipse(1.5)` corner parity, Thunder Rainbow perimeter & aura glow, compositor-only rising glyph sparks, Paradigm C Hero glyph convergence (`GlyphMark`), WCAG keyboard accessibility in `ThemePicker`, and complete **Static visual mode (0-GPU)** / reduced-motion / high-contrast degradation.
+- **Sidebar Engine Badges, Filtering & Antigravity Settings**: Marks conversation rows by engine, optionally filters sidebar sessions, and provides live sign-in status, OAuth code-paste login (no SSH needed), two-step logout, full `agy usage --json` quota buckets, and runtime/theme reset controls.
 
 ## Repository Layout
 
 - `src/shared/` — Pure TypeScript constants, contracts, and family helpers (zero Node or DOM dependencies).
-- `src/host/` — Cordis Host runtime (`acp/`, `adapter/`, `approval/`, `gate/`, `mcp/`, `routes/`, `submodules/`, `tools/`, and subpath entries `themes.ts`, `memory.ts`, `cordis.ts`, `present.ts`).
-- `src/client/` — Browser React runtime bundled with `tsdown` (`clean: false`) into `lib/client.js`, separated into thin `slots/` adapters and reusable `features/` modules (zero runtime `@deepseek-ai/dsh-client-ui-*` imports).
-- `tests/` — Host and Client unit/VM test suites (`95` tests across `14` suites).
+- `src/host/` — Cordis Host runtime (`acp/`, `adapter/`, `approval/`, `commands/`, `gate/`, `mcp/`, `routes/`, `submodules/`, `telemetry/`, `tools/`, `workbench/`, and subpath entries `themes.ts`, `memory.ts`, `cordis.ts`, `present.ts`, `image-gen.ts`, `telemetry.ts`, `swarm.ts`).
+- `src/client/` — Browser React runtime bundled with `tsdown` (`clean: false`) into `lib/client.js`, separated into `slots/` adapters and `features/` domain modules (`acp-tool-cards`, `brand-marks`, `engine-toggle`, `hero-cordis`, `hero-custom`, `model-selector`, `settings-panel`, `sidebar-sessions`, `telemetry`, `theme-engine`, `workbench`), with zero runtime `@deepseek-ai/dsh-client-ui-*` imports.
+- `tests/` — Host and Client unit/VM/`happy-dom` test suites (`129` tests across `18` suites).
 
 ## Configuration
 
@@ -37,7 +42,10 @@ Integrates the local Antigravity CLI (`agy acp`) as a native DeepSeek Harness (D
 | `soulMemoryEnabled` | `true` | Injects active `DSH_HOME` SOUL/MEMORY context and exposes `memory_*` MCP tools together |
 | `cordisDefaultEnabled` | `false` | Default Hero `Cordis` toggle state for new Antigravity sessions |
 | `presentEnabled` | `true` | Exposes native `present` deliverable tool over loopback MCP |
-| `staticVisualMode` | `false` | Disables animated neon rotation and blur halos for zero GPU overhead |
+| `forwardWorkspaceInstructions` | `false` | Forwards DSH `AGENTS.md` / `CLAUDE.md` sections into Antigravity turns |
+| `acpPermissionMode` | `'default'` | Default per-session ACP permission mode synced with Composer permissions |
+| `turboAutoApprove` | `false` | Enables per-session Turbo auto-approval without global skip-permissions |
+| `staticVisualMode` | `false` | Disables animated rainbow rotation, blur halos, and sparks for 0-GPU static encodings |
 | `heroTitle` / `heroBadge` | `''` / `''` | Per-`DSH_HOME` custom Hero headline and badge text in Antigravity mode |
 | `filterSidebarByEngine` | `true` | Filters sidebar session list to match the active top-left engine toggle |
 | `hideHeroPresetInAgy` | `true` | Hides the Hero Agent Preset selector while Antigravity is active |

@@ -82,7 +82,7 @@ export function AgyGeneralThemeRow({ themes, t }: { themes: ThemeController; t: 
     <div className="agy-acp-general-row" aria-busy={saving}>
       <div className="agy-acp-general-copy">
         <span className="agy-acp-general-title">{t('theme.title')}</span>
-        <span className="agy-acp-general-hint">
+        <span className={saveFailed ? 'agy-acp-error' : 'agy-acp-general-hint'} role={saveFailed ? 'alert' : undefined}>
           {saveFailed ? t('theme.saveFailed') : !available ? t('theme.unavailable') : t('settings.generalHint')}
         </span>
       </div>
@@ -267,16 +267,27 @@ function RuntimeCard({ engine, status, themes, t }: {
           </SettingRow>
         ) : <>
           <SettingRow title={t('theme.agySkin')} description={t('theme.agySkinDesc')}>
-            <select className="agy-acp-settings-select" aria-label={t('theme.agySkin')} disabled={themeSnap.saving} value={themeSnap.config.agyTheme}
+            <select className="agy-acp-settings-select" aria-label={t('theme.agySkin')} disabled={themeSnap.saving} value={themeSnap.config.agyTheme ?? themeSnap.config.agyAutoTheme ?? 'gemini-optical'}
               onChange={e => { const p = THEME_IDS.find(id => id === e.target.value); if (p) void themes.chooseFor('agy-acp', p) }}>
               {THEME_IDS.map(id => <option key={id} value={id}>{t(`theme.${id}`)}</option>)}
             </select>
           </SettingRow>
           <SettingRow title={t('theme.dshSkin')} description={t('theme.dshSkinDesc')}>
-            <select className="agy-acp-settings-select" aria-label={t('theme.dshSkin')} disabled={themeSnap.saving} value={themeSnap.config.dshTheme}
+            <select className="agy-acp-settings-select" aria-label={t('theme.dshSkin')} disabled={themeSnap.saving} value={themeSnap.config.dshTheme ?? themeSnap.config.activeTheme ?? 'dsh-native'}
               onChange={e => { const p = THEME_IDS.find(id => id === e.target.value); if (p) void themes.chooseFor('dsh', p) }}>
               {THEME_IDS.map(id => <option key={id} value={id}>{t(`theme.${id}`)}</option>)}
             </select>
+          </SettingRow>
+          <SettingRow title={t('theme.reset')} description={t('theme.resetNativeHint')}>
+            <button
+              type="button"
+              className="agy-acp-btn agy-acp-btn-sm"
+              data-variant="secondary"
+              disabled={themeSnap.saving}
+              onClick={() => { void themes.resetDefaults() }}
+            >
+              {t('theme.reset')}
+            </button>
           </SettingRow>
         </>}
         <SettingRow title={t('settings.runtime.staticVisualMode')} description={t('settings.runtime.staticVisualModeDesc')}>

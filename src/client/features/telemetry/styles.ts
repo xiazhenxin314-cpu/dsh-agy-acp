@@ -22,17 +22,23 @@ export const telemetryCss = `
   font-variant-numeric: tabular-nums;
   line-height: inherit;
   white-space: nowrap;
-  transition: background 140ms ease, color 140ms ease;
+  transition: background var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, ease), color var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, ease);
 }
 
 button.agy-acp-dock-pill {
   cursor: pointer;
 }
 
-button.agy-acp-dock-pill[aria-expanded="true"],
-button.agy-acp-dock-pill:hover {
+button.agy-acp-dock-pill[aria-expanded="true"] {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-secondary);
+}
+
+@media (hover: hover) {
+  button.agy-acp-dock-pill:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-secondary);
+  }
 }
 
 .agy-acp-dock-pill:focus-visible {
@@ -68,7 +74,7 @@ button.agy-acp-dock-pill:hover {
   stroke: var(--dsw-alias-label-tertiary);
   stroke-width: 2;
   stroke-linecap: round;
-  transition: stroke-dasharray 200ms ease, stroke 200ms ease;
+  transition: stroke-dasharray var(--ds-transition-duration, 180ms) var(--ds-ease-in-out, ease), stroke var(--ds-transition-duration, 180ms) var(--ds-ease-in-out, ease);
 }
 
 .agy-acp-dock-pill[data-pressure="warn"] .agy-acp-context-ring-fill {
@@ -81,16 +87,15 @@ button.agy-acp-dock-pill:hover {
 
 .agy-acp-telemetry-popover {
   position: fixed;
-  z-index: 1100;
+  z-index: 95;
   box-sizing: border-box;
   width: max-content;
   min-width: min(260px, calc(100vw - 24px));
   max-width: min(380px, calc(100vw - 24px));
   padding: 14px 16px;
-  border: 1px solid var(--dsw-alias-border-l1);
+  border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
   border-radius: var(--dsw-radius-lg, 12px);
-  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1));
-  backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+  background: var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-layer-1));
   box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, .18));
   font-size: 12px;
   line-height: 18px;
@@ -166,7 +171,7 @@ button.agy-acp-dock-pill:hover {
   height: 100%;
   border-radius: 999px;
   background: var(--dsw-alias-button-info-fill, var(--dsw-alias-link));
-  transition: width 200ms ease;
+  transition: width var(--ds-transition-duration, 180ms) var(--ds-ease-in-out, ease);
 }
 
 .agy-acp-context-bar-fill[data-pressure="warn"] {
@@ -197,13 +202,19 @@ button.agy-acp-dock-pill:hover {
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 140ms ease, color 140ms ease;
+  transition: background var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, ease), color var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, ease);
 }
 
-.agy-acp-turn-telemetry-trigger:hover,
 .agy-acp-turn-telemetry-trigger[aria-expanded="true"] {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-secondary);
+}
+
+@media (hover: hover) {
+  .agy-acp-turn-telemetry-trigger:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-secondary);
+  }
 }
 
 .agy-acp-turn-telemetry-trigger:focus-visible {
@@ -217,12 +228,21 @@ button.agy-acp-dock-pill:hover {
   flex: none;
 }
 
+html[data-agy-static="true"] .agy-acp-dock-pill,
+html[data-agy-static="true"] .agy-acp-context-ring-fill,
+html[data-agy-static="true"] .agy-acp-context-bar-fill,
+html[data-agy-static="true"] .agy-acp-turn-telemetry-trigger {
+  transition: none !important;
+  animation: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .agy-acp-dock-pill,
   .agy-acp-context-ring-fill,
   .agy-acp-context-bar-fill,
   .agy-acp-turn-telemetry-trigger {
     transition: none;
+    animation: none;
   }
 }
 `

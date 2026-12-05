@@ -44,7 +44,7 @@ test('the built client factory loads without the DOM or any DSH runtime import',
 })
 
 test('a partial profile registers only the supported slots and releases all effects', async () => {
-  const { context, globals, registrations, styles, stop, requests, dictionaries, rootAttributes } = createFixture()
+  const { context, globals, registrations, styles, styleNodes, stop, requests, dictionaries, rootAttributes } = createFixture()
   loadClient(globals).apply(context)
   await drain()
   const names = [...new Set([...registrations].map(record => record.options.name))].sort()
@@ -53,6 +53,7 @@ test('a partial profile registers only the supported slots and releases all effe
     'conversation.hero.frame',
     'conversation.hero.options',
     'conversation.input.left',
+    'conversation.input.overlay',
     'settings.general.group.display.item',
     'settings.section',
     'settings.section.icon',
@@ -68,12 +69,18 @@ test('a partial profile registers only the supported slots and releases all effe
   ])
   assert.equal([...registrations].find(record => record.options.name === 'sidebar.session.action')?.options.order, -100)
   assert.equal([...registrations].find(record => record.options.name === 'conversation.hero.options')?.options.order, 20)
+  const inputOverlay = [...registrations].find(record => record.options.name === 'conversation.input.overlay')
+  assert.equal(inputOverlay?.options.id, '@xiaoxia/dsh-agy-acp/composer-state-marker')
+  assert.equal(inputOverlay?.options.order, 50)
+  assert.equal(inputOverlay?.render({}), null)
   const settingsTab = [...registrations].find(record => record.options.name === 'settings.section')
   assert.equal(settingsTab?.options.id, 'agy-acp')
   assert.equal(settingsTab?.options.order, 70)
   const settingsIcon = [...registrations].find(record => record.options.name === 'settings.section.icon')
   assert.equal(settingsIcon?.options.id, 'agy-acp')
   assert.deepEqual([...styles], ['@xiaoxia/dsh-agy-acp/client.css'])
+  const clientStyleNode = styleNodes.get('@xiaoxia/dsh-agy-acp/client.css')
+  assert.ok(clientStyleNode?.textContent.includes('[data-agy-composer-overlay-marker]'))
   assert.equal(rootAttributes.get('data-agy-engine'), 'dsh')
   assert.equal(rootAttributes.get('data-agy-hide-preset'), 'true')
   assert.equal(rootAttributes.get('data-agy-filter-sidebar'), 'true')
@@ -81,7 +88,7 @@ test('a partial profile registers only the supported slots and releases all effe
   assert.equal(requests[0].path, '/api/agy-acp/status')
   stop()
   assert.equal(requests[0].signal.aborted, true)
-  assert.equal(registrations.size + dictionaries.size + styles.size + rootAttributes.size, 0)
+  assert.equal(registrations.size + dictionaries.size + styles.size + styleNodes.size + rootAttributes.size, 0)
 })
 
 for (const { locked, main, expected } of [

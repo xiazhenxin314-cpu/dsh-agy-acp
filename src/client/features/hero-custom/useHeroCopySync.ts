@@ -9,17 +9,22 @@ interface HeroCopyTarget {
   readonly badgeSpan: HTMLElement | null
 }
 
+function isTextBearingElement(el: HTMLElement | null): el is HTMLElement {
+  if (!el || el.firstElementChild) return false
+  if (typeof el.textContent !== 'string') return false
+  return el.dataset?.agyNativeText !== undefined || el.textContent.trim().length > 0
+}
+
 function findHeroCopyTarget(markEl: HTMLElement | null): HeroCopyTarget | null {
   if (!markEl) return null
   const slotEl = markEl.closest?.('[data-slot="conversation.hero.brand.mark"]') ?? markEl.parentElement
   const hitboxEl = slotEl?.parentElement
-  const titleGroup = hitboxEl?.nextElementSibling
-    ?? hitboxEl?.parentElement?.querySelector(':scope > span:has(> [data-slot="conversation.hero.brand.mark"]) + span')
+  const titleGroup = hitboxEl?.nextElementSibling as HTMLElement | null | undefined
   if (!titleGroup) return null
   const titleSpan = titleGroup.firstElementChild as HTMLElement | null
-  if (!titleSpan) return null
+  if (!isTextBearingElement(titleSpan)) return null
   const lastChild = titleGroup.lastElementChild as HTMLElement | null
-  const badgeSpan = lastChild && lastChild !== titleSpan ? lastChild : null
+  const badgeSpan = lastChild && lastChild !== titleSpan && isTextBearingElement(lastChild) ? lastChild : null
   return { titleSpan, badgeSpan }
 }
 
@@ -27,6 +32,16 @@ function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function syncRoleAttribute(target: HeroCopyTarget, isAgy: boolean) {
+  if (isAgy) {
+    target.titleSpan.dataset.agyHeroRole = 'title'
+    if (target.badgeSpan) target.badgeSpan.dataset.agyHeroRole = 'badge'
+  } else {
+    delete target.titleSpan.dataset.agyHeroRole
+    if (target.badgeSpan) delete target.badgeSpan.dataset.agyHeroRole
+  }
 }
 
 function syncTextElement(
@@ -78,6 +93,7 @@ function syncTextElement(
 function restoreElement(el: HTMLElement | null) {
   if (!el) return
   el.classList.remove(FADING_CLASS)
+  delete el.dataset.agyHeroRole
   if (el.dataset.agyCustomApplied === 'true' && el.dataset.agyNativeText !== undefined) {
     el.textContent = el.dataset.agyNativeText
   }
@@ -101,6 +117,7 @@ export function useHeroCopySync(
     const instant = staticVisualMode || prefersReducedMotion()
     const isAgy = family === 'agy-acp'
 
+    syncRoleAttribute(target, isAgy)
     syncTextElement(target.titleSpan, heroTitle, isAgy, instant, timers)
     syncTextElement(target.badgeSpan, heroBadge, isAgy, instant, timers)
 

@@ -11,7 +11,7 @@ export const toolCardCss = `
   max-width: 24%; padding: 2px 6px; text-transform: uppercase; font-size: 10px; letter-spacing: .035em;
   border-radius: 999px; corner-shape: round; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary);
 }
-.agy-acp-tool-title { font-weight: 650; }
+.agy-acp-tool-title { font-weight: 500; }
 .agy-acp-tool-status {
   margin-inline-start: auto; flex: none; display: flex; align-items: center; gap: 5px;
   color: var(--dsw-alias-label-secondary); font-size: 11px;
@@ -27,6 +27,7 @@ export const toolCardCss = `
   background: transparent; animation: agy-acp-spin 800ms linear infinite;
 }
 @keyframes agy-acp-spin { to { transform: rotate(1turn); } }
+html[data-agy-static="true"] .agy-acp-tool-status .agy-acp-tool-status-mark { animation: none !important; }
 @media (prefers-reduced-motion: reduce) { .agy-acp-tool-status .agy-acp-tool-status-mark { animation: none !important; } }
 .agy-acp-tool-paths { display: flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
 .agy-acp-tool-path {
@@ -56,7 +57,7 @@ export const toolCardCss = `
 }
 .agy-acp-tool-badge {
   flex: none; padding: 1px 7px; border-radius: 999px; corner-shape: round;
-  font-size: 11px; font-weight: 600;
+  font-size: 11px; font-weight: 500;
   background: color-mix(in srgb, var(--dsw-alias-link) 12%, transparent);
   color: var(--dsw-alias-link);
 }
