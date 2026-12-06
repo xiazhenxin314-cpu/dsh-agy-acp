@@ -78,11 +78,13 @@ function readPlanAndBoard(
   const planTail = planWindow > 0 ? readConversationTail(coordinator, PLAN_PATH, planWindow) : null
   if (planTail) {
     chargeTail(budget, planTail, planWindow)
+    if (planTail.truncated) degraded = true
     let planRaw: unknown = null
     try {
       planRaw = JSON.parse(planTail.text) as unknown
     } catch {
       planRaw = null
+      if (planTail.truncated) degraded = true
     }
     if (planRaw) plan = parsePlanJson(planRaw, planTail.mtimeMs)
   }
@@ -92,6 +94,7 @@ function readPlanAndBoard(
   const boardTail = boardWindow > 0 ? readConversationTail(coordinator, BOARD_PATH, boardWindow) : null
   if (boardTail) {
     chargeTail(budget, boardTail, boardWindow)
+    if (boardTail.truncated) degraded = true
     for (const row of parseJsonLines(boardTail.text).slice(-MAX_BOARD_MESSAGES)) {
       const seq = typeof row.seq === 'number' ? row.seq : Number(row.seq ?? 0)
       const agent = typeof row.agent === 'string' ? row.agent : 'unknown'

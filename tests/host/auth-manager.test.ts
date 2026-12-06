@@ -150,7 +150,9 @@ describe('auth parsers (pure, synthetic strings)', () => {
     const remoteRedirect = parseOAuthLoginOutput(
       'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Fevil.example%3A55123%2Fcb',
     )
-    assert.equal(remoteRedirect?.expectedPort, null)
+    // CE-4: a login link whose redirect_uri is neither loopback nor an official Google origin is rejected outright.
+    assert.equal(remoteRedirect, null)
+    assert.equal(classifyLoginOutput('https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Fevil.example%3A55123%2Fcb').kind, 'unrecognized')
   })
 
   it('strictly validates loopback callback URLs (host, scheme, credentials, port)', () => {

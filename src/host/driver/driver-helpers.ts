@@ -12,6 +12,7 @@ import type { EngineState } from '../gate/engine-state.js'
 import type { FamilyDefaultTracker } from '../gate/family-defaults.js'
 import type { McpBridge } from '../mcp/mcp-bridge.js'
 import { getOptionalService } from '../service-lookup.js'
+import type { AgyBrainReader } from '../workbench/brain-reader.js'
 
 export interface PreparedUserPrompt {
   readonly userMessageContent: DshContentBlock[]
@@ -99,9 +100,9 @@ export function buildDriverPromptBlocks(
     }
     return { blocks, nextSyncedCount }
   }
-  const base = prepared.latestAcpBlocks.length > 0 ? prepared.latestAcpBlocks : [{ type: 'text' as const, text: 'Continue.' }]
+  // CE-6: never fabricate a user prompt; an empty result is rejected before `link.prompt`.
   return {
-    blocks: [...base, ...contextBlocks],
+    blocks: [...prepared.latestAcpBlocks, ...contextBlocks],
     nextSyncedCount: prevSyncedCount + 1 + (prepared.contextMessages?.length ?? 0),
   }
 }
@@ -304,4 +305,15 @@ export async function commitSyncWatermark(
   }
   await sessionStore.serialize(sessionId, () => sessionStore.set(sessionId, record))
   return record
+}
+
+/**
+ * Resolve one `brainReader` dependency to the reader valid right now: a getter is
+ * invoked (once per turn by the driver), an attached reader passes through as-is,
+ * and absent stays absent.
+ */
+export function resolveBrainReader(
+  dep: AgyBrainReader | (() => AgyBrainReader | undefined) | undefined,
+): AgyBrainReader | undefined {
+  return typeof dep === 'function' ? dep() : dep
 }

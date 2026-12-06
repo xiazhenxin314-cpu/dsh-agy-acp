@@ -15,6 +15,12 @@ Remediates the audit findings in `审查报告/审查报告1205-1.md`; see `审�
 - **Lifecycle**: awaited teardown for link, pool, MCP bridge and driver; one cancellable login attempt with redacted output.
 - **Client**: one engine read model with a serialized mutation queue, sidebar snapshot replacement, stable telemetry subscriptions, one workbench snapshot owner.
 - **Checks**: `scripts/check-invariants.mjs` enforces file budgets and the safety rules above; `pnpm test` builds first; runtime peer dependencies are declared.
+- **Fail-closed prompts (CE-6)**: `buildAcpPromptForTurn` and `buildDriverPromptBlocks` return an empty block list instead of fabricating a `Continue.` user prompt, and `AcpAgentDriver` refuses to send an empty ACP prompt.
+- **Login URL safety (CE-3/CE-4)**: `classifyLoginOutput` accepts only a URL that carries a non-empty authorization parameter and a safe `redirect_uri` (OOB, loopback, or an allowlisted origin); diagnostics also redact `ya29.`/`1//0` tokens, `Bearer` credentials, and JSON credential fields.
+- **Bounded persisted payload**: `boundPersistedPayload` adds an aggregate 256 KiB character budget and a 2048-node budget and detects true cycles by stack-scoped backtracking, so a shared non-circular reference is preserved instead of being corrupted.
+- **AGY effort clearing (CE-8)**: clearing `reasoningEffort` drops the cached `currentEffort` of the durable row, and `applied: live` is reported only when the live link identity matches.
+- **Session-controller hand-off**: an uninstalled driver instance passes `prompt`, `cancel`, and `selectModel` through to the host, so re-installing the plugin no longer leaves a wrapper that fails every later prompt with `Engine state is not ready`.
+- **Swarm workbench**: `AgyBrainReader` caches a snapshot until the swarm fingerprint changes (member transcripts and subagent directories included), depends only on the `SessionLookupLike`, `SwarmToolStateLike`, and `SwarmToolMetaLike` contracts, and may be supplied per turn through a getter; a truncated `plan.json` or `board.jsonl` reports `degraded` instead of failing (CE-7); `isWithinRoot` rejects an empty root and conversation entries carry the size of the resolving `lstat`.
 
 ## [0.1.0] - 2026-12-05
 

@@ -364,3 +364,61 @@ test('a replaced ACP link identity defers the choice instead of pushing it', asy
   assert.equal(writes[SESSION], undefined)
   assert.deepEqual(records[SESSION], saved)
 })
+
+test('CE-8: an identical live re-selection re-acknowledges without touching the peer again', async () => {
+  const { agent, selections } = makeAgent({ live: { provider: AGY, model: 'claude-4.5', reasoningEffort: 'high' } })
+  const { store, saves, writes } = makeStore({
+    rows: { [SESSION]: { family: AGY, turnStarted: false, provider: AGY, model: 'claude-4.5', reasoningEffort: 'high' } },
+    records: { [SESSION]: { ...record, currentModel: 'claude-4.5', currentEffort: 'high' } },
+  })
+  const { link, pushes } = makeLink({ models: [{ id: 'claude-4.5', efforts: [{ id: 'high' }] }] })
+  const { ctx } = makeCtx(agent)
+  const result = await changeEngine(ctx as never, store as never, SESSION,
+    { engine: AGY, model: 'claude-4.5', reasoningEffort: 'high' }, false,
+    ports(link, new FamilyDefaultTracker()) as never)
+  assert.equal(result.status, 200)
+  assert.equal(result.applied, 'live')
+  assert.deepEqual(pushes, [])
+  assert.equal(writes[SESSION], undefined)
+  assert.equal(selections.length, 0)
+  assert.equal(saves.length, 1)
+})
+
+test('CE-8: clearing the effort on a live link wipes the cached effort (current behaviour: reports deferred)', async () => {
+  const { agent } = makeAgent({ live: { provider: AGY, model: 'claude-4.5', reasoningEffort: 'high' } })
+  const { store, writes, records } = makeStore({
+    rows: { [SESSION]: { family: AGY, turnStarted: false, provider: AGY, model: 'claude-4.5', reasoningEffort: 'high' } },
+    records: { [SESSION]: { ...record, currentModel: 'claude-4.5', currentEffort: 'high' } },
+  })
+  const { link, pushes } = makeLink({ models: [{ id: 'claude-4.5', efforts: [{ id: 'high' }, { id: 'low' }] }] })
+  const { ctx } = makeCtx(agent)
+  const result = await changeEngine(ctx as never, store as never, SESSION,
+    { engine: AGY, model: 'claude-4.5', reasoningEffort: null }, false,
+    ports(link, new FamilyDefaultTracker()) as never)
+  assert.equal(result.status, 200)
+  // Current behaviour: an explicit effort clear is not claimed as a live acknowledgement.
+  assert.equal(result.applied, 'deferred')
+  assert.deepEqual(pushes, [])
+  assert.equal(writes[SESSION]?.currentModel, 'claude-4.5')
+  assert.equal('currentEffort' in (writes[SESSION] ?? {}), false)
+  assert.equal(records[SESSION]?.currentEffort, undefined)
+})
+
+test('CE-8: a replaced link keeps a cold mapping untouched when the effort is cleared (current contract)', async () => {
+  const { agent } = makeAgent({ live: { provider: AGY, model: 'claude-4.5' } })
+  const saved = { ...record, linkIdentity: 'link-3', currentModel: 'claude-4.5', currentEffort: 'high' }
+  const { store, records, writes } = makeStore({
+    rows: { [SESSION]: { family: AGY, turnStarted: false, provider: AGY, model: 'claude-4.5' } },
+    records: { [SESSION]: saved },
+  })
+  const { link, pushes } = makeLink({ identity: 'link-4', models: [{ id: 'claude-4.5', efforts: [] }] })
+  const { ctx } = makeCtx(agent)
+  const result = await changeEngine(ctx as never, store as never, SESSION,
+    { engine: AGY, reasoningEffort: null }, false,
+    ports(link, new FamilyDefaultTracker()) as never)
+  assert.equal(result.status, 200)
+  assert.equal(result.applied, 'deferred')
+  assert.deepEqual(pushes, [])
+  assert.equal(writes[SESSION], undefined)
+  assert.deepEqual(records[SESSION], saved)
+})

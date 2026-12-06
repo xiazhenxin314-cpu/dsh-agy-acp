@@ -27,7 +27,6 @@ import type { FamilyDefaultTracker } from '../gate/family-defaults.js'
 import type { McpBridge } from '../mcp/mcp-bridge.js'
 import { getOptionalService } from '../service-lookup.js'
 import type { McpToolCatalog } from '../tools/mcp-catalog.js'
-import type { AgyBrainReader } from '../workbench/brain-reader.js'
 import { hasAcceptedRequest } from './admission-acceptance.js'
 import { prepareAcpAdmission, prepareAcpMessage, type PreparedAdmission } from './admission.js'
 import { StandaloneActivity } from './agent-activity.js'
@@ -39,8 +38,10 @@ import {
   resolveTargetModelAndEffort,
   syncAcpSessionOptions,
   unsettledWatermark,
+  resolveBrainReader,
   type AcpSessionOpenResult,
 } from './driver-helpers.js'
+import type { BrainReaderDep } from './driver-recorder-types.js'
 import { buildAcpTurnPreamble } from './driver-prompt-recording.js'
 import { createAcpTurnRecorder, type SessionAppendLike } from './driver-stream.js'
 
@@ -51,7 +52,8 @@ export interface AcpAgentDriverDeps {
   readonly mcpBridge: McpBridge
   readonly mcpCatalog: McpToolCatalog
   readonly config: AgyAcpPluginConfig
-  readonly brainReader: AgyBrainReader
+  /** The live Swarm reader, or a getter resolved once per turn inside executeTurn. */
+  readonly brainReader?: BrainReaderDep | undefined
   readonly defaultsTracker?: FamilyDefaultTracker
   readonly assertCanRun?: (agent: Agent) => void | Promise<void>
 }
@@ -262,7 +264,7 @@ export class AcpAgentDriver {
       modelId: targetSelection.modelId,
       nextRevision: () => this.nextStreamRevision(sessionId),
       nextAttempt: () => this.nextStreamAttempt(sessionId),
-      brainReader: this.deps.brainReader,
+      brainReader: resolveBrainReader(this.deps.brainReader),
       getAcpSessionId: () => acpSessionId,
     })
     recorder.startTurn(prepared.message, turnPreamble)
@@ -316,6 +318,11 @@ export class AcpAgentDriver {
         opened.isFreshAcpSession ? 0 : (saved?.syncedMessageCount ?? 0),
         forwardWorkspaceInstructions,
       )
+
+      // CE-6 fail-closed: an empty prompt is never sent to the agent, and no text is fabricated for it.
+      if (acpPrompt.length === 0) {
+        throw new Error('dsh-agy-acp: refusing to send an empty ACP prompt (no user input in this turn)')
+      }
 
       recordForwardedPrompt(this.deps.ctx, agent.session, {
         sectionNames: [...promptAssembly.sectionNames],

@@ -10,8 +10,13 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
   const controller = ctx.sessionController
   const { prompt, cancel, selectModel } = controller
   const rejectBusy = (reason: string): never => { throw new RemoteError('session/agent-busy', reason, { reason }) }
+  // Uninstalling must hand the host back even while a page still holds this
+  // controller: a torn-down instance owns a closed store, so it steps aside
+  // instead of failing every later prompt or model selection.
+  let uninstalled = false
   const wrappedPrompt: SessionController['prompt'] = async function (this: SessionController, request, signal) {
     signal.throwIfAborted()
+    if (uninstalled) return prompt.call(this, request, signal)
     if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
     const result = await this.resolveAgent(request.sessionId)
     if ('error' in result) throw result.error
@@ -23,9 +28,10 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
     return prompt.call(this, request, signal)
   }
   const wrappedCancel: SessionController['cancel'] = function (this: SessionController, request) {
-    return driver.cancelSession(request.sessionId) ? { accepted: true } : cancel.call(this, request)
+    return !uninstalled && driver.cancelSession(request.sessionId) ? { accepted: true } : cancel.call(this, request)
   }
   const wrappedSelect: SessionController['selectModel'] = async function (this: SessionController, request) {
+    if (uninstalled) return selectModel.call(this, request)
     if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
     const result = await this.resolveAgent(request.sessionId)
     if ('error' in result) throw result.error
@@ -48,6 +54,10 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
   controller.cancel = wrappedCancel
   controller.selectModel = wrappedSelect
   return () => {
+    uninstalled = true
+    // Restore the saved face when this instance is still the outermost layer;
+    // an inner layer just goes inert, and its inert wrapper forwards to the
+    // host method it captured, never to a closed store.
     if (controller.prompt === wrappedPrompt) controller.prompt = prompt
     if (controller.cancel === wrappedCancel) controller.cancel = cancel
     if (controller.selectModel === wrappedSelect) controller.selectModel = selectModel

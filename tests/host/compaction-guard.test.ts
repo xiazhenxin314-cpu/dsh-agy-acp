@@ -59,9 +59,15 @@ describe('buildAcpPromptForTurn', () => {
     assert.deepEqual(texts(result.blocks), ['[Attached image: a.png (/a.png)]', '[Attached file: file (/b.txt)]', 'hi'])
   })
 
-  it('falls back to a continue prompt when nothing renderable remains', () => {
+  it('CE-6: returns an empty block list instead of fabricating a "Continue." prompt', () => {
     const result = buildAcpPromptForTurn([msg('system', 'SYS')] as any, 0, false)
-    assert.deepEqual(texts(result.blocks), ['Continue.'])
+    assert.deepEqual(result.blocks, [])
     assert.equal(result.nextSyncedCount, 0)
+  })
+
+  it('CE-6: a conversation without any user message keeps blocks empty and synthesizes no text', () => {
+    const result = buildAcpPromptForTurn(convo(['assistant', 'a1'], ['assistant', 'a3']) as any, 0, false)
+    assert.deepEqual(result.blocks, [])
+    assert.equal(result.nextSyncedCount, 2)
   })
 })

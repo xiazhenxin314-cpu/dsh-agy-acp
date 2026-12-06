@@ -359,3 +359,28 @@ export interface AgyWorkbenchSnapshot {
   readonly degraded?: boolean
   readonly updatedAt: number
 }
+
+/** Structural view of the ACP session store the brain reader resolves conversations from. */
+export interface SessionLookupLike {
+  get(dshSessionId: string): { readonly acpSessionId?: string } | undefined
+}
+
+/** Structural view of one ACP tool state the workbench records. */
+export interface SwarmToolStateLike {
+  readonly acpToolCallId: string
+  readonly kind: string
+  readonly title: string
+  readonly name?: string
+  readonly status: 'pending' | 'in_progress' | 'completed' | 'failed'
+  readonly rawInput?: unknown
+  readonly rawOutput?: unknown
+}
+
+/** Structural view of the presentation meta a recorded tool call carries. */
+export interface SwarmToolMetaLike {
+  readonly toolName?: string
+  readonly outputText?: string
+  readonly images?: readonly { readonly savedPath?: string; readonly uri?: string; readonly name?: string; readonly mimeType: string }[]
+  readonly resources?: readonly { readonly uri: string; readonly name?: string; readonly title?: string; readonly mimeType?: string }[]
+}
+

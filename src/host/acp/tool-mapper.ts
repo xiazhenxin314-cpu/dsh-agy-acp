@@ -396,35 +396,80 @@ function extractDiff(content: readonly ToolCallContent[]): AcpToolPresentationMe
 
 /** Characters of one string retained in a persisted meta payload (64 KiB). */
 export const PERSISTED_STRING_LIMIT = 64 * 1024
+/** Total retained characters across one bounded persisted payload (256 KiB). */
+export const PERSISTED_TOTAL_CHAR_BUDGET = 256 * 1024
+/** Total traversed container/leaf nodes across one bounded persisted payload. */
+export const PERSISTED_MAX_NODES = 2048
+
+interface PayloadBudget {
+  remainingChars: number
+  remainingNodes: number
+}
 
 /**
  * Bounds one opaque `rawInput`/`rawOutput` payload for persistence.
  *
- * `meta` is written to the session log and re-sent on every request, so a raw
- * string over {@link PERSISTED_STRING_LIMIT} characters (a base64 image blob, a
- * whole file body) is replaced with an explicit marker instead of being copied in
- * whole. Smaller payloads are copied structurally so the stored value cannot
- * alias live state; circular references and pathological depth degrade to markers.
+ * Enforces per-string cap ({@link PERSISTED_STRING_LIMIT}), aggregate character
+ * cap ({@link PERSISTED_TOTAL_CHAR_BUDGET}), node cap ({@link PERSISTED_MAX_NODES}),
+ * and true cycle detection (stack-scoped backtracking so non-circular DAGs are
+ * preserved rather than corrupted).
  */
 export function boundPersistedPayload(value: unknown): unknown {
-  return boundPayloadValue(value, 0, new WeakSet<object>())
+  const budget: PayloadBudget = {
+    remainingChars: PERSISTED_TOTAL_CHAR_BUDGET,
+    remainingNodes: PERSISTED_MAX_NODES,
+  }
+  return boundPayloadValue(value, 0, new WeakSet<object>(), budget)
 }
 
-function boundPayloadValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+function boundPayloadValue(
+  value: unknown,
+  depth: number,
+  ancestors: WeakSet<object>,
+  budget: PayloadBudget,
+): unknown {
+  if (budget.remainingNodes <= 0) return '[truncated: persisted payload node cap reached]'
+  budget.remainingNodes -= 1
   if (typeof value === 'string') {
-    if (value.length <= PERSISTED_STRING_LIMIT) return value
-    return `[truncated: ${value.length}-character string omitted at the ${PERSISTED_STRING_LIMIT}-character persisted payload cap]`
+    if (value.length > PERSISTED_STRING_LIMIT) {
+      return `[truncated: ${value.length}-character string omitted at the ${PERSISTED_STRING_LIMIT}-character persisted payload cap]`
+    }
+    if (value.length > budget.remainingChars) {
+      budget.remainingChars = 0
+      return `[truncated: ${value.length}-character string omitted at the aggregate ${PERSISTED_TOTAL_CHAR_BUDGET}-character payload cap]`
+    }
+    budget.remainingChars -= value.length
+    return value
   }
   if (value === null || typeof value !== 'object') return value
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
   if (depth >= 32) return '[truncated: deeper than the 32-level persisted payload cap]'
-  if (seen.has(value)) return '[truncated: circular reference omitted]'
-  seen.add(value)
-  if (Array.isArray(value)) return value.map((item) => boundPayloadValue(item, depth + 1, seen))
-  const copy: Record<string, unknown> = {}
-  for (const [key, child] of Object.entries(value)) {
-    copy[key] = boundPayloadValue(child, depth + 1, seen)
+  if (ancestors.has(value)) return '[truncated: circular reference omitted]'
+  ancestors.add(value)
+  try {
+    if (Array.isArray(value)) {
+      const out: unknown[] = []
+      for (const item of value) {
+        if (budget.remainingNodes <= 0 || budget.remainingChars <= 0) {
+          out.push('[truncated: remaining array elements omitted at payload cap]')
+          break
+        }
+        out.push(boundPayloadValue(item, depth + 1, ancestors, budget))
+      }
+      return out
+    }
+    const copy: Record<string, unknown> = {}
+    for (const [key, child] of Object.entries(value)) {
+      if (budget.remainingNodes <= 0 || budget.remainingChars <= 0) {
+        copy.__truncated__ = 'remaining keys omitted at persisted payload cap'
+        break
+      }
+      copy[key] = boundPayloadValue(child, depth + 1, ancestors, budget)
+    }
+    return copy
+  } finally {
+    ancestors.delete(value)
   }
-  return copy
 }
 
 export function buildPresentationMeta(state: MergedAcpToolState): ExtendedAcpToolMeta {

@@ -189,9 +189,8 @@ export function buildAcpPromptForTurn(
     }
   }
 
-  if (blocks.length === 0) {
-    blocks.push({ type: 'text', text: 'Continue.' })
-  }
+  // Never fabricate a synthetic "Continue." user prompt when no user input exists:
+  // callers (admission/driver) fail closed on empty prompt blocks.
 
   return {
     blocks,

@@ -203,11 +203,29 @@ function loopbackRedirectPort(authUrl: string): number | null {
   return port
 }
 
+function hasSafeRedirectUri(authUrl: string): boolean {
+  const parsed = new URL(authUrl)
+  const redirectRaw = parsed.searchParams.get('redirect_uri')
+  if (!redirectRaw) return true
+  if (redirectRaw === 'urn:ietf:wg:oauth:2.0:oob') return true
+  if (loopbackRedirectPort(authUrl) !== null) return true
+  try {
+    const redirect = new URL(redirectRaw)
+    if (redirect.username !== '' || redirect.password !== '') return false
+    // A loopback redirect is never external even when its port is privileged or
+    // out of range; that case is handled as the headless code-paste flow (no port).
+    if (redirect.protocol === 'http:') return redirect.hostname === '127.0.0.1' || redirect.hostname === 'localhost'
+    return redirect.protocol === 'https:' && LOGIN_URL_ORIGINS.includes(redirect.origin)
+  } catch {
+    return false
+  }
+}
+
 export function classifyLoginOutput(output: string): LoginOutputClassification {
   let sawForeignHttps = false
   for (const match of output.matchAll(HTTPS_URL_PATTERN)) {
     const candidate = match[0].replace(TRAILING_PUNCTUATION, '')
-    if (isAllowedLoginUrl(candidate) && looksLikeAuthorizationRequest(candidate)) {
+    if (isAllowedLoginUrl(candidate) && looksLikeAuthorizationRequest(candidate) && hasSafeRedirectUri(candidate)) {
       return { kind: 'url', authUrl: candidate, expectedPort: loopbackRedirectPort(candidate) }
     }
     sawForeignHttps = true
@@ -223,7 +241,9 @@ export function classifyLoginOutput(output: string): LoginOutputClassification {
 function looksLikeAuthorizationRequest(rawUrl: string): boolean {
   const parsed = new URL(rawUrl)
   for (const key of ['redirect_uri', 'response_type', 'client_id', 'code_challenge']) {
-    if (parsed.searchParams.has(key)) return true
+    // A bare `?client_id=` carries no request; only a non-empty value counts.
+    const value = parsed.searchParams.get(key)
+    if (value !== null && value.length > 0) return true
   }
   return false
 }
@@ -277,6 +297,9 @@ export const MAX_DIAGNOSTIC_CHARS = 2_000
 const DIAGNOSTIC_RULES: readonly (readonly [RegExp, string])[] = [
   [/https?:\/\/[^\s"'<>]+/gi, '<redacted-url>'],
   [/\b4\/[0-9A-Za-z._~-]{8,}/g, '<redacted-code>'],
+  [/\b(ya29\.[0-9A-Za-z._~-]{8,}|1\/\/0[0-9A-Za-z._~-]{8,})/g, '<redacted-token>'],
+  [/\b(Bearer\s+)[0-9A-Za-z._~+/=-]{8,}/gi, '$1<redacted>'],
+  [/"(code|state|access_token|id_token|refresh_token|code_verifier|client_secret)"\s*:\s*"[^"]*"/gi, '"$1":"<redacted>"'],
   [/\b(code|state|access_token|id_token|refresh_token|code_verifier)=([^\s&"']+)/gi, '$1=<redacted>'],
 ]
 

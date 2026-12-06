@@ -19,6 +19,7 @@ export interface BrainConversationContext {
 }
 
 export function isWithinRoot(root: string, target: string): boolean {
+  if (!root || !target) return false
   const prefix = root.endsWith(sep) ? root : root + sep
   return target === root || target.startsWith(prefix)
 }
@@ -105,7 +106,7 @@ export function isConversationDirIntact(ctx: BrainConversationContext): boolean 
 
 /** Refused traversal, absent path, and a usable regular file stay distinguishable. */
 type EntryResolution =
-  | { readonly kind: 'ok'; readonly path: string }
+  | { readonly kind: 'ok'; readonly path: string; readonly size: number }
   | { readonly kind: 'missing' }
   | { readonly kind: 'forbidden' }
 
@@ -131,7 +132,7 @@ function resolveConversationEntryChecked(
     if (st.isSymbolicLink()) return { kind: 'forbidden' }
     if (i === segments.length - 1) {
       return st.isFile() && isWithinRoot(ctx.dir, next)
-        ? { kind: 'ok', path: next }
+        ? { kind: 'ok', path: next, size: st.size }
         : { kind: 'forbidden' }
     }
     if (!st.isDirectory()) return { kind: 'forbidden' }
@@ -188,14 +189,7 @@ function openContainedFile(
   if (!isConversationDirIntact(ctx)) return { kind: 'forbidden' }
   const resolved = resolveConversationEntryChecked(ctx, relPath)
   if (resolved.kind !== 'ok') return resolved
-  let entry
-  try {
-    entry = lstatSync(resolved.path)
-  } catch {
-    return { kind: 'missing' }
-  }
-  if (!entry.isFile() || entry.isSymbolicLink()) return { kind: 'forbidden' }
-  if (entry.size > maxBytes) return { kind: 'missing' }
+  if (resolved.size > maxBytes) return { kind: 'missing' }
   let fd = -1
   try {
     fd = openSync(resolved.path, READ_FLAGS)

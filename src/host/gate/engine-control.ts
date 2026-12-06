@@ -264,13 +264,15 @@ async function pushAgyChoice(
  * by the turn must never be dropped by this cache update.
  */
 async function rememberMapping(
-  store: AcpSessionStore, id: string, record: AcpSessionRecord, choice: RouteChoice,
+  store: AcpSessionStore, id: string, record: AcpSessionRecord, choice: RouteChoice, clearEffort = false,
 ): Promise<void> {
   try {
     await store.serialize(id, async () => {
       const latest = store.get(id) ?? record
+      const { currentEffort: _dropped, ...withoutEffort } = latest
+      const base = clearEffort ? withoutEffort : latest
       await store.set(id, {
-        ...latest,
+        ...base,
         ...(choice.model === undefined ? {} : { currentModel: choice.model }),
         ...(choice.reasoningEffort === undefined ? {} : { currentEffort: choice.reasoningEffort }),
       })
@@ -320,10 +322,12 @@ async function applyAgy(
   }
   if (stored === undefined || !sameState(stored, next)) announceEngineState(ctx, agent, next)
   recordDefaults(ports, choice)
-  if (pushed !== undefined && pushed.applied > 0 && link !== undefined && record !== undefined) {
-    await rememberMapping(store, id, record, choice)
+  const clearEffort = input.reasoningEffort === null
+  const peerMatches = link !== undefined && record !== undefined && pushed !== undefined && !clearEffort
+  if (link !== undefined && record !== undefined && (clearEffort || (pushed !== undefined && pushed.applied > 0))) {
+    await rememberMapping(store, id, record, choice, clearEffort)
   }
-  return { status: 200, applied: pushed !== undefined && pushed.applied > 0 ? 'live' : 'deferred' }
+  return { status: 200, applied: peerMatches ? 'live' : 'deferred' }
 }
 
 /**

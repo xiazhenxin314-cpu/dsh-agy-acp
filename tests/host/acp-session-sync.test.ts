@@ -244,6 +244,34 @@ describe('prompt building', () => {
     assert.equal(built.nextSyncedCount, 3)
     assert.deepEqual(built.blocks, [{ type: 'text', text: 'second' }])
   })
+
+  it('CE-6 fallback: an agent without deriveMessages forwards explicit context and fabricates no turn', () => {
+    const agent = { id: 'a1', session: { header: { cwd: '/work' } } }
+    const contextMessages = [{ role: 'user', content: [{ type: 'text', text: 'ctx' }] }]
+    const built = buildDriverPromptBlocks(agent, { userMessageContent: [], latestAcpBlocks: [], contextMessages }, false, 4, true)
+    assert.deepEqual(built.blocks, [{ type: 'text', text: 'ctx' }])
+    assert.equal(built.nextSyncedCount, 6)
+  })
+
+  it('CE-6 fresh session: context-sync prefix, then the live ACP blocks, then explicit context', () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'u0' }], source: { kind: 'user' } },
+      { role: 'assistant', content: [{ type: 'text', text: 'a1' }] },
+      { role: 'user', content: [{ type: 'text', text: 'u2' }], source: { kind: 'user' } },
+    ]
+    const agent = { id: 'a1', session: { deriveMessages: () => messages, header: { cwd: '/work' } } }
+    const contextMessages = [{ role: 'user', content: [{ type: 'text', text: 'ctx' }] }]
+    const built = buildDriverPromptBlocks(
+      agent,
+      { userMessageContent: [], latestAcpBlocks: [{ type: 'text', text: 'now' }], contextMessages },
+      true, 2, true,
+    )
+    assert.equal(built.blocks.length, 3)
+    const texts = built.blocks.map((block) => block.text)
+    assert.match(String(texts[0]), /^<session_context_sync>\nUser: u0\n<\/session_context_sync>$/)
+    assert.equal(texts[1], 'now')
+    assert.equal(texts[2], 'ctx')
+  })
 })
 
 /** Key-value table double with the surface `AcpSessionStore` uses. */

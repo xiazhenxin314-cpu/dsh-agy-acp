@@ -408,7 +408,9 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
     assert.equal(snap.members.length, 1)
     assert.notEqual(snap.members[0]?.stepCount, undefined)
     assert.equal(snap.members[0]?.state, 'working')
-    assert.notEqual(snap.degraded, true)
+    // CE-7: a board cut at its own cap is a truncated read, so the snapshot must say
+    // it is degraded even though the member pass still got its full allowance.
+    assert.equal(snap.degraded, true)
   })
 
   it('arms the member clock when the member pass begins, not when the snapshot opens', async () => {

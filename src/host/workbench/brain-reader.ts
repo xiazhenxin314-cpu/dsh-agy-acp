@@ -1,8 +1,7 @@
 /** Security-hardened Antigravity brain directory reader (`~/.gemini/antigravity/brain/`). */
-import { basename, extname, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path'
-import type { AgyArtifactRef, AgySubagentItem, AgyTranscriptEntry, AgyWorkbenchSnapshot } from '../../shared/contracts.js'
-import type { AcpSessionStore } from '../acp/session-store.js'
-import type { ExtendedAcpToolMeta, MergedAcpToolState } from '../acp/tool-mapper.js'
+import { statSync } from 'node:fs'
+import { basename, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
+import type { AgyArtifactRef, AgySubagentItem, AgyTranscriptEntry, AgyWorkbenchSnapshot, SessionLookupLike, SwarmToolMetaLike, SwarmToolStateLike } from '../../shared/contracts.js'
 
 import {
   MAX_ARTIFACT_BYTES,
@@ -25,14 +24,36 @@ import {
 } from './brain-parsers.js'
 import { type BrainConversationContext, openBrainConversation, readConversationBytes } from './brain-path.js'
 import { readSwarmSnapshot } from './brain-snapshot.js'
+import { computeSwarmFingerprint, createRosterMemo } from './swarm-fingerprint.js'
 export { isValidConvId }
 
 export class AgyBrainReader {
   private readonly roots: readonly string[]
   private readonly liveSubagents = new Map<string, Map<string, AgySubagentItem>>()
+  private readonly snapshotCache = new Map<string, { readonly fingerprint: string; readonly snapshot: AgyWorkbenchSnapshot }>()
+  private readonly rosterMemo = createRosterMemo()
+  private liveVersion = 0
+
+  invalidateCache(dshSessionId?: string): void {
+    this.liveVersion += 1
+    if (dshSessionId) this.snapshotCache.delete(dshSessionId)
+    else this.snapshotCache.clear()
+  }
+
+  private computeSwarmFingerprint(dir: string | null, acpSessionId: string | null, dshSessionId: string | null): string {
+    return computeSwarmFingerprint({
+      dir,
+      acpSessionId,
+      liveVersion: this.liveVersion,
+      rosterMemo: this.rosterMemo,
+      liveSubagents: dshSessionId ? [...(this.liveSubagents.get(dshSessionId)?.values() ?? [])] : [],
+      openConversation: (convId) => this.conversationContext(convId),
+      readRosterIds: (coordinator) => [...this.rosterConversationIds(coordinator)],
+    })
+  }
 
   constructor(
-    private readonly sessionStore?: AcpSessionStore,
+    private readonly sessionStore?: SessionLookupLike,
     brainRoots?: readonly string[],
   ) {
     this.roots = brainRoots && brainRoots.length > 0 ? brainRoots : defaultBrainRoots()
@@ -80,13 +101,14 @@ export class AgyBrainReader {
 
   clearSession(dshSessionId: string): void {
     this.liveSubagents.delete(dshSessionId)
+    this.invalidateCache(dshSessionId)
   }
 
   recordToolUpdate(input: {
     readonly dshSessionId: string
     readonly acpSessionId: string
-    readonly state: MergedAcpToolState
-    readonly meta: ExtendedAcpToolMeta
+    readonly state: SwarmToolStateLike
+    readonly meta: SwarmToolMetaLike
   }): void {
     const toolName = (input.state.name ?? input.meta.toolName ?? '').trim()
     if (toolName !== 'invoke_subagent') return
@@ -154,9 +176,10 @@ export class AgyBrainReader {
     }
 
     sessionMap.set(input.state.acpToolCallId, item)
+    this.invalidateCache(input.dshSessionId)
   }
 
-  private buildArtifactRefs(meta: ExtendedAcpToolMeta): AgyArtifactRef[] {
+  private buildArtifactRefs(meta: SwarmToolMetaLike): AgyArtifactRef[] {
     const out: AgyArtifactRef[] = []
     const seen = new Set<string>()
     let idx = 0
@@ -238,6 +261,9 @@ export class AgyBrainReader {
     const acpSessionId = this.sessionStore?.get(dshSessionId)?.acpSessionId ?? null
     // One checked context per conversation open; every parser below reuses it.
     const coordinator = acpSessionId ? this.conversationContext(acpSessionId) : null
+    const fingerprint = this.computeSwarmFingerprint(coordinator?.dir ?? null, acpSessionId, dshSessionId)
+    const cached = this.snapshotCache.get(dshSessionId)
+    if (cached && cached.fingerprint === fingerprint) return cached.snapshot
     // One snapshot allowance with two byte pools: the plan and the board draw on the
     // board pool, while member transcripts and live-subagent scans draw on the member
     // pool. readSwarmSnapshot re-arms the wall clock when the member pass begins, so a
@@ -268,7 +294,7 @@ export class AgyBrainReader {
           ? 'subagents'
           : 'idle'
 
-    return {
+    const snapshot: AgyWorkbenchSnapshot = {
       sessionId: dshSessionId,
       acpSessionId,
       coordinatorConversationId: hasSwarm ? acpSessionId : null,
@@ -282,6 +308,8 @@ export class AgyBrainReader {
       ...(swarm.omittedMembers > 0 ? { omittedMembers: swarm.omittedMembers } : {}),
       ...(degraded ? { degraded: true } : {}),
     }
+    this.snapshotCache.set(dshSessionId, { fingerprint, snapshot })
+    return snapshot
   }
 
   getTranscript(convId: string, maxEntries = MAX_TRANSCRIPT_ENTRIES): AgyTranscriptEntry[] {

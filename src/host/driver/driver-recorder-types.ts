@@ -17,6 +17,12 @@ import type { MergedAcpToolState } from '../acp/tool-mapper.js'
 import type { AgyBrainReader } from '../workbench/brain-reader.js'
 import type { AdvertisedToolCall } from './stream-attempt.js'
 
+/**
+ * The driver-side Swarm reader dependency: the attached reader itself, or a getter
+ * resolved per turn through `resolveBrainReader` (driver-helpers).
+ */
+export type BrainReaderDep = AgyBrainReader | (() => AgyBrainReader | undefined)
+
 /** The slice of a DSH Session the recorder writes through. */
 export interface SessionAppendLike {
   append(type: string, data: unknown, options?: { ignorable?: boolean; surfaceOp?: 'append' }): unknown
@@ -36,6 +42,7 @@ export interface AcpTurnRecorderOptions {
   readonly nextRevision: () => number
   /** Attempt counter for `${sessionId}:${n}` attempt ids; defaults to one process-wide counter. */
   readonly nextAttempt?: () => number
+  /** Swarm reader for this turn; the driver resolves any getter before constructing the recorder. */
   readonly brainReader?: AgyBrainReader | undefined
   /** Resolves the ACP session id once the link opened it (brain-owned subagent tracking). */
   readonly getAcpSessionId?: (() => string | undefined) | undefined
