@@ -22,7 +22,7 @@ export interface BlockStoreLike {
 }
 
 export interface BlocksRegistryLike {
-  storeFor?: (id: string) => BlockStoreLike | undefined
+  storeFor?(id: string): BlockStoreLike | undefined
 }
 
 export interface BlockServiceHandle {
@@ -171,14 +171,7 @@ export function createOptionalBlockService(ctx: Context): BlockServiceHandle {
   const notify = () => {
     for (const listener of listeners) listener()
   }
-  const injectOptional = ctx.inject as unknown as (
-    deps: readonly string[],
-    callback: (scoped: {
-      effect?: (fn: () => () => void, desc?: string) => void
-      conversation?: { blocks?: BlocksRegistryLike }
-    }) => void,
-  ) => void
-  injectOptional(['conversation'], scoped => {
+  ctx.inject(['conversation'], scoped => {
     const attach = () => {
       current = scoped.conversation?.blocks
       notify()

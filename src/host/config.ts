@@ -144,7 +144,7 @@ export const Config = z.object({
     .description('Hide the Hero Agent Preset selector when AGY ACP is active.'),
   filterSidebarByEngine: z
     .boolean()
-    .default(true)
+    .default(false)
     .volatile()
     .description('Filter sidebar session rows to match the active DSH or AGY engine.'),
   staticVisualMode: z

@@ -82,7 +82,7 @@ test('a partial profile registers only the supported slots and releases all effe
   assert.ok(clientStyleNode?.textContent.includes('[data-agy-composer-overlay-marker]'))
   assert.equal(rootAttributes.get('data-agy-engine'), 'dsh')
   assert.equal(rootAttributes.get('data-agy-hide-preset'), 'true')
-  assert.equal(rootAttributes.get('data-agy-filter-sidebar'), 'true')
+  assert.equal(rootAttributes.get('data-agy-filter-sidebar'), 'false')
   assert.equal(rootAttributes.get('data-agy-static'), 'false')
   assert.equal(requests[0].path, '/api/agy-acp/status')
   stop()
@@ -223,6 +223,32 @@ test('an overlapping main-view retain does not flash the native theme during nav
   assert.equal(fixture.rootAttributes.has('data-agy-theme'), false)
 })
 
+test('a fork pushed through the session list keeps its engine while a different blank session is selected', async t => {
+  const { list, services } = createNavigation(false)
+  const fixture = createFixture(services, { ...status, agySessionIds: ['stale-dsh'] })
+  t.after(fixture.stop)
+  loadClient(fixture.globals).apply(fixture.context)
+  await drain()
+  const marker = [...fixture.registrations].find(record => record.options.name === 'sidebar.session.row.trailing')!
+  const familyOf = (sessionId: string) => findElement(marker.render({ sessionId }),
+    node => node.props['data-session-engine'] !== undefined)?.props['data-session-engine']
+  const before = list.getSnapshot()
+  assert.equal(before.byId.source.blank, true)
+  assert.equal(before.byId.source.retainedBy.mainView, 1)
+  const requests = fixture.requests.length
+  const child = { id: 'fork', blank: false, retainedBy: { mainView: 0 },
+    projectionValues: { agyAcpRuntime: { family: 'agy-acp', locked: true } } }
+  const stale = { ...child, id: 'stale-dsh', projectionValues: { agyAcpRuntime: { family: 'dsh', locked: true } } }
+  const added = { byId: { ...before.byId, fork: child, 'stale-dsh': stale } }
+  list.set(added)
+  assert.equal(familyOf('fork'), 'agy-acp')
+  assert.equal(familyOf('stale-dsh'), 'dsh', 'explicit DSH wins over stale HTTP membership')
+  const withRetainedProjection = { ...added, projectionsBySession: { fork: { values: { agyAcpRuntime: { family: 'dsh' } } } } }
+  list.set(withRetainedProjection)
+  assert.equal(familyOf('fork'), 'dsh', 'the retained projection wins over the copied summary')
+  assert.equal(fixture.requests.length, requests, 'no status refresh was needed')
+})
+
 test('tool rendering delegates to native DSH toolviews without custom acp_* toolview overrides', t => {
   const fixture = createFixture()
   t.after(fixture.stop)
@@ -231,8 +257,11 @@ test('tool rendering delegates to native DSH toolviews without custom acp_* tool
   assert.equal(customToolViews.length, 0)
 })
 
-test('locked toggle with useDocumentPortal exposes confirm dialog instead of navigating immediately', async t => {
-  const { calls, list, services } = createNavigation(true, 'blank')
+test('one locked Ungrouped toggle click switches a fresh session in the first workspace without confirmation', async t => {
+  const { calls, list, services, sourceProjection } = createNavigation(true, 'blank')
+  services.workspaces.list.getSnapshot = () => ({ items: [
+    { workspaceId: 'fallback', sessionIds: ['unrelated'] }, { workspaceId: 'other', sessionIds: [] },
+  ] })
   const fixture = createFixture(services, status, async (path, init) => {
     if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => status }
     if (path === '/api/agy-acp/session-engine' && init.method === 'POST') {
@@ -254,13 +283,15 @@ test('locked toggle with useDocumentPortal exposes confirm dialog instead of nav
   })
   const switchBtn = findElement(tree, element => element.type === 'button' && element.props.className === 'agy-acp-engine-switch')
   assert.ok(switchBtn)
-  assert.equal(switchBtn.props['data-locked'], 'true')
-  const confirmBtn = findElement(tree, element => element.type === 'button' && element.props.className === 'agy-acp-lock-confirm')
-  assert.ok(confirmBtn)
+  assert.equal(switchBtn.props['data-locked'], true)
+  assert.equal(switchBtn.props.popoverTarget, undefined)
   assert.equal(calls.length, 0)
-  if (typeof confirmBtn.props.onClick === 'function') confirmBtn.props.onClick()
+  assert.equal(typeof switchBtn.props.onClick, 'function')
+  ;(switchBtn.props.onClick as () => void)()
   await drain()
-  assert.deepEqual(structuredClone(calls), [['start', 'project'], ['connect', 'project']])
+  assert.deepEqual(structuredClone(calls), [['start', 'fallback'], ['connect', 'fallback']])
+  assert.equal(sourceProjection.getSnapshot().locked, true)
+  assert.equal(sourceProjection.getSnapshot().family, 'dsh')
   const enginePost = fixture.requests.find(r => r.path === '/api/agy-acp/session-engine' && r.method === 'POST')
   assert.ok(enginePost)
   assert.deepEqual(JSON.parse(enginePost.body ?? '{}'), {
@@ -346,8 +377,9 @@ test('conversation.input.right AgyModelPicker invokes EngineStore.selectAgyModel
     return { ok: false, status: 404, json: async () => ({}) }
   })
   t.after(fixture.stop)
-  // Custom stateful useState harness to inspect open popover in built bundle
+  // Custom stateful useState harness to inspect open two-level menu in built bundle
   let openState = false
+  let paneState: string = 'root'
   const declarations: { id: string; factory: (load: (id: string) => unknown) => unknown }[] = []
   runInNewContext(code, {
     AbortController, setInterval, clearInterval, setTimeout, clearTimeout, queueMicrotask,
@@ -358,10 +390,12 @@ test('conversation.input.right AgyModelPicker invokes EngineStore.selectAgyModel
   let stateCursor = 0
   const client = declarations[0].factory(id => {
     if (id === 'react') return {
+      Component: class { props: unknown; state: unknown; constructor(p: unknown) { this.props = p } setState(s: unknown) { this.state = s } },
       useSyncExternalStore: (_: unknown, get: () => unknown) => get(),
       useState: <T,>(init: T) => {
         const idx = stateCursor++
         if (idx === 0) return [openState as unknown as T, (v: unknown) => { openState = Boolean(v) }] as const
+        if (idx === 1) return [paneState as unknown as T, (v: unknown) => { paneState = String(v) }] as const
         return [init, () => {}] as const
       },
       useRef: <T,>(init: T) => ({ current: init }),
@@ -383,6 +417,14 @@ test('conversation.input.right AgyModelPicker invokes EngineStore.selectAgyModel
     if (typeof el.type === 'symbol') return expand(el.props.children)
     return { ...el, props: { ...el.props, children: expand(el.props.children) } }
   }
+  const textOf = (node: unknown): string => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    if (typeof node === 'object' && node !== null && 'props' in node) {
+      return textOf((node as { props: { children?: unknown } }).props.children)
+    }
+    return ''
+  }
   const rightSlot = [...fixture.registrations].find(r => r.options.name === 'conversation.input.right')!
   const renderPicker = () => {
     stateCursor = 0
@@ -400,6 +442,12 @@ test('conversation.input.right AgyModelPicker invokes EngineStore.selectAgyModel
   ;(trigger.props.onClick as () => void)()
   tree = renderPicker()
 
+  // Root pane opens first; drill into the model list pane
+  const modelCell = findElement(tree, el => el.type === 'button' && el.props['data-pane-trigger'] === 'model')!
+  assert.ok(modelCell)
+  ;(modelCell.props.onClick as () => void)()
+  tree = renderPicker()
+
   // Click claude-b option -> POSTs /api/agy-acp/session-engine and updates trigger text immediately
   const claudeBtn = findElement(tree, el => el.type === 'button' && el.props['data-model-id'] === 'claude-b')!
   assert.ok(claudeBtn)
@@ -407,7 +455,8 @@ test('conversation.input.right AgyModelPicker invokes EngineStore.selectAgyModel
   // The queued mutation starts in a microtask, after the click handler has returned.
   await drain()
   tree = renderPicker()
-  assert.ok(findElement(tree, el => el.props.className === 'agy-acp-model-trigger-name' && el.props.children === 'Claude B'))
+  const triggerName = findElement(tree, el => el.props.className === 'agy-acp-model-trigger-name')
+  assert.equal(textOf(triggerName), 'Claude B')
   const posts = fixture.requests.filter(r => r.path === '/api/agy-acp/session-engine' && r.method === 'POST')
   assert.equal(posts.length, 1)
   assert.deepEqual(JSON.parse(posts[0].body ?? '{}'), {
@@ -418,12 +467,15 @@ test('conversation.input.right AgyModelPicker invokes EngineStore.selectAgyModel
     reasoningEffort: 'medium',
   })
 
-  // HTTP 409 rolls back optimistic selection to Gemini A
+  // HTTP 409 rolls back optimistic selection to Claude B and keeps the error visible
+  openState = true
+  paneState = 'model'
+  tree = renderPicker()
   rejectSelect = true
   const geminiBtn = findElement(tree, el => el.type === 'button' && el.props['data-model-id'] === 'gemini-a')!
   ;(geminiBtn.props.onClick as () => void)()
   await drain()
   tree = renderPicker()
-  assert.ok(findElement(tree, el => el.props.className === 'agy-acp-model-trigger-name' && el.props.children === 'Claude B'))
+  assert.equal(textOf(findElement(tree, el => el.props.className === 'agy-acp-model-trigger-name')), 'Claude B')
   assert.ok(findElement(tree, el => el.props.className === 'agy-acp-model-error' && el.props.children === 'engine.switchFailed'))
 })

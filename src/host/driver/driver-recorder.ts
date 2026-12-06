@@ -1,6 +1,25 @@
-/** Native DSH V4 turn recorder: ACP updates -> canonical assistant/tool/step/turn events. */
+/**
+ * Native DSH V4 turn recorder: ACP updates -> canonical assistant/tool/step/turn events.
+ *
+ * The native token derivation requires one `assistant/message` per metered step.
+ * V4 requires advertised calls to resolve before `step/end` and steps to be
+ * sequential. ACP instead
+ * delivers one round as text/thought deltas plus whole tool calls whose status may
+ * arrive later, in parallel, or already terminal, and reports token usage only once
+ * on the prompt response. The recorder therefore:
+ *
+ * - commits a step's single message when that step's lazily batched calls are first
+ *   updated (or when the turn ends) and closes the step only after every call it
+ *   advertised settled; text or calls queued behind a committed message open the
+ *   next sequential step, never a second message in the same step;
+ * - accounts a live step at zero and attaches the turn's authoritative usage exactly
+ *   once, on the step still open when the prompt resolves, or on a final empty-content
+ *   message when the last step was already committed (DSH's own accounting-only
+ *   shape; it derives to no visible message), never as a second message in a step;
+ * `usage_update` remains occupancy-only.
+ */
 
-import type { PromptResponse, SessionUpdate, ToolCallUpdate } from '@agentclientprotocol/sdk'
+import type { SessionUpdate, ToolCallUpdate } from '@agentclientprotocol/sdk'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   createAssistantMessage,
@@ -8,7 +27,7 @@ import {
   type TokenUsage,
   type UserMessage,
 } from '@deepseek-ai/dsh-llm'
-import { SessionSeq, type TurnEndReason } from '@deepseek-ai/dsh-session'
+import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import { buildNativeToolArgs, resolveNativeToolName } from '../acp/native-tool-bridge.js'
 import { applyToolUpdate, createToolState, type MergedAcpToolState } from '../acp/tool-mapper.js'
@@ -16,7 +35,6 @@ import {
   createFallbackToolState,
   extractContentText,
   isSubagentOrSwarmTool,
-  parsePromptResponseUsage,
   parseUsageUpdate,
 } from '../acp/turn-helpers.js'
 import { recordAgyContextUsage } from '../telemetry/projection.js'
@@ -24,15 +42,13 @@ import {
   buildAcpToolResultPayload,
   emitAgentSafe,
   markTurnLeftOpen,
-  recordAcpTurnTelemetry,
-  turnUsageFromParsed,
+  ZERO_STEP_USAGE,
 } from './driver-native-events.js'
 import {
-  abandonWithoutAppendFailure, hasUnresolvedCall,
-  planFailedTail,
-  turnAppendFailureReason,
-  type AppendFailure,
-  type FailedTailPlan,
+  abandonFailedTail as abandonFailedTailPolicy,
+  closeFailedTail,
+  hasUnresolvedCall,
+  type AppendFailure, type FailedTailInput, type FailedTailOps, type FailedTailPlan,
 } from './driver-failed-tail.js'
 import {
   isTerminalStatus,
@@ -43,6 +59,7 @@ import {
   type SessionAppendLike,
 } from './driver-recorder-types.js'
 import { AcpStreamAttempt } from './stream-attempt.js'
+import { createAcpTurnTail } from './driver-turn-tail.js'
 
 export type {
   AcpTurnCompletion,
@@ -52,10 +69,6 @@ export type {
 } from './driver-recorder-types.js'
 
 const ACP_TOOL_FAILED = 'ACP_TOOL_FAILED'
-const ACP_TOOL_ABORTED = 'ACP_TOOL_ABORTED'
-const ACP_TOOL_UNREPORTED = 'ACP_TOOL_UNREPORTED'
-const ACP_DRIVER_ERROR = 'ACP_DRIVER_ERROR'
-
 /** Fallback attempt numbering when the caller passes no allocator: unique per process. */
 let fallbackAttempts = 0
 
@@ -65,21 +78,27 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
   const firstStep = options.firstStep ?? 1
   const source = { provider: AGY_PROVIDER_ID, model: options.modelId ?? AGY_PROVIDER_ID }
   const calls = new Map<string, AcpCall>()
-  const declaredInStep = new Set<string>()
+  /** Calls advertised by the current step whose result has not committed yet. */
+  const openCalls = new Set<string>()
+  /** Calls declared but not advertised yet: they belong to the current or next step's one message. */
   let pending: AcpCall[] = []
+  /** Text or reasoning deltas for the next step; the current step's one message already committed. */
+  let buffered: Array<{ readonly kind: 'reasoning' | 'text'; readonly text: string }> = []
   let step = firstStep
   let stepOpen = false
-  let stepsEntered = 0
   let attempt: AcpStreamAttempt | null = null
+  /** Assistant messages that settled a model round (empty accounting-only ones do not count). */
+  let modelSteps = 0
   let started = false
   let ended = false
+  /** The finish tail owns step closure from here on; nothing may open a step behind it. */
+  let finishing = false
   /** Set by the first append failure; no later event may be appended on top of it. */
   let appendFailure: AppendFailure | undefined
   /** Whether `turn/start` itself committed (a turn/end is legal only when it did). */
   let turnCommitted = false
   let turnStartedAt = Date.now()
   let latestContext: { used: number; size: number } | null = null
-  let usage: TokenUsage | undefined
 
   /** Commit one Session event and return its real seq; an append failure always throws. */
   const appendEvent = (type: string, data: unknown, surfaceOp?: 'append'): { seq: number } => {
@@ -105,45 +124,39 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     emitAgentSafe(ctx, agent, 'agent/error', { turn, step, error })
   }
 
-  const startAttempt = (): AcpStreamAttempt => {
+  const startAttempt = (): void => {
     const attemptNumber = options.nextAttempt ? options.nextAttempt() : ++fallbackAttempts
     const next = new AcpStreamAttempt(dshSessionId, attemptNumber, options.nextRevision, turn, step, (frame) => {
       emitAgentSafe(ctx, agent, 'agent/assistant-stream', { frame })
     })
     attempt = next
     next.start()
-    return next
   }
 
   const openStep = (): void => {
     appendEvent('step/start', { turn, step })
     stepOpen = true
-    stepsEntered += 1
   }
 
-  /** Start the next step only when this step advertised nothing that is still open. */
-  const ensureAttemptForChunk = (): AcpStreamAttempt => {
-    if (attempt !== null) return attempt
-    if (declaredInStep.size === 0) {
-      if (stepOpen) {
-        appendEvent('step/end', { turn, step })
-        stepOpen = false
-      }
-      step += 1
-      openStep()
-    }
-    return startAttempt()
+  const openNextStep = (): void => {
+    step += 1
+    openStep()
+    startAttempt()
+  }
+
+  /** ACP content always belongs to some step; open the next one when none is open. */
+  const ensureStep = (): void => {
+    if (!stepOpen) openNextStep()
   }
 
   /**
-   * Commit the lazy batch: exactly one assistant message advertising every declared
-   * call (reasoning, text, then tool-call blocks in declaration order), then one
-   * `tool/call` per advertised id. Duplicate or late calls never re-advertise.
+   * Commit the current step's one assistant message, advertising every pending call.
+   * `messageUsage` is the live zero placeholder, or the turn's accounting usage when
+   * this final batch is the message that carries it.
    */
-  const closeBatch = (): void => {
-    if (!stepOpen) return
-    if (attempt === null && pending.length === 0) return
-    const target = attempt ?? startAttempt()
+  const commitBatch = (messageUsage: TokenUsage | undefined): void => {
+    const target = attempt
+    if (target === null || pending.length === 0) return
     const batch = pending
     const advertised = batch.map((call) => {
       const name = resolveNativeToolName(call.state)
@@ -157,25 +170,22 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
       }
     })
     const blocks = target.blocks()
-    if (blocks.length === 0) return
-    const stream = target.stream()
     const payload = {
       turn,
       step,
       message: createAssistantMessage({ content: blocks, source }),
-      stream,
-      ...(usage === undefined ? {} : { usage }),
+      stream: target.stream(),
+      ...(messageUsage === undefined ? {} : { usage: messageUsage }),
     }
     try {
       target.settle('assistant/message', () => commitSurface('assistant/message', payload))
     } finally {
       attempt = null
     }
+    if (blocks.length > 0) modelSteps += 1
     // The batch is durable only now: an append failure above leaves every call
-    // unadvertised and still pending, so no durable `tool/call` can outlive a result.
+    // unadvertised and still pending, so no durable tool/call can outlive a result.
     pending = []
-    // Usage belongs to the one message that received it, never to later messages.
-    usage = undefined
     for (const { call, block } of advertised) {
       call.advertised = block
       call.advertisedStep = step
@@ -189,14 +199,55 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
         arguments: block.arguments,
       })
       call.emitted = true
-      declaredInStep.add(call.state.acpToolCallId)
+      openCalls.add(call.state.acpToolCallId)
+    }
+  }
+
+  /**
+   * Commit the current attempt as the step's one assistant message. An empty content
+   * array is intentional: DSH records a round that produced no visible block (for
+   * example a max-tokens settlement, or the turn's accounting-only final message).
+   */
+  const commitAttemptMessage = (messageUsage: TokenUsage | undefined, interrupted: boolean): void => {
+    const target = attempt
+    if (target === null) return
+    const content = interrupted ? target.interruptedBlocks() : target.blocks()
+    const payload = {
+      turn,
+      step,
+      message: createAssistantMessage({ content, source }),
+      ...(interrupted ? { interrupted: true } : {}),
+      stream: target.stream(),
+      ...(messageUsage === undefined ? {} : { usage: messageUsage }),
+    }
+    try {
+      target.settle('assistant/message', () => commitSurface('assistant/message', payload))
+    } finally {
+      attempt = null
+    }
+    if (content.length > 0) modelSteps += 1
+  }
+
+  /** Settle the open attempt that has no visible block with native log-only semantics. */
+  const settleLogOnlyAttempt = (): void => {
+    const target = attempt
+    if (target === null) return
+    if (target.chunkCount === 0) {
+      target.abandon()
+      attempt = null
+      return
+    }
+    const stream = target.stream()
+    try {
+      target.settle('assistant/attempt', () => commitAttempt({ turn, step, stream }))
+    } finally {
+      attempt = null
     }
   }
 
   /** Record one tool result exactly once; `failure` forces an explicit failed settlement. */
   const settleCall = (call: AcpCall, failure?: { readonly code: string; readonly reason: string }): void => {
     if (call.settled) return
-    if (call.advertised === undefined) closeBatch()
     const advertised = call.advertised
     if (advertised === undefined || call.emitted !== true || call.advertisedStep !== step) return
     const state = call.state
@@ -212,26 +263,25 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
       meta: result.payload.meta,
     }, 'append')
     call.settled = true
-    declaredInStep.delete(state.acpToolCallId)
+    openCalls.delete(state.acpToolCallId)
     const acpSessionId = options.getAcpSessionId?.()
     if (options.brainReader !== undefined && acpSessionId !== undefined && isSubagentOrSwarmTool(state)) {
       options.brainReader.recordToolUpdate({ dshSessionId, acpSessionId, state, meta: result.presentation })
     }
+    maybeCloseStep()
   }
 
   /** Settle every call this step advertised but never reported, as an explicit failure. */
-  const settleUnsettled = (code: string, reason: string): void => {
-    for (const id of [...declaredInStep]) {
+  const settleUnsettled = (failure: { readonly code: string; readonly reason: string }): void => {
+    for (const id of [...openCalls]) {
       const call = calls.get(id)
-      if (call !== undefined) settleCall(call, { code, reason })
+      if (call !== undefined) settleCall(call, isTerminalStatus(call.state.status) ? undefined : failure)
     }
   }
 
-  /** Close the open step: commit its last message, settle open calls, then `step/end`. */
-  const endStep = (failure: { readonly code: string; readonly reason: string }): void => {
+  /** Close the open step; every call it advertised is already resolved by construction. */
+  const closeStep = (): void => {
     if (!stepOpen) return
-    closeBatch()
-    settleUnsettled(failure.code, failure.reason)
     if (attempt !== null) {
       attempt.abandon()
       attempt = null
@@ -240,99 +290,79 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     stepOpen = false
   }
 
-  /** Try to close a failed turn, writing only boundaries the pinned reader accepts. */
-  const closeFailedTurn = (): FailedTailPlan => {
-    const plan = planFailedTail({
-      failure: appendFailure,
-      turnCommitted,
-      stepOpen,
-      unresolvedCall: hasUnresolvedCall(calls.values()),
-    })
-    try {
-      if (plan === 'close-step-then-turn') {
-        appendEvent('step/end', { turn, step })
-        stepOpen = false
+  /** Replay queued deltas into the freshly opened step's attempt. */
+  const pushBuffered = (): void => {
+    const queued = buffered
+    buffered = []
+    for (const delta of queued) {
+      if (attempt === null) {
+        buffered.push(delta)
+        continue
       }
-      if (plan === 'close-step-then-turn' || plan === 'close-turn') {
-        appendEvent('turn/end', { turn, reason: turnAppendFailureReason() })
-      }
-      return plan
-    } catch {
-      return 'left-open'
+      if (delta.kind === 'reasoning') attempt.pushThought(delta.text)
+      else attempt.pushText(delta.text)
+    }
+  }
+
+  /** Settle every advertised call whose terminal state arrived while it waited for a step. */
+  const settleTerminalCalls = (): void => {
+    for (const id of [...openCalls]) {
+      const call = calls.get(id)
+      if (call !== undefined && isTerminalStatus(call.state.status)) settleCall(call)
     }
   }
 
   /**
-   * Remember a tail that could not be closed validly, then rethrow the first failure.
-   * The session may keep an open turn until it is reloaded, so admission must refuse it.
+   * Close the next sequential step for text or calls queued behind a committed
+   * message: replay the text, advertise the waiting calls, and settle any of them
+   * that already reached a terminal status (an already-terminal call still gets its
+   * own step, its one message, its tool/call, and its result before step/end).
    */
-  const abandonFailedTail = (): never => {
-    ended = true
-    const failure = appendFailure
-    if (failure === undefined) throw abandonWithoutAppendFailure(turnCommitted, session)
-    if (closeFailedTurn() === 'left-open') markTurnLeftOpen(session)
-    throw failure.error
+  const flushNextStep = (): void => {
+    if (buffered.length === 0 && pending.length === 0) return
+    openNextStep()
+    pushBuffered()
+    if (pending.length > 0) commitBatch(ZERO_STEP_USAGE)
+    settleTerminalCalls()
   }
 
-  /** Cancelled visible prefix: `interrupted: true`; undispatched calls stay absent. */
-  const finishAborted = (): void => {
-    if (appendFailure !== undefined) abandonFailedTail()
-    try {
-      if (attempt !== null) {
-        const prefix = attempt.interruptedBlocks()
-        if (prefix.length > 0) {
-          const stream = attempt.stream()
-          const payload = {
-            turn,
-            step,
-            interrupted: true,
-            message: createAssistantMessage({ content: prefix, source }),
-            stream,
-            ...(usage === undefined ? {} : { usage }),
-          }
-          attempt.settle('assistant/message', () => commitSurface('assistant/message', payload))
-        } else if (attempt.chunkCount > 0) {
-          const stream = attempt.stream()
-          attempt.settle('assistant/attempt', () => commitAttempt({ turn, step, stream }))
-        } else {
-          attempt.abandon()
-        }
-        attempt = null
-      }
-      pending = []
-      endStep({
-        code: ACP_TOOL_ABORTED,
-        reason: 'The AGY turn was cancelled before this tool call reported a result.',
-      })
-      appendEvent('turn/end', { turn, reason: { kind: 'aborted', reason: { kind: 'user' } } })
-    } catch {
-      abandonFailedTail()
-    }
-    ended = true
+  /** Close the finished step and open the next one only when content is waiting. */
+  const maybeCloseStep = (): void => {
+    if (finishing || !stepOpen || attempt !== null || openCalls.size > 0) return
+    closeStep()
+    flushNextStep()
   }
 
-  /** Close a completed/error turn with its mapped reason. */
-  const finishTurn = (reason: TurnEndReason, failure?: { readonly code: string; readonly reason: string }): void => {
-    if (appendFailure !== undefined) abandonFailedTail()
-    try {
-      endStep(failure ?? {
-        code: ACP_TOOL_UNREPORTED,
-        reason: 'The AGY agent ended the turn without reporting this tool call result.',
-      })
-      appendEvent('turn/end', { turn, reason })
-    } catch {
-      abandonFailedTail()
-    }
-    ended = true
+  const failedTailInput = (): FailedTailInput => ({
+    failure: appendFailure,
+    turnCommitted,
+    stepOpen,
+    unresolvedCall: hasUnresolvedCall(calls.values()),
+  })
+
+  const failedTailOps: FailedTailOps = {
+    turn,
+    get step(): number { return step },
+    session,
+    appendEvent,
+    markStepClosed: () => { stepOpen = false },
+    markTurnLeftOpen: () => markTurnLeftOpen(session),
+    markEnded: () => { ended = true },
   }
 
-  /** Stream one visible or reasoning delta; a waiting batch closes before new text. */
+  const closeFailedTurn = (): FailedTailPlan => closeFailedTail(failedTailInput(), failedTailOps)
+  const abandonFailedTail = (): never => abandonFailedTailPolicy(failedTailInput(), failedTailOps)
+  /** Stream one visible or reasoning delta; content after a committed message waits for the next step. */
   const pushDelta = (kind: 'reasoning' | 'text', text: string): void => {
     if (!text) return
-    if (pending.length > 0) closeBatch()
-    const target = ensureAttemptForChunk()
-    if (kind === 'reasoning') target.pushThought(text)
-    else target.pushText(text)
+    ensureStep()
+    if (pending.length > 0 && attempt !== null) commitBatch(ZERO_STEP_USAGE)
+    if (attempt === null) {
+      buffered.push({ kind, text })
+      return
+    }
+    if (kind === 'reasoning') attempt.pushThought(text)
+    else attempt.pushText(text)
   }
 
   const declareCall = (state: MergedAcpToolState): AcpCall => {
@@ -341,6 +371,7 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     const call: AcpCall = { state, settled: false }
     calls.set(state.acpToolCallId, call)
     pending.push(call)
+    ensureStep()
     return call
   }
 
@@ -350,18 +381,19 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     if (existing?.settled === true) return
     if (existing === undefined) {
       const fresh = declareCall(createFallbackToolState(update))
-      closeBatch()
+      if (attempt !== null) commitBatch(ZERO_STEP_USAGE)
       if (isTerminalStatus(fresh.state.status)) settleCall(fresh)
       return
     }
-    if (existing.advertised === undefined) closeBatch()
     applyToolUpdate(existing.state, update)
+    // The call waits for the next step when this step's one message already committed.
+    if (existing.advertised === undefined && attempt !== null) commitBatch(ZERO_STEP_USAGE)
     if (isTerminalStatus(existing.state.status)) settleCall(existing)
   }
 
   const handleUpdate = (update: SessionUpdate): void => {
     // After the first append failure no further event may touch this tail at all.
-    if (!started || ended || appendFailure !== undefined) return
+    if (!started || finishing || ended || appendFailure !== undefined) return
     switch (update.sessionUpdate) {
       case 'agent_thought_chunk':
         pushDelta('reasoning', extractContentText(update.content))
@@ -374,9 +406,11 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
           applyCallUpdate(update)
           return
         }
+        // A declaration alone never closes the lazy batch: the first update (or an
+        // already-terminal declaration) advertises every call the round declared.
         const call = declareCall(createToolState(update))
-        if (isTerminalStatus(call.state.status)) {
-          closeBatch()
+        if (attempt !== null && isTerminalStatus(call.state.status)) {
+          commitBatch(ZERO_STEP_USAGE)
           settleCall(call)
         }
         return
@@ -388,8 +422,7 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
         const parsed = parseUsageUpdate(update)
         if (parsed !== undefined) {
           latestContext = parsed
-          // ACP reports context occupancy, not a per-call output count.
-          usage = { inputTokens: parsed.used, outputTokens: 0, totalTokens: parsed.used }
+          // ACP reports context occupancy here, not per-call token consumption.
           recordAgyContextUsage(dshSessionId, {
             used: parsed.used,
             size: parsed.size,
@@ -403,71 +436,38 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     }
   }
 
-  const completeTurn = (response: PromptResponse, completion?: AcpTurnCompletion): void => {
-    if (!started || ended) return
-    // The latch closes only once the terminal events landed: an append failure in a
-    // finish path must still reach that path's explicit-error tail.
-    const stopReason = response.stopReason
-    const parsedUsage = parsePromptResponseUsage(response)
-    if (parsedUsage !== undefined) {
-      usage = turnUsageFromParsed(parsedUsage)
-      recordAcpTurnTelemetry({
-        ctx, agent, dshSessionId, turn,
-        modelId: options.modelId,
-        steps: Math.max(1, stepsEntered),
-        usage: parsedUsage,
-        elapsedMs: Math.max(0, Date.now() - (completion?.startedAt ?? turnStartedAt)),
-        context: latestContext,
-      })
-    }
-    if (completion?.aborted === true || stopReason === 'cancelled') {
-      finishAborted()
-      return
-    }
-    if (stopReason === 'max_tokens') {
-      finishTurn({ kind: 'max-tokens' })
-      return
-    }
-    if (stopReason === 'end_turn') {
-      finishTurn({ kind: 'completed' })
-      return
-    }
-    const reason = typeof stopReason === 'string' && stopReason.length > 0 ? stopReason : 'unknown'
-    const failure = {
-      message: `AGY ACP stopped with "${reason}".`,
-      code: `ACP_${reason.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`,
-    }
-    emitAgentError(failure)
-    finishTurn({ kind: 'error', error: failure }, { code: failure.code, reason: failure.message })
-  }
-
-  const failTurn = (error: unknown, completion?: { readonly aborted?: boolean }): void => {
-    if (!started || ended) return
-    if (completion?.aborted === true) {
-      finishAborted()
-      return
-    }
-    emitAgentError(error)
-    if (appendFailure !== undefined) abandonFailedTail()
-    try {
-      if (attempt !== null) {
-        if (attempt.chunkCount > 0) {
-          const stream = attempt.stream()
-          attempt.settle('assistant/attempt', () => commitAttempt({ turn, step, stream }))
-        } else {
-          attempt.abandon()
-        }
-        attempt = null
-      }
-      pending = []
-    } catch {
-      abandonFailedTail()
-    }
-    finishTurn(
-      { kind: 'error', error: { message: error instanceof Error ? error.message : String(error), code: ACP_DRIVER_ERROR } },
-      { code: ACP_TOOL_FAILED, reason: 'The AGY turn failed before this tool call reported a result.' },
-    )
-  }
+  /** The finish paths own turn closure; build them once every live operation exists. */
+  const { completeTurn, failTurn } = createAcpTurnTail({
+    ctx,
+    agent,
+    dshSessionId,
+    turn,
+    modelId: options.modelId,
+    appendEvent,
+    emitAgentError,
+    beginFinish: () => { finishing = true },
+    appendFailed: () => appendFailure !== undefined,
+    dropPendingCalls: () => { pending = [] },
+    markEnded: () => { ended = true },
+    abandonFailedTail,
+    canFinish: () => started && !ended,
+    isStepOpen: () => stepOpen,
+    hasOpenAttempt: () => attempt !== null,
+    pendingCount: () => pending.length,
+    bufferedCount: () => buffered.length,
+    interruptedPrefixLength: () => attempt?.interruptedBlocks().length ?? 0,
+    modelSteps: () => modelSteps,
+    openRound: () => (buffered.length > 0 || pending.length > 0 || (stepOpen && attempt !== null && attempt.blocks().length > 0) ? 1 : 0),
+    latestContext: () => latestContext,
+    turnStartedAt: () => turnStartedAt,
+    commitBatch,
+    commitAttemptMessage,
+    settleLogOnlyAttempt,
+    openNextStep,
+    pushBuffered,
+    settleUnsettled,
+    closeStep,
+  })
 
   const startTurn = (message: UserMessage): void => {
     if (started || ended) return

@@ -62,8 +62,6 @@ export const engineCss = `
   .agy-acp-engine-switch:hover:not(:disabled) .agy-acp-brand-whale {
     transform: scale(1.06);
   }
-  .agy-acp-lock-cancel:hover { background: var(--dsw-alias-interactive-bg-hover); }
-  .agy-acp-lock-confirm:hover { background: var(--dsw-alias-button-info-hover); }
 }
 .agy-acp-engine-switch[data-engine="AGY"] .agy-acp-engine-caption { color: var(--dsw-alias-label-primary); }
 .agy-acp-engine-bar[data-wide="false"] .agy-acp-engine-switch {
@@ -97,28 +95,6 @@ html[data-windows-titlebar] .agy-acp-engine-bar[data-wide="false"] { display: no
 /* The alpha.3 AppFrame reflects the fold state on this ancestor. */
 [data-sidebar-collapsed] .agy-acp-engine-indicator { display: inline-flex; }
 .agy-acp-engine-indicator[data-engine="AGY"] { --agy-acp-dot: #0a92b6; }
-.agy-acp-lock-popover {
-  box-sizing: border-box; position: fixed; inset: auto; margin: 0;
-  width: min(272px, calc(100vw - 16px)); padding: 12px;
-  border: 1px solid var(--agy-control-border, var(--dsw-alias-border-l4)); border-radius: 12px; corner-shape: round;
-  background: var(--dsw-alias-bg-overlay, var(--dsw-alias-card-fill)); color: var(--dsw-alias-label-primary);
-  box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(8, 15, 36, .16));
-  font: 400 12px/1.45 var(--dsw-font-family, system-ui, sans-serif);
-}
-.agy-acp-lock-popover:popover-open { display: grid; gap: 8px; }
-.agy-acp-lock-title { display: flex; align-items: center; gap: 6px; font-weight: 500; font-size: 12.5px; }
-.agy-acp-lock-desc { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; }
-.agy-acp-lock-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
-.agy-acp-lock-cancel, .agy-acp-lock-confirm {
-  padding: 6px 12px; border-radius: 7px; corner-shape: round; white-space: nowrap; flex-shrink: 0;
-  font: 500 12px/1.2 var(--dsw-font-family, system-ui, sans-serif); cursor: pointer;
-}
-.agy-acp-lock-cancel {
-  border: 1px solid var(--agy-control-border, var(--dsw-alias-border-l3)); background: transparent; color: var(--dsw-alias-label-secondary);
-}
-.agy-acp-lock-confirm {
-  border: 0; background: var(--dsw-alias-button-info-fill); color: var(--dsw-alias-label-on-color, #ffffff);
-}
 @media (prefers-reduced-motion: reduce) {
   .agy-acp-engine-switch, .agy-acp-engine-track, .agy-acp-engine-thumb,
   .agy-acp-brand-gemini, .agy-acp-brand-whale { transition: none; }

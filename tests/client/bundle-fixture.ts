@@ -19,7 +19,7 @@ export const status = {
   cordisDefaultEnabled: false,
   presentEnabled: true,
   hideHeroPresetInAgy: true,
-  filterSidebarByEngine: true,
+  filterSidebarByEngine: false,
   accountRemark: '',
   agySessionIds: [] as string[],
   authStatus: {

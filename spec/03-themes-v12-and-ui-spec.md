@@ -11,11 +11,11 @@
   - Visual switch transitions from **DeepSeek Deep Blue** to **Antigravity Neon**, displaying custom crisp SVG brand marks beside the slider:
     - **DeepSeek Harness**: Custom DeepSeek Whale mark (`WhaleMark`, inline SVG).
     - **Antigravity**: 4-color Gemini Aurora Sparkle (`GeminiAuroraMark`, inline SVG — also reused as `icon.svg`, Settings navigation icon, Hero mark, and Antigravity session badges).
-  - Blank session -> updates active target engine (`directory.select` / pre-Turn-1 model resolution); locked session -> prompts/starts a new session cleanly under the chosen engine without breaking Turn-1 isolation.
-- **Sidebar Session Row Badges & Overflow Sync (`SessionEngineBadge.tsx`, `overflow-sync.ts`)**:
-  - Stamps Antigravity vs. DSH badges on sidebar conversation rows so users can distinguish session engines at a glance.
-  - Supports `filterSidebarByEngine` (default `true`) to show only rows matching the active engine.
-  - `overflow-sync.ts`: Reconciles empty hidden-session overflow counters so sidebar groups never display a spurious `"展开其余"` toggle when zero hidden sessions remain.
+  - Blank session -> updates active target engine (`POST /api/agy-acp/session-engine`); locked session -> clicking the switch immediately creates/opens a new blank session under the target engine (no confirmation popover; with fallback when the locked session is in `Ungrouped`) while leaving the old session's Turn-1 lock untouched.
+- **Unified User Workspaces & Sidebar Session Badges (`SessionEngineBadge.tsx`, `overflow-sync.ts`)**:
+  - Workspaces stay unified around the user's directories (no engine-exclusive workspaces); both DSH (whale icon) and Antigravity (four-color star) sessions appear side by side by default (`filterSidebarByEngine` default `false`, with optional single-engine filtering retained in Settings).
+  - Row engine classification merges durable `agySessionIds` with live `sessions.list` summary `projectionValues.agyAcpRuntime` so forked AGY sessions are classified immediately without requiring a status refresh.
+  - `overflow-sync.ts`: Reconciles empty hidden-session overflow counters when `filterSidebarByEngine` is enabled so sidebar groups never display a spurious `"展开其余"` toggle when zero hidden sessions remain.
 
 ---
 

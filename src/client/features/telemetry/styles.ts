@@ -182,56 +182,10 @@ button.agy-acp-dock-pill[aria-expanded="true"] {
   background: var(--dsw-alias-state-error-primary);
 }
 
-.agy-acp-turn-telemetry {
-  display: inline-flex;
-  align-items: center;
-}
-
-.agy-acp-turn-telemetry-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border: 0;
-  border-radius: var(--dsw-radius-sm, 6px);
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  font: inherit;
-  font-size: 12px;
-  line-height: 18px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, ease), color var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, ease);
-}
-
-.agy-acp-turn-telemetry-trigger[aria-expanded="true"] {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary);
-}
-
-@media (hover: hover) {
-  .agy-acp-turn-telemetry-trigger:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-    color: var(--dsw-alias-label-secondary);
-  }
-}
-
-.agy-acp-turn-telemetry-trigger:focus-visible {
-  outline: 2px solid var(--dsw-alias-link);
-  outline-offset: 1px;
-}
-
-.agy-acp-turn-telemetry-trigger svg {
-  width: 13px;
-  height: 13px;
-  flex: none;
-}
 
 html[data-agy-static="true"] .agy-acp-dock-pill,
 html[data-agy-static="true"] .agy-acp-context-ring-fill,
-html[data-agy-static="true"] .agy-acp-context-bar-fill,
-html[data-agy-static="true"] .agy-acp-turn-telemetry-trigger {
+html[data-agy-static="true"] .agy-acp-context-bar-fill {
   transition: none !important;
   animation: none !important;
 }
@@ -239,8 +193,7 @@ html[data-agy-static="true"] .agy-acp-turn-telemetry-trigger {
 @media (prefers-reduced-motion: reduce) {
   .agy-acp-dock-pill,
   .agy-acp-context-ring-fill,
-  .agy-acp-context-bar-fill,
-  .agy-acp-turn-telemetry-trigger {
+  .agy-acp-context-bar-fill {
     transition: none;
     animation: none;
   }

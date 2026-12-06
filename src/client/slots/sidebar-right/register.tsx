@@ -26,12 +26,8 @@ export function registerWorkbenchRightSidebar(ctx: Context, engine: EngineStore)
     ? (ctx.locale.bind(LOCALE_NS) as unknown as WorkbenchTranslate)
     : ((key: string) => key)
 
-  const injectOptional = ctx.inject as unknown as (
-    deps: readonly string[],
-    callback: (scopedCtx: ScopedSidebarRightContext) => void,
-  ) => () => void
-
-  injectOptional(['sidebarRight', 'sidebarRightTabs'], (scopedCtx) => {
+  ctx.inject(['sidebarRight', 'sidebarRightTabs'], scope => {
+    const scopedCtx = scope as ScopedSidebarRightContext
     const openWorkbench = (sessionId: WorkbenchHeaderActionProps['sessionId']) => {
       const sr = scopedCtx.sidebarRight
       if (sr.mounted.getSnapshot() !== sessionId && typeof sr.openTabIn === 'function') {

@@ -5,6 +5,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
 import { AGY_PROVIDER_ID, API_CONFIG_PATH, API_SESSION_ENGINE_PATH, API_SESSION_OPTIONS_PATH, API_STATUS_PATH } from '../../../shared/constants.js'
 import type {
@@ -34,6 +35,7 @@ export interface EngineSnapshot {
   configSaving: boolean
   configError: boolean
   agySessionIds: ReadonlySet<string>
+  sessionList?: Pick<SessionListState, 'byId' | 'projectionsBySession'>
   imageGenPluginEnabled: boolean
   telemetryPluginEnabled: boolean
   swarmPluginEnabled: boolean
@@ -343,7 +345,7 @@ export function syncDocumentRootAttributes(
   }
   setAttr('data-agy-engine', family)
   setAttr('data-agy-hide-preset', String(status?.hideHeroPresetInAgy ?? true))
-  setAttr('data-agy-filter-sidebar', String(status?.filterSidebarByEngine ?? true))
+  setAttr('data-agy-filter-sidebar', String(status?.filterSidebarByEngine ?? false))
   setAttr('data-agy-static', String(Boolean((status as ExtendedStatusFields | undefined)?.staticVisualMode)))
 }
 
@@ -370,9 +372,10 @@ export async function resolveLockedTargetSession(
   sessionId: SessionId,
   signal: AbortSignal,
 ): Promise<{ ok: true; target: SessionId } | { ok: false; error?: 'engine.noWorkspace' | 'engine.navigationChanged' }> {
-  const workspaceId = workspace?.workspaces.list.getSnapshot().items
-    .find(item => item.sessionIds.includes(sessionId))?.workspaceId
-  if (!workspace || !workspaceId) return { ok: false, error: 'engine.noWorkspace' }
+  if (!workspace) return { ok: false, error: 'engine.noWorkspace' }
+  const items = workspace.workspaces.list.getSnapshot().items
+  const workspaceId = items.find(item => item.sessionIds.includes(sessionId))?.workspaceId ?? items[0]?.workspaceId
+  if (!workspaceId) return { ok: false, error: 'engine.noWorkspace' }
   // startSession returns void. In alpha.3 both methods join the same in-flight
   // blank creation for this Workspace when called in the same synchronous turn.
   workspace.uiWorkspace.startSession(workspaceId)

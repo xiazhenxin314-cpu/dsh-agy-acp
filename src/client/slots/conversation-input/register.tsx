@@ -11,6 +11,7 @@ import { AGY_PROJECTION_KEY, PLUGIN_ID } from '../../../shared/constants.js'
 import { EngineStatusIndicator } from '../../features/engine-toggle/EngineStatusSeam.js'
 import type { EngineStore } from '../../features/engine-toggle/store.js'
 import { AgyModelPicker } from '../../features/model-selector/AgyModelPicker.js'
+import type { ModelLabelSlotRegistry } from '../../features/model-selector/ModelLabelBridge.js'
 import type { ThemeController } from '../../features/theme-engine/controller.js'
 import { createOptionalBlockService } from '../../features/theme-engine/composer-dom-bridge.js'
 import { renderComposerOverlay, type OverlaySlotProps } from '../../features/theme-engine/ComposerOverlay.js'
@@ -20,13 +21,14 @@ type LeftProps = PropsRuntime<'conversation.input.left'> & PropsLocale<typeof LO
 type RightProps = PropsRuntime<'conversation.input.right'> & PropsLocale<typeof LOCALE_NS>
 
 function RightModelPicker({
-  sessionId, engine, useProjection, useDocumentPortal, t,
-}: RightProps & { engine: EngineStore }) {
+  sessionId, engine, slots, useProjection, useDocumentPortal, t,
+}: RightProps & { engine: EngineStore; slots?: ModelLabelSlotRegistry }) {
   const runtime = useProjection?.(AGY_PROJECTION_KEY)
   return (
     <AgyModelPicker
       sessionId={sessionId}
       engine={engine}
+      slots={slots}
       runtime={runtime}
       useDocumentPortal={useDocumentPortal}
       t={t}
@@ -47,12 +49,13 @@ export function registerInputSlot(ctx: Context, themes?: ThemeController, engine
   )))
 
   if (engine) {
+    const slots = ctx.slots as unknown as ModelLabelSlotRegistry
     ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
       name: 'conversation.input.right',
       id: `${PLUGIN_ID}/agy-model-picker`,
       order: 50,
       locale: LOCALE_NS,
-    }, (props: RightProps) => <RightModelPicker {...props} engine={engine} />))
+    }, (props: RightProps) => <RightModelPicker {...props} engine={engine} slots={slots} />))
   }
 
   ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({

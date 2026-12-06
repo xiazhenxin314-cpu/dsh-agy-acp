@@ -17,7 +17,7 @@ All optional capabilities live in independent subpath plugins within `@xiaoxia/d
 | `./cordis` | `cordis_inspect`, `plugin_manager`, `plugin_market` (explicitly excludes `run_code`) | Per-session toggle (`HeroCordisToggle` on Hero header, seeded from `cordisDefaultEnabled`). Hidden when DSH mode is active. |
 | `./present` | `present` | Controlled by `presentEnabled` + subpath activation; forwards final file paths so DSH Chat renders native deliverable cards. |
 | `./image-gen` | `generate_image`, `generate_images`, `edit_image`, `find_inspiration`, `canvas_state`, `view_canvas` | Exposes `dsh-image-gen` tools (routing image generation through DSH's configured image plugin / GPT quota rather than spawning Antigravity's heavyweight `image-generator` subagent) + `<dsh_image_gen>` preference hint only when active. |
-| `./telemetry` | `agyAcpTelemetry` projection, `TelemetryDockPills`, `TurnTelemetryBadge` | Reconstructs live & persisted context-window + token telemetry for DSH's Dock and per-turn footer. |
+| `./telemetry` | `agyAcpTelemetry` projection, `TelemetryDockPills` | Reconstructs live & persisted context-window + token telemetry for DSH's composer Dock; per-turn message-footer usage delegates directly to DSH's native `TurnUsagePanel`. |
 | `./swarm` | `AgyBrainReader` + Workbench right-sidebar tab | Surfaces Antigravity brain artifacts, subagent transcripts, and Swarm board state inside DSH's right sidebar. |
 
 ---
@@ -36,16 +36,15 @@ All optional capabilities live in independent subpath plugins within `@xiaoxia/d
 
 ## 3. Telemetry & Context Window Projection (`./telemetry`, `src/host/telemetry/projection.ts`, `src/client/features/telemetry/`)
 
-Because core `LlmAdapter` does not natively inject Antigravity context percentages into DSH's built-in telemetry ring without core modifications, `./telemetry` provides an isolated native plugin overlay:
+`./telemetry` provides live context-window & speed overlays in DSH's composer dock while keeping turn-end message usage aligned with DSH's native `TurnUsagePanel`:
 
-- **Zero Duplicate Stream Usage**: ACP `LlmAdapter` does **not** fabricate conflicting `StreamChunk.usage` events where ACP telemetry differs; instead `TurnBridge` / `AgyAcpLlmAdapter` feeds authoritative ACP `PromptResponse.usage` and `usage_update` metrics into `agyAcpTelemetry`.
+- **Native Turn-Usage Parity (`driver-recorder.ts`)**: Standalone `AcpTurnRecorder` emits one canonical `assistant/message` per step (closing each tool batch step before the next step) with reconciled `usage` and `source: { kind: 'model', provider: 'agy-acp', model }` satisfying pinned `deriveTurnTokenUsage`, so DSH's native `TurnUsagePanel` renders per-turn usage (`用量 xxx tok` + breakdown popover) with identical judgment logic and styling across DSH and AGY without a duplicate plugin pill.
 - **Context Window Resolution (`shared/constants.ts`)**:
   - `GEMINI_CONTEXT_WINDOW = 1_048_576` (for `*gemini*` models).
   - `CLAUDE_CONTEXT_WINDOW = 1_000_000` (for `*claude*` models) and `DEFAULT_CONTEXT_WINDOW = 1_000_000`.
 - **Persistence & Folding**: Appends typed `plugin:agy-acp/telemetry-turn` session records (`foldTurnTelemetry`) tracking per-turn and cumulative `inputTokens`, `cachedReadTokens`, `cachedWriteTokens`, `outputTokens`, `thoughtTokens`, `totalTokens`, `llmMs`, `ttftMs`, `decodeMs`, `contextUsed`, and `contextSize`.
-- **Non-Dual-Ring Client UI (`conversation-dock` & `conversation-chat` slots)**:
-  - `TelemetryDockPills`: Renders horizontal flat meter bar + percentage + context ratio, turn/step counts, cache-hit rate, decode speed (`tok/s`), and per-category breakdown without introducing a competing circular ring widget.
-  - `TurnTelemetryBadge`: Compact per-turn footer telemetry aligned with DSH turn cards.
+- **Non-Dual-Ring Client UI (`conversation-dock` slot)**:
+  - `TelemetryDockPills`: Renders horizontal flat meter bar + percentage + context ratio, turn/step counts, cache-hit rate, decode speed (`tok/s`), and per-category breakdown without introducing a competing circular ring widget or duplicate `turnTail` pill.
 
 ---
 

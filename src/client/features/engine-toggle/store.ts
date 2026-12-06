@@ -241,7 +241,9 @@ export function createEngineStore(ctx: Context) {
         unwatchDir = undefined
       }
       const refresh = () => {
-        const id = mainSessionRetention(service.list.getSnapshot())
+        const list = service.list.getSnapshot()
+        patch({ sessionList: list })
+        const id = mainSessionRetention(list)
         // Hold the current theme until uiWorkspace releases the old main-view retain.
         if (id === null) return
         const next = id ? service.binding(id) : undefined
@@ -308,7 +310,7 @@ export function createEngineStore(ctx: Context) {
         clearDir()
         rebindDirectory = undefined
         sessions = undefined
-        patch({ sessionId: undefined, runtime: undefined, family: 'dsh', optimistic: undefined, sessionCordis: undefined, cordisSaving: false, cordisError: false })
+        patch({ sessionList: undefined, sessionId: undefined, runtime: undefined, family: 'dsh', optimistic: undefined, sessionCordis: undefined, cordisSaving: false, cordisError: false })
       }
     }, 'agy-acp: main Session projection')
   })

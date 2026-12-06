@@ -10,13 +10,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { AGY_PROJECTION_KEY, AGY_TELEMETRY_PROJECTION_NAME } from '../../../shared/constants.js'
 import { projectedFamily } from '../engine-toggle/session.js'
-import { findTurnTelemetry } from './format.js'
-import { AgyActivityPill, AgyContextRing, AgyUsagePill, useAgyTelemetry } from './TelemetryDockPills.js'
-import { TurnTelemetryBadge } from './TurnTelemetryBadge.js'
+import { AgyActivityPill, AgyContextRing, AgyUsagePill } from './TelemetryDockPills.js'
+import { useAgyTelemetry } from './TelemetryPopover.js'
 import type { LOCALE_NS } from '../../messages.js'
 
 export type DockProps = PropsRuntime<'conversation.composer.dock'> & PropsLocale<typeof LOCALE_NS>
-export type TurnTailProps = PropsRuntime<'conversation.chat.turnTail'> & PropsLocale<typeof LOCALE_NS>
 
 interface ObservableLike<T = unknown> {
   getSnapshot(): T
@@ -149,17 +147,5 @@ export function createDockSlotComponents(ctx: Context) {
     if (!isAgy) return null
     return <AgyContextRing telemetry={telemetry} useDocumentPortal={props.useDocumentPortal} t={props.t} />
   }
-
-  function AgyTurnTailTelemetry(props: TurnTailProps) {
-    const { isAgy, projected, running } = useSessionTelemetryContext(props)
-    const nativeEntry = findNativeDockEntry(ctx, 'usage') ?? findNativeDockEntry(ctx, 'activity')
-    const mode = usePerformanceMode(nativeEntry, props as unknown as Record<string, unknown>)
-    const telemetry = useAgyTelemetry(props.sessionId, projected, running, isAgy)
-    if (!isAgy || mode === 'compact') return null
-    const turnUsage = findTurnTelemetry(telemetry, props.turn.turn)
-    if (!turnUsage) return null
-    return <TurnTelemetryBadge turnUsage={turnUsage} useDocumentPortal={props.useDocumentPortal} t={props.t} />
-  }
-
-  return { AgyOrNativeActivity, AgyOrNativeUsage, AgyContextDock, AgyTurnTailTelemetry }
+  return { AgyOrNativeActivity, AgyOrNativeUsage, AgyContextDock }
 }

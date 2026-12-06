@@ -116,7 +116,7 @@ function makeSubmoduleStatus(overrides: Record<string, unknown> = {}) {
   }
 }
 
-test('Module 2: telemetry dock & turnTail slots stay dormant when disabled and render anti-fake-100% + native delegation when enabled', async t => {
+test('composer telemetry is optional and never registers a duplicate turn-tail badge', async t => {
   const { load, renderTree } = createStatefulHarness()
 
   // 1. telemetryPluginEnabled = false -> ZERO telemetry slots registered
@@ -127,7 +127,7 @@ test('Module 2: telemetry dock & turnTail slots stay dormant when disabled and r
   assert.equal([...offFixture.registrations].some(r => r.options.name === 'conversation.composer.dock'), false)
   assert.equal([...offFixture.registrations].some(r => r.options.name === 'conversation.chat.turnTail'), false)
 
-  // 2. telemetryPluginEnabled = true -> registers activity, usage, context, and turnTail
+  // 2. telemetryPluginEnabled = true -> registers activity, usage and context only
   const { list, services, sourceProjection, defaultModel } = createNavigation(true)
   sourceProjection.set({ locked: true, family: 'agy-acp', cordisEnabled: false })
   defaultModel.set({ next: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' } })
@@ -148,27 +148,6 @@ test('Module 2: telemetry dock & turnTail slots stay dormant when disabled and r
     contextUsed: 210_000,
     contextSize: 1_048_576,
     lastUpdatedAt: Date.now(),
-    turnUsageByTurn: {
-      '1': {
-        turnId: 't1',
-        turnIndex: 1,
-        modelId: 'gemini-4-hydrogen-high',
-        steps: 2,
-        inputTokens: 5,
-        cachedReadTokens: 9995,
-        cachedWriteTokens: 0,
-        outputTokens: 500,
-        thoughtTokens: 100,
-        totalTokens: 10_500,
-        llmMs: 4000,
-        ttftMs: 250,
-        decodeMs: 2000,
-        decodeOutputTokens: 500,
-        contextUsed: 210_000,
-        contextSize: 1_048_576,
-        completedAt: Date.now(),
-      },
-    },
   }
 
   let nativeActivityCalls = 0
@@ -194,8 +173,7 @@ test('Module 2: telemetry dock & turnTail slots stay dormant when disabled and r
 
   const dockRegs = [...onFixture.registrations].filter(r => r.options.name === 'conversation.composer.dock')
   assert.deepEqual(dockRegs.map(r => r.options.id), ['activity', 'usage', '@xiaoxia/dsh-agy-acp/context'])
-  const turnTailReg = [...onFixture.registrations].find(r => r.options.name === 'conversation.chat.turnTail')
-  assert.ok(turnTailReg)
+  assert.equal([...onFixture.registrations].some(r => r.options.name === 'conversation.chat.turnTail'), false)
 
   const agyProps = {
     sessionId: 'source',
@@ -205,7 +183,6 @@ test('Module 2: telemetry dock & turnTail slots stay dormant when disabled and r
       if (k === 'telemetry.tokenCount') return `${params?.count} tokens`
       if (k === 'telemetry.counts') return `${params?.turns}t/${params?.steps}s`
       if (k === 'telemetry.contextShort') return `${params?.percent}%`
-      if (k === 'telemetry.turnConsumed') return String(params?.total)
       return k
     },
     useSession: (sel: (s: unknown) => unknown) => sel({ running: false }),
@@ -231,10 +208,6 @@ test('Module 2: telemetry dock & turnTail slots stay dormant when disabled and r
   // Context ring from real usage_update
   const ctxTree = renderTree(() => dockRegs[2]!.render(agyProps))
   assert.match(collectText(ctxTree), /20%/)
-
-  // TurnTail badge renders for turn 1
-  const tailTree = renderTree(() => turnTailReg!.render({ ...agyProps, turn: { turn: 1 } }))
-  assert.match(collectText(tailTree), /10\.5K tokens/)
 
   // Non-agy-acp session delegates back to native activity entry
   const dshTree = renderTree(() => dockRegs[0]!.render({
@@ -665,12 +638,18 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
   assert.match(trigger.textContent ?? '', /Gemini 3 Pro/)
   assert.match(trigger.textContent ?? '', /Low/)
 
-  // Open via ArrowDown, switch to Claude 4 Sonnet, then click Max effort chip
+  // Open via ArrowDown -> lands on root pane -> drill into model list -> switch to Claude 4 Sonnet
   await act(async () => {
     trigger.dispatchEvent(new dom.win.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }) as unknown as Event)
     await drain()
   })
   assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+  const modelCell = container.querySelector('button[data-pane-trigger="model"]') as unknown as HTMLButtonElement
+  assert.ok(modelCell)
+  await act(async () => {
+    modelCell.click()
+    await drain()
+  })
 
   const claudeBtn = container.querySelector('button[data-model-id="claude-4-sonnet"]') as unknown as HTMLButtonElement
   assert.ok(claudeBtn)
@@ -681,19 +660,30 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
   assert.deepEqual(selectCalls[0], ['source', 'claude-4-sonnet', 'medium'])
   assert.match(trigger.textContent ?? '', /Claude 4 Sonnet/)
   assert.match(trigger.textContent ?? '', /Medium/)
-  // The commit hands focus back to the trigger (queueMicrotask after commit).
+  // Successful commit closes menu and hands focus back to the trigger.
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
   assert.equal(dom.win.document.activeElement, trigger)
 
-  const maxChip = container.querySelector('button[data-effort-id="max"]') as unknown as HTMLButtonElement
-  assert.ok(maxChip)
+  // Reopen -> drill into effort pane -> click Max effort row
+  await act(async () => { trigger.click(); await drain() })
+  const effortCell = container.querySelector('button[data-pane-trigger="effort"]') as unknown as HTMLButtonElement
+  assert.ok(effortCell)
+  await act(async () => { effortCell.click(); await drain() })
+  const maxRow = container.querySelector('button[data-effort-id="max"]') as unknown as HTMLButtonElement
+  assert.ok(maxRow)
   await act(async () => {
-    maxChip.click()
+    maxRow.click()
     await drain()
   })
   assert.deepEqual(selectCalls[1], ['source', 'claude-4-sonnet', 'max'])
   assert.match(trigger.textContent ?? '', /Max/)
 
   // A mutation in flight keeps the picker inert and cannot queue a second commit.
+  await act(async () => { trigger.click(); await drain() })
+  await act(async () => {
+    (container.querySelector('button[data-pane-trigger="model"]') as unknown as HTMLButtonElement).click()
+    await drain()
+  })
   deferNextSelect = true
   const inFlightBtn = container.querySelector('button[data-model-id="claude-4-sonnet"]') as unknown as HTMLButtonElement
   await act(async () => {
@@ -712,7 +702,12 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
   assert.equal(selectCalls.length, 3)
   assert.match(trigger.textContent ?? '', /Claude 4 Sonnet/)
 
-  // A rolled-back selection reports exactly one inline error owned by the picker
+  // A rolled-back selection keeps the menu open and reports exactly one inline error owned by the picker
+  await act(async () => { trigger.click(); await drain() })
+  await act(async () => {
+    (container.querySelector('button[data-pane-trigger="effort"]') as unknown as HTMLButtonElement).click()
+    await drain()
+  })
   failNextSelect = true
   const lowOrMed = container.querySelector('button[data-effort-id="medium"]') as unknown as HTMLButtonElement
   await act(async () => {
@@ -722,7 +717,13 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
   assert.equal(container.querySelectorAll('.agy-acp-model-error').length, 1)
   assert.equal(container.querySelector('.agy-acp-model-error')?.textContent, 'engine.switchFailed')
 
-  // Escape closes popover and returns focus to trigger
+  // Escape backs out from effort pane -> root pane first, then second Escape closes to trigger
+  await act(async () => {
+    dom.win.document.dispatchEvent(new dom.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }) as unknown as Event)
+    await drain()
+  })
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+  assert.equal(container.querySelector('[data-agy-model-menu]')?.getAttribute('data-pane'), 'root')
   await act(async () => {
     dom.win.document.dispatchEvent(new dom.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }) as unknown as Event)
     await drain()
@@ -798,6 +799,10 @@ test('P1-12: the store view owns optimistic model selection, one rollback error,
   assert.match(trigger.textContent ?? '', /Gemini A/)
   await act(async () => {
     trigger.dispatchEvent(new dom.win.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }) as unknown as Event)
+    await drain()
+  })
+  await act(async () => {
+    (container.querySelector('button[data-pane-trigger="model"]') as unknown as HTMLButtonElement).click()
     await drain()
   })
   const claudeBtn = container.querySelector('button[data-model-id="claude-b"]') as unknown as HTMLButtonElement

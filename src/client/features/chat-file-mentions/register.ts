@@ -12,6 +12,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { HTMLAttributes } from 'react'
 
 export type FileMentionTriggerProps = Pick<
@@ -173,30 +174,34 @@ export function createAgyFileMentionsResolver(
 ): MarkdownFileMentionsLike {
   return {
     resolve(value: string) {
-      const existing = stock?.resolve(value)
-      if (existing !== undefined) return existing
-      if (!isActive()) return undefined
-      const parsed = parseAssistantFileMention(value, cwd)
-      // The plugin adds prose-file resolution only where the stock resolver
-      // declined; otherwise its (non-)resolution stays authoritative.
-      if (!parsed) return existing
-      const contextMenuProps = triggerPropsOf(getFileTriggerProps, parsed.path)
-      return {
-        open: () => {
-          if (!isActive()) return
-          if (parsed.line !== undefined) {
-            // TurnTailOwnerProps types openFile(path), but ChatView.requestOpenFile
-            // (ui-chat/src/client/chat/ChatView.tsx:151-154) forwards an optional
-            // OpenFileOptions at runtime; narrow to that one extra argument here.
-            const openAtLine = owner.openFile as (path: string, options: { readonly line: number }) => void
-            openAtLine(parsed.path, { line: parsed.line })
-          } else {
-            owner.openFile(parsed.path)
-          }
-        },
-        label: parsed.path,
-        title: parsed.line !== undefined ? `${parsed.path}:${parsed.line}` : parsed.path,
-        ...(contextMenuProps ? { contextMenuProps } : {}),
+      try {
+        const existing = stock?.resolve(value)
+        if (existing !== undefined) return existing
+        if (!isActive()) return undefined
+        const parsed = parseAssistantFileMention(value, cwd)
+        // The plugin adds prose-file resolution only where the stock resolver
+        // declined; otherwise its (non-)resolution stays authoritative.
+        if (!parsed) return existing
+        const contextMenuProps = triggerPropsOf(getFileTriggerProps, parsed.path)
+        return {
+          open: () => {
+            if (!isActive()) return
+            if (parsed.line !== undefined) {
+              // TurnTailOwnerProps types openFile(path), but ChatView.requestOpenFile
+              // (ui-chat/src/client/chat/ChatView.tsx:151-154) forwards an optional
+              // OpenFileOptions at runtime; narrow to that one extra argument here.
+              const openAtLine = owner.openFile as (path: string, options: { readonly line: number }) => void
+              openAtLine(parsed.path, { line: parsed.line })
+            } else {
+              owner.openFile(parsed.path)
+            }
+          },
+          label: parsed.path,
+          title: parsed.line !== undefined ? `${parsed.path}:${parsed.line}` : parsed.path,
+          ...(contextMenuProps ? { contextMenuProps } : {}),
+        }
+      } catch {
+        return undefined
       }
     },
   }
@@ -207,38 +212,30 @@ export function createAgyFileMentionsResolver(
  * Degrades cleanly to a no-op if the host profile does not provide `chatFileMentions`.
  */
 export function registerChatFileMentions(ctx: Context): void {
-  const injectOptional = ctx.inject as unknown as (
-    deps: readonly string[],
-    callback: (scoped: Record<string, unknown>) => (() => void) | void,
-  ) => unknown
-
-  if (typeof injectOptional !== 'function') return
-
-  injectOptional(['chatFileMentions'], (scoped) => {
-    const service = (typeof scoped.get === 'function'
-      ? (scoped.get as (k: string) => unknown)('chatFileMentions')
-      : scoped.chatFileMentions) as ChatFileMentionsService | undefined
+  ctx.inject(['chatFileMentions'], scoped => {
+    const service = scoped.get?.('chatFileMentions') as ChatFileMentionsService | undefined
     if (!service || typeof service.forClosing !== 'function') return
+    scoped.effect(() => {
+      const original = service.forClosing
+      let active = true
 
-    const original = service.forClosing
-    let active = true
-
-    const wrapped: ChatFileMentionsService['forClosing'] = (owner, sessionId, getFileTriggerProps) => {
-      const stock = original.call(service, owner, sessionId, getFileTriggerProps)
-      if (!active) return stock
-      const sessions = (ctx as unknown as {
-        sessions?: { list?: { getSnapshot?: () => { byId?: Record<string, { cwd?: string }> } } }
-      }).sessions
-      const cwd = sessions?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd
-      return createAgyFileMentionsResolver(owner, stock, cwd, () => active, getFileTriggerProps)
-    }
-
-    service.forClosing = wrapped
-    return () => {
-      active = false
-      if (service.forClosing === wrapped) {
-        service.forClosing = original
+      const wrapped: ChatFileMentionsService['forClosing'] = (owner, sessionId, getFileTriggerProps) => {
+        let stock: MarkdownFileMentionsLike | undefined
+        try {
+          stock = original.call(service, owner, sessionId, getFileTriggerProps)
+          const cwd = active ? ctx.get?.('sessions')?.list.getSnapshot().byId[sessionId as SessionId]?.cwd : undefined
+          return createAgyFileMentionsResolver(owner, stock, cwd, () => active, getFileTriggerProps)
+        } catch {
+          // Preserve any stock resolver already obtained, behind the same render guard.
+          return stock && createAgyFileMentionsResolver(owner, stock, undefined, () => false)
+        }
       }
-    }
+
+      service.forClosing = wrapped
+      return () => {
+        active = false
+        if (service.forClosing === wrapped) service.forClosing = original
+      }
+    }, 'agy-acp: assistant file mentions')
   })
 }

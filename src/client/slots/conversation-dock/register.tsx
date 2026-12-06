@@ -1,5 +1,5 @@
 /**
- * Thin slot adapter for `conversation.composer.dock` and `conversation.chat.turnTail`.
+ * Thin slot adapter for `conversation.composer.dock`.
  *
  * @module client/slots/conversation-dock/register
  */
@@ -10,7 +10,7 @@ import { createDockSlotComponents } from '../../features/telemetry/DockSlotViews
 import { LOCALE_NS } from '../../messages.js'
 
 export function registerConversationDockSlot(ctx: Context, engine: EngineStore): void {
-  const { AgyOrNativeActivity, AgyOrNativeUsage, AgyContextDock, AgyTurnTailTelemetry } = createDockSlotComponents(ctx)
+  const { AgyOrNativeActivity, AgyOrNativeUsage, AgyContextDock } = createDockSlotComponents(ctx)
 
   ctx.effect(() => {
     let disposeInjects: Array<() => void> = []
@@ -37,21 +37,12 @@ export function registerConversationDockSlot(ctx: Context, engine: EngineStore):
             try {
               yield ctx.slots.register({ name: 'conversation.composer.dock', id: entry.id, order: entry.order, priority: entry.priority, locale: LOCALE_NS }, entry.comp)
             } catch (error) {
-              ctx.logger?.warn?.(`agy-acp: telemetry dock slot ${entry.id} skipped: ${String(error)}`)
+              ctx.get?.('logger')?.warn?.(`agy-acp: telemetry dock slot ${entry.id} skipped: ${String(error)}`)
             }
           }
         })
         if (typeof dDock === 'function') disposeInjects.push(dDock)
 
-        const dTurn = ctx.slots.inject('conversation.chat.turnTail', function* () {
-          if (!engine.getSnapshot().telemetryPluginEnabled) return
-          try {
-            yield ctx.slots.register({ name: 'conversation.chat.turnTail', id: `${PLUGIN_ID}/turn-telemetry`, order: 10, locale: LOCALE_NS }, AgyTurnTailTelemetry)
-          } catch (error) {
-            ctx.logger?.warn?.(`agy-acp: telemetry turnTail slot skipped: ${String(error)}`)
-          }
-        })
-        if (typeof dTurn === 'function') disposeInjects.push(dTurn)
       } else if (!enabled && mounted) {
         disposeSlots()
       }
@@ -63,5 +54,5 @@ export function registerConversationDockSlot(ctx: Context, engine: EngineStore):
       unsubscribe()
       disposeSlots()
     }
-  }, 'agy-acp: telemetry dock and turnTail slots')
+  }, 'agy-acp: telemetry dock slots')
 }

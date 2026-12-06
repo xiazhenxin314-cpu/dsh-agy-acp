@@ -46,6 +46,11 @@ export interface AcpCatalogState {
   modeOptionId: string | null
 }
 
+export interface ObservedModelEffort {
+  readonly efforts: readonly { readonly id: string; readonly name: string }[]
+  readonly defaultEffort?: string
+}
+
 export interface AgyTierInfo {
   readonly id: string | null
   readonly name: string | null
@@ -202,6 +207,7 @@ export function normalizeAvailableCommands(raw: readonly AvailableCommand[] | un
 export function extractCatalogFromConfigOptions(
   configOptions: readonly SessionConfigOption[] | null | undefined,
   knownWindows?: ReadonlyMap<string, number>,
+  knownEfforts?: Map<string, ObservedModelEffort>,
 ): AcpCatalogState {
   if (!configOptions || configOptions.length === 0) {
     return { models: [], modelOptionId: null, thoughtOptionId: null, modeOptionId: null }
@@ -218,21 +224,49 @@ export function extractCatalogFromConfigOptions(
     else if (opt.category === 'mode' || opt.id === 'mode') modeOpt = opt
   }
 
-  const efforts = thoughtOpt
+  const currentEfforts = thoughtOpt
     ? flattenSelectOptions(thoughtOpt.options).map((o) => ({ id: o.value, name: o.name }))
     : []
-  const defaultEffort = thoughtOpt?.currentValue
+  const currentDefaultEffort = thoughtOpt?.currentValue || undefined
+  const currentModelId = typeof modelOpt?.currentValue === 'string' && modelOpt.currentValue
+    ? modelOpt.currentValue
+    : undefined
 
-  const models: AgyAdvertisedModel[] = modelOpt
-    ? flattenSelectOptions(modelOpt.options).map((o) => ({
-        id: o.value,
-        name: o.name,
-        ...(o.description ? { description: o.description } : {}),
-        contextWindow: knownWindows?.get(o.value) ?? contextWindowForAgyModel(o.value),
-        efforts,
-        ...(defaultEffort ? { defaultEffort } : {}),
-      }))
-    : []
+  if (knownEfforts && currentModelId) {
+    knownEfforts.set(currentModelId, {
+      efforts: currentEfforts,
+      ...(currentDefaultEffort ? { defaultEffort: currentDefaultEffort } : {}),
+    })
+  }
+
+  const flatModels = modelOpt ? flattenSelectOptions(modelOpt.options) : []
+  const models: AgyAdvertisedModel[] = flatModels.map((o) => {
+    let modelEffort: ObservedModelEffort | undefined
+    if (knownEfforts) {
+      modelEffort = knownEfforts.get(o.value)
+    } else if (currentModelId) {
+      if (o.value === currentModelId) {
+        modelEffort = {
+          efforts: currentEfforts,
+          ...(currentDefaultEffort ? { defaultEffort: currentDefaultEffort } : {}),
+        }
+      }
+    } else if (flatModels.length === 1) {
+      modelEffort = {
+        efforts: currentEfforts,
+        ...(currentDefaultEffort ? { defaultEffort: currentDefaultEffort } : {}),
+      }
+    }
+
+    return {
+      id: o.value,
+      name: o.name,
+      ...(o.description ? { description: o.description } : {}),
+      contextWindow: knownWindows?.get(o.value) ?? contextWindowForAgyModel(o.value),
+      efforts: modelEffort?.efforts ?? [],
+      ...(modelEffort?.defaultEffort ? { defaultEffort: modelEffort.defaultEffort } : {}),
+    }
+  })
 
   return {
     models,

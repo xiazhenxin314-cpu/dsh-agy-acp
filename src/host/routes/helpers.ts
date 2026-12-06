@@ -109,7 +109,7 @@ export function readSharedConfigFields(deps: ApiRouteDeps) {
     acpPermissionMode: deps.config.acpPermissionMode?.get?.() ?? 'default',
     turboAutoApprove: deps.config.turboAutoApprove?.get?.() ?? false,
     hideHeroPresetInAgy: deps.config.hideHeroPresetInAgy?.get?.() ?? true,
-    filterSidebarByEngine: deps.config.filterSidebarByEngine?.get?.() ?? true,
+    filterSidebarByEngine: deps.config.filterSidebarByEngine?.get?.() ?? false,
     staticVisualMode: deps.config.staticVisualMode?.get?.() ?? false,
     heroTitle: deps.config.heroTitle?.get?.() ?? '',
     heroBadge: deps.config.heroBadge?.get?.() ?? '',

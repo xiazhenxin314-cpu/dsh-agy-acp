@@ -24,11 +24,8 @@ import {
   GaugeIcon,
   PopoverPill,
   computePopoverCoordinates,
-  useAgyTelemetry,
   type PopoverCoordinates,
 } from './TelemetryPopover.js'
-
-export { DatabaseIcon, GaugeIcon, PopoverPill, computePopoverCoordinates, useAgyTelemetry, type PopoverCoordinates }
 
 const CONTEXT_RING_RADIUS = 5.5
 const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS

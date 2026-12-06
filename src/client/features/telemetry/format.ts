@@ -1,5 +1,5 @@
 import { AGY_TELEMETRY_PROJECTION_NAME } from '../../../shared/constants.js'
-import type { AgyTelemetryProjectionView, AgyTurnTelemetry } from '../../../shared/contracts.js'
+import type { AgyTelemetryProjectionView } from '../../../shared/contracts.js'
 import type { AgyTranslate } from '../../messages.js'
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
@@ -164,15 +164,4 @@ export function pickTelemetry(
     }
   }
   return projected
-}
-
-/** Lookup per-turn telemetry by turn number regardless of key scheme (`turnIndex` vs `turnId`). */
-export function findTurnTelemetry(
-  telemetry: AgyTelemetryProjectionView | undefined,
-  turnNumber: number,
-): AgyTurnTelemetry | undefined {
-  if (!telemetry?.turnUsageByTurn) return undefined
-  const byKey = telemetry.turnUsageByTurn[String(turnNumber)]
-  if (byKey && byKey.turnIndex === turnNumber) return byKey
-  return Object.values(telemetry.turnUsageByTurn).find(entry => entry.turnIndex === turnNumber)
 }

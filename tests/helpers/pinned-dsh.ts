@@ -21,6 +21,46 @@ export async function loadPinnedFormatValidators(): Promise<PinnedFormatValidato
   return await import(pathToFileURL(resolved).href) as PinnedFormatValidators
 }
 
+export interface TurnTokenUsageRoute { readonly provider: string; readonly model: string }
+
+/** The exact accounting the pinned native derivation discloses for one turn. */
+export interface TurnTokenUsage {
+  readonly uncachedInputTokens: number
+  readonly outputTokens: number
+  readonly totalTokens: number
+  readonly cacheReadTokens?: number
+  readonly cacheWriteTokens?: number
+  readonly reasoningTokens?: number
+  readonly routes?: readonly TurnTokenUsageRoute[]
+}
+
+export interface PinnedTurnUsage {
+  deriveTurnTokenUsage: (events: readonly unknown[]) => TurnTokenUsage | undefined
+}
+
+/** Resolve one pinned specifier: the installed runtime first, then the explicit pin. */
+async function importPinned(specifier: string): Promise<unknown> {
+  const candidates = [() => fromSession.resolve(specifier), () => require.resolve(specifier)]
+  let lastError: unknown
+  for (const resolve of candidates) {
+    try {
+      return await import(pathToFileURL(resolve()).href)
+    } catch (error: unknown) {
+      lastError = error
+    }
+  }
+  throw new Error(`dsh-agy-acp tests: cannot resolve pinned ${specifier}`, { cause: lastError })
+}
+
+/**
+ * The real native turn accounting the pinned runtime derives from durable events.
+ * Resolved transitively from the installed runtime when it already carries it, and
+ * from the explicit test-only pin otherwise; never a local reimplementation.
+ */
+export async function loadPinnedTurnUsage(): Promise<PinnedTurnUsage> {
+  return await importPinned('@deepseek-ai/dsh-token-meter/client') as PinnedTurnUsage
+}
+
 /** Build the artifact shape the native JSONL reader hands to the format catalog. */
 export function artifactOf(session: { header: unknown; inheritedEventCount: number; snapshotEvents(): readonly unknown[] }, events: readonly unknown[] = session.snapshotEvents()): FormatArtifact {
   return { header: session.header as FormatArtifact['header'], inheritedEventCount: session.inheritedEventCount, events: events as FormatEvent[] }

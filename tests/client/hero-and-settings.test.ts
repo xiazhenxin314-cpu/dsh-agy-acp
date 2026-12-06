@@ -693,10 +693,11 @@ test('sidebar overflow sync hides overflow buttons with 0 hidden matching-engine
     ],
     archivedSessionIds: [] as string[],
   }
-  const sessById: Record<string, { id: string; blank: boolean; retainedBy: { mainView: number } }> = {
+  const sessById: Record<string, { id: string; blank: boolean; retainedBy: { mainView: number }; projectionValues?: object }> = {
     's-dsh-1': { id: 's-dsh-1', blank: false, retainedBy: { mainView: 0 } },
     's-agy-1': { id: 's-agy-1', blank: false, retainedBy: { mainView: 1 } },
-    's-agy-2': { id: 's-agy-2', blank: false, retainedBy: { mainView: 0 } },
+    's-agy-2': { id: 's-agy-2', blank: false, retainedBy: { mainView: 0 },
+      projectionValues: { agyAcpRuntime: { family: 'agy-acp', locked: true } } },
   }
   const sourceProj = { getSnapshot: () => ({ locked: true, family: 'agy-acp', cordisEnabled: false }), subscribe: () => () => {} }
   const modelProj = { getSnapshot: () => ({ next: { provider: 'agy-acp', model: 'gemini' } }), subscribe: () => () => {} }
@@ -712,7 +713,7 @@ test('sidebar overflow sync hides overflow buttons with 0 hidden matching-engine
       binding: (id: string) => ({ sessionId: id, session: { projections: { faceOf: (k: string) => k === 'modelSelection' ? modelProj : sourceProj } } }),
     },
   }
-  const overflowStatus = { ...status, agySessionIds: ['s-agy-1', 's-agy-2'], filterSidebarByEngine: true }
+  const overflowStatus = { ...status, agySessionIds: ['s-agy-1'], filterSidebarByEngine: true }
   const fixture = createFixture(services, overflowStatus)
   ;(fixture.globals.document as unknown as Record<string, unknown>).querySelector = (selector: string) => {
     const match = selector.match(/^\[data-row-key="(.+)"\]$/)

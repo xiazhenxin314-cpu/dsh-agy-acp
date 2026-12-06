@@ -40,6 +40,8 @@ export function isVersionBelow(version: string | null, minVersion: string): bool
 export class AgyProcessPool {
   private mainLink: AcpAgentLink | undefined
   private connectPromise: Promise<AcpAgentLink> | undefined
+  private discoveryPromise: Promise<readonly AgyAdvertisedModel[]> | undefined
+  private discoveredLinkIdentity: string | undefined
   private binaryCache: AgyBinaryInfo | undefined
   private binaryProbePromise: Promise<AgyBinaryInfo> | undefined
   private disposed = false
@@ -182,22 +184,56 @@ export class AgyProcessPool {
   }
 
   /**
-   * Ensure the catalog is populated (creates and immediately ignores a
-   * discovery session if no session has populated models yet).
+   * Ensure the catalog and each advertised model's real `thought_level` options
+   * are populated using an ephemeral discovery session, then release it.
    */
   async discoverModels(cwd: string, signal?: AbortSignal): Promise<readonly AgyAdvertisedModel[]> {
     const link = await this.ensureLink(signal)
-    if (link.catalog.models.length > 0) return link.catalog.models
-    // The discovery session only exists to populate the catalog; release it when the agent can.
-    const discovery = await link.newSession(cwd, signal)
-    if (link.supportsCloseSession) await link.closeSession(discovery.sessionId, signal).catch(() => {})
-    return link.catalog.models
+    if (link.catalog.models.length > 0 && this.discoveredLinkIdentity === link.identity) {
+      return link.catalog.models
+    }
+    if (this.discoveryPromise) return this.discoveryPromise
+
+    const run = (async (): Promise<readonly AgyAdvertisedModel[]> => {
+      const discovery = await link.newSession(cwd, signal)
+      try {
+        const modelOptionId = link.catalog.modelOptionId
+        if (modelOptionId) {
+          for (const model of [...link.catalog.models]) {
+            if (signal?.aborted || link.closed) break
+            if (link.hasObservedModelEfforts(model.id)) continue
+            try {
+              await link.setConfigOption(discovery.sessionId, modelOptionId, model.id, signal)
+            } catch (err) {
+              this.ctx.logger?.debug?.(
+                `[agy-acp] model effort probe skipped for ${model.id}: ${err instanceof Error ? err.message : String(err)}`,
+              )
+            }
+          }
+        }
+        if (link.catalog.models.length > 0) {
+          this.discoveredLinkIdentity = link.identity
+        }
+        return link.catalog.models
+      } finally {
+        if (link.supportsCloseSession) await link.closeSession(discovery.sessionId, signal).catch(() => {})
+      }
+    })()
+
+    this.discoveryPromise = run
+    try {
+      return await run
+    } finally {
+      if (this.discoveryPromise === run) this.discoveryPromise = undefined
+    }
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
-    // A connect in flight closes itself once it observes `disposed`; wait for it before returning.
+    // A connect or discovery pass in flight closes itself once it observes `disposed`.
     await this.connectPromise?.catch(() => {})
+    await this.discoveryPromise?.catch(() => {})
+    this.discoveredLinkIdentity = undefined
     const link = this.mainLink
     this.mainLink = undefined
     if (link) {

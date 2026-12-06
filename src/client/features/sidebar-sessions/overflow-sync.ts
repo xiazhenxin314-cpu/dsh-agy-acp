@@ -51,7 +51,7 @@ function isSessionRenderedFallback(sessionId: string): boolean {
 
 function shouldHideOverflow(
   sessionIds: readonly string[],
-  byId: Readonly<Record<string, { readonly blank?: boolean } | undefined>>,
+  list: NonNullable<ReturnType<EngineStore['getSnapshot']>['sessionList']>,
   archived: ReadonlySet<string>,
   engine: ReturnType<EngineStore['getSnapshot']>,
   renderedSet: Set<string> | null,
@@ -60,11 +60,11 @@ function shouldHideOverflow(
   const isAgyMode = engine.family === 'agy-acp'
   const matchingIds: string[] = []
   for (const id of sessionIds) {
-    const row = byId[id]
+    const row = list.byId[id as keyof typeof list.byId]
     if (!row || row.blank || archived.has(id)) continue
     // Same authoritative view the row badge renders, so a row can never be
     // filtered by one source while its icon shows the other.
-    const isAgySession = sessionEngineFamily(engine, String(id)) === AGY_PROVIDER_ID
+    const isAgySession = sessionEngineFamily(engine, id, list) === AGY_PROVIDER_ID
     if ((isAgyMode && isAgySession) || (!isAgyMode && !isAgySession)) {
       matchingIds.push(id)
     }
@@ -118,12 +118,7 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
           subscribe?: (fn: () => void) => () => void
         }
       }
-      const sessions = scope.sessions as {
-        list?: {
-          getSnapshot: () => { byId: Readonly<Record<string, { readonly blank?: boolean } | undefined>> }
-          subscribe?: (fn: () => void) => () => void
-        }
-      }
+      const sessions = scope.sessions
       const style = document.createElement('style')
       style.setAttribute('data-plugin-css', OVERFLOW_STYLE_ID)
       style.textContent = ''
@@ -150,7 +145,7 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
         // of falling back to a document-wide observer.
         ensureObserver()
         const snap = engine.getSnapshot()
-        if (snap.status?.filterSidebarByEngine === false) {
+        if (snap.status?.filterSidebarByEngine !== true) {
           if (style.textContent !== '') style.textContent = ''
           return
         }
@@ -165,13 +160,13 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
 
         for (const ws of wsSnap.items) {
           for (const id of ws.sessionIds) accounted.add(id)
-          if (shouldHideOverflow(ws.sessionIds, sessSnap.byId, archived, snap, renderedSet, canQueryDom)) {
+          if (shouldHideOverflow(ws.sessionIds, sessSnap, archived, snap, renderedSet, canQueryDom)) {
             rules.push(`[data-row-key="overflow:${escapeAttr(ws.workspaceId)}"] { display: none !important; }`)
           }
         }
 
         const ungroupedIds = Object.keys(sessSnap.byId).filter(id => !accounted.has(id))
-        if (shouldHideOverflow(ungroupedIds, sessSnap.byId, archived, snap, renderedSet, canQueryDom)) {
+        if (shouldHideOverflow(ungroupedIds, sessSnap, archived, snap, renderedSet, canQueryDom)) {
           rules.push('[data-row-key="overflow:"] { display: none !important; }')
           rules.push('[data-row-key="overflow:ungrouped"] { display: none !important; }')
         }
@@ -194,9 +189,9 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
         scheduleCoalesced()
       }
 
+      // EngineStore already publishes list updates; do not scan the DOM twice for one push.
       const unsubEngine = engine.subscribe(onStoreChange)
       const unsubWs = workspaces.list?.subscribe?.(onStoreChange)
-      const unsubSess = sessions.list?.subscribe?.(onStoreChange)
 
       sync()
 
@@ -205,7 +200,6 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
         if (scheduled !== undefined) clearTimeout(scheduled)
         unsubEngine()
         unsubWs?.()
-        unsubSess?.()
         observer?.disconnect()
         style.remove()
       }

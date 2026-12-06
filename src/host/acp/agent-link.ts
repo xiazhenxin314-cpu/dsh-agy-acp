@@ -46,6 +46,7 @@ import {
   setLastObservedCommands,
   type AcpCatalogState,
   type AgyTierInfo,
+  type ObservedModelEffort,
   type SessionCallbacks,
   type SessionOpenOptions,
 } from './agent-link-helpers.js'
@@ -62,6 +63,7 @@ export {
   subscribeObservedAgyTier,
   type AcpCatalogState,
   type AgyTierInfo,
+  type ObservedModelEffort,
   type SessionCallbacks,
   type SessionOpenOptions,
 } from './agent-link-helpers.js'
@@ -72,6 +74,7 @@ export class AcpAgentLink {
   private readonly sessionModes = new Map<string, AcpSessionMode>()
   private readonly sessionAvailableModes = new Map<string, readonly AcpSessionMode[]>()
   private readonly observedContextWindows = new Map<string, number>()
+  private readonly observedModelEfforts = new Map<string, ObservedModelEffort>()
   private cachedAvailableCommands: readonly AgyAvailableCommand[] = []
   private readonly connection: ClientConnection
   private initResponse: InitializeResponse | undefined
@@ -187,6 +190,10 @@ export class AcpAgentLink {
     return this.sessionAvailableModes.get(acpSessionId) ?? [...ACP_SESSION_MODES]
   }
 
+  hasObservedModelEfforts(modelId: string): boolean {
+    return this.observedModelEfforts.has(modelId)
+  }
+
   updateModelContextWindow(modelId: string, size: number): void {
     if (!modelId || !Number.isFinite(size) || size <= 0) return
     const normalized = Math.floor(size)
@@ -286,10 +293,19 @@ export class AcpAgentLink {
       }
     }
 
-    const next = extractCatalogFromConfigOptions(configOptions, this.observedContextWindows)
+    const next = extractCatalogFromConfigOptions(
+      configOptions,
+      this.observedContextWindows,
+      this.observedModelEfforts,
+    )
     if (next.models.length > 0) {
-      this.catalogState = next
-      this.onCatalogUpdate?.(next)
+      this.catalogState = {
+        models: next.models,
+        modelOptionId: next.modelOptionId ?? this.catalogState.modelOptionId,
+        thoughtOptionId: next.thoughtOptionId ?? this.catalogState.thoughtOptionId,
+        modeOptionId: next.modeOptionId ?? this.catalogState.modeOptionId,
+      }
+      this.onCatalogUpdate?.(this.catalogState)
     } else if (next.modeOptionId !== null || next.thoughtOptionId !== null || next.modelOptionId !== null) {
       this.catalogState = {
         ...this.catalogState,

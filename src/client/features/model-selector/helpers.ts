@@ -1,22 +1,57 @@
 /**
- * Pure selection, context-badge, and popover-coordinate helpers for AgyModelPicker.
+ * Pure selection, grouping, search, and popover-coordinate helpers for AgyModelPicker.
  *
  * @module client/features/model-selector/helpers
  */
 import type { AgyAdvertisedModel } from '../../../shared/contracts.js'
 
-export function formatContextBadge(tokens: number): string {
-  if (tokens >= 1_000_000) {
-    const millions = Math.round((tokens / 1_048_576) * 10) / 10
-    return `${millions === 1 ? '1' : millions}M`
+export interface AgyModelGroup {
+  readonly id: string
+  readonly label: string
+  readonly models: readonly AgyAdvertisedModel[]
+}
+
+const GROUP_ORDER: ReadonlyArray<{ readonly id: string; readonly label: string }> = [
+  { id: 'gemini', label: 'Gemini' },
+  { id: 'orchestrator', label: 'Orchestrator' },
+  { id: 'claude', label: 'Claude' },
+  { id: 'antigravity', label: 'Antigravity' },
+]
+
+export function classifyAgyModelGroup(model: AgyAdvertisedModel): string {
+  const id = model.id.toLowerCase()
+  const name = model.name.toLowerCase()
+  if (id.includes('orchestrator') || name.includes('orchestrator')) return 'orchestrator'
+  if (id.startsWith('gemini') || name.startsWith('gemini')) return 'gemini'
+  if (id.startsWith('claude') || name.startsWith('claude')) return 'claude'
+  return 'antigravity'
+}
+
+export function groupAgyModels(models: readonly AgyAdvertisedModel[]): readonly AgyModelGroup[] {
+  const buckets = new Map<string, AgyAdvertisedModel[]>()
+  for (const model of models) {
+    const groupId = classifyAgyModelGroup(model)
+    let list = buckets.get(groupId)
+    if (!list) {
+      list = []
+      buckets.set(groupId, list)
+    }
+    list.push(model)
   }
-  return `${Math.max(1, Math.round(tokens / 1000))}K`
+  const out: AgyModelGroup[] = []
+  for (const spec of GROUP_ORDER) {
+    const list = buckets.get(spec.id)
+    if (list && list.length > 0) {
+      out.push({ id: spec.id, label: spec.label, models: list })
+    }
+  }
+  return out
 }
 
 export function resolveNextEffort(model: AgyAdvertisedModel, currentEffortId?: string): string | undefined {
   if (model.efforts.length === 0) return undefined
-  if (model.defaultEffort && model.efforts.some(e => e.id === model.defaultEffort)) return model.defaultEffort
-  if (currentEffortId && model.efforts.some(e => e.id === currentEffortId)) return currentEffortId
+  if (model.defaultEffort && model.efforts.some((e) => e.id === model.defaultEffort)) return model.defaultEffort
+  if (currentEffortId && model.efforts.some((e) => e.id === currentEffortId)) return currentEffortId
   return model.efforts[0]?.id
 }
 
@@ -26,10 +61,10 @@ export function resolveActiveModelAndEffort(
   modelId: string | undefined,
   reasoningEffort: string | undefined,
 ) {
-  const activeModel = models.find(m => m.id === modelId) ?? models[0]
+  const activeModel = models.find((m) => m.id === modelId) ?? models[0]
   const efforts = activeModel?.efforts ?? []
-  const activeEffort = efforts.find(e => e.id === reasoningEffort)
-    ?? efforts.find(e => e.id === activeModel?.defaultEffort)
+  const activeEffort = efforts.find((e) => e.id === reasoningEffort)
+    ?? efforts.find((e) => e.id === activeModel?.defaultEffort)
     ?? efforts[0]
   return { activeModel, efforts, activeEffort }
 }
@@ -39,7 +74,7 @@ export function computePopoverCoords(trigger: HTMLElement): { left: number; top?
   const doc = trigger.ownerDocument?.documentElement
   const clientWidth = doc?.clientWidth || 1024
   const clientHeight = doc?.clientHeight || 768
-  const panelWidth = Math.min(320, Math.max(220, clientWidth - 24))
+  const panelWidth = Math.min(240, Math.max(200, clientWidth - 24))
   const left = Math.max(12, Math.min(rect.right - panelWidth, clientWidth - panelWidth - 12))
   const above = rect.top
   const below = clientHeight - rect.bottom
@@ -51,7 +86,7 @@ export function computePopoverCoords(trigger: HTMLElement): { left: number; top?
 export function filterAgyModels(models: readonly AgyAdvertisedModel[], query: string): readonly AgyAdvertisedModel[] {
   const q = query.trim().toLowerCase()
   if (!q) return models
-  return models.filter(m =>
+  return models.filter((m) =>
     m.name.toLowerCase().includes(q)
     || m.id.toLowerCase().includes(q)
     || (m.description?.toLowerCase().includes(q) ?? false))

@@ -76,3 +76,52 @@ export function hasUnresolvedCall(
   }
   return false
 }
+/** The recorder state and appends a failed tail needs to write its one legal close. */
+export interface FailedTailOps {
+  readonly turn: number
+  /** The step a legal `step/end` closes. */
+  readonly step: number
+  readonly session: object
+  readonly appendEvent: (type: string, data: unknown) => { seq: number }
+  readonly markStepClosed: () => void
+  readonly markTurnLeftOpen: () => void
+  readonly markEnded: () => void
+}
+
+/**
+ * Try to close a failed turn, writing only boundaries the pinned reader accepts.
+ * The caller has already decided the plan cannot be known better: this is the one
+ * attempt, and a rejected boundary leaves the tail open instead of retrying.
+ * @param input - the recorder's own bookkeeping at failure time.
+ * @param ops - the recorder's appends and its step/tail bookkeeping.
+ * @returns the plan that was attempted, or `left-open` when a boundary was rejected.
+ */
+export function closeFailedTail(input: FailedTailInput, ops: FailedTailOps): FailedTailPlan {
+  const plan = planFailedTail(input)
+  try {
+    if (plan === 'close-step-then-turn') {
+      ops.appendEvent('step/end', { turn: ops.turn, step: ops.step })
+      ops.markStepClosed()
+    }
+    if (plan === 'close-step-then-turn' || plan === 'close-turn') {
+      ops.appendEvent('turn/end', { turn: ops.turn, reason: turnAppendFailureReason() })
+    }
+    return plan
+  } catch {
+    return 'left-open'
+  }
+}
+
+/**
+ * Remember a tail that could not be closed validly, then rethrow the first failure.
+ * The session may keep an open turn until it is reloaded, so admission must refuse it.
+ * @param input - the recorder's own bookkeeping at failure time.
+ * @param ops - the recorder's appends and its step/tail bookkeeping.
+ * @returns never; the first append failure is always rethrown.
+ */
+export function abandonFailedTail(input: FailedTailInput, ops: FailedTailOps): never {
+  ops.markEnded()
+  if (input.failure === undefined) throw abandonWithoutAppendFailure(input.turnCommitted, ops.session)
+  if (closeFailedTail(input, ops) === 'left-open') ops.markTurnLeftOpen()
+  throw input.failure.error
+}

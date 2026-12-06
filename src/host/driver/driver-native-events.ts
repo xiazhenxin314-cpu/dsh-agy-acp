@@ -57,20 +57,39 @@ export function emitAgentSafe<K extends AgentSubjectEvent>(
 }
 
 /**
+ * The accounting placeholder one live ACP step carries.
+ *
+ * ACP reports usage once, on the prompt response, so a step committed while the turn
+ * is still running has no per-step counters of its own. It therefore accounts zero
+ * here and the turn's single accounting message carries the authoritative totals
+ * once. The zero buckets are safe: the native derivation discloses an optional
+ * bucket only when every attempt reports it, so an accounting message that does not
+ * report a bucket keeps it unknown instead of letting these zeros claim it.
+ */
+export const ZERO_STEP_USAGE: TokenUsage = Object.freeze({
+  inputTokens: 0,
+  outputTokens: 0,
+  totalTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  reasoningTokens: 0,
+})
+
+/**
  * Convert one parsed ACP prompt usage into the durable DSH token accounting.
- * ACP reports context occupancy plus optional counters; every counter is clamped to
- * a non-negative integer, and only nonzero cache/reasoning counters are carried.
+ * Only buckets the peer actually reported are carried: an absent cache or reasoning
+ * counter stays unknown rather than becoming a claimed zero.
  * @param parsed - usage parsed from the prompt response.
- * @returns the usage recorded on the assistant message.
+ * @returns the usage recorded on the turn's accounting assistant message.
  */
 export function turnUsageFromParsed(parsed: AcpParsedTurnUsage): TokenUsage {
   return {
-    inputTokens: Math.max(0, Math.floor(parsed.inputTokens)),
-    outputTokens: Math.max(0, Math.floor(parsed.outputTokens)),
-    ...(parsed.cachedReadTokens > 0 ? { cacheReadTokens: Math.floor(parsed.cachedReadTokens) } : {}),
-    ...(parsed.cachedWriteTokens > 0 ? { cacheWriteTokens: Math.floor(parsed.cachedWriteTokens) } : {}),
-    ...(parsed.thoughtTokens > 0 ? { reasoningTokens: Math.floor(parsed.thoughtTokens) } : {}),
-    totalTokens: Math.max(0, Math.floor(parsed.totalTokens)),
+    inputTokens: parsed.inputTokens,
+    outputTokens: parsed.outputTokens,
+    totalTokens: parsed.totalTokens,
+    ...(parsed.cachedReadTokens === undefined ? {} : { cacheReadTokens: parsed.cachedReadTokens }),
+    ...(parsed.cachedWriteTokens === undefined ? {} : { cacheWriteTokens: parsed.cachedWriteTokens }),
+    ...(parsed.thoughtTokens === undefined ? {} : { reasoningTokens: parsed.thoughtTokens }),
   }
 }
 

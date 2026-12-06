@@ -4,9 +4,8 @@
  * The engine toggle, the composer indicator, the AGY model picker and the
  * sidebar badges/overflow filter all derive their family, lock and model here,
  * so an optimistic overlay can never disagree with a second source during the
- * optimistic window. The raw `agyAcpRuntime` projection reaches the view only
- * through the EngineStore snapshot; consumers use it as a fallback only until
- * that snapshot is bound to their session.
+ * optimistic window. For other sessions a retained projection or pushed list
+ * summary is authoritative; the status cache is only a fallback.
  *
  * @module client/features/engine-toggle/view
  */
@@ -37,12 +36,15 @@ export interface EngineSessionView {
   readonly errorSource?: 'switch' | 'model'
 }
 
-/** Durable classification of a session this store snapshot does not own. */
-export function isAgySessionId(snapshot: EngineSnapshot, sessionId: SessionId | undefined): boolean {
-  return sessionId !== undefined && snapshot.agySessionIds.has(String(sessionId))
+/** A retained projection may be newer than its summary; both beat the HTTP cache. */
+function listRuntime(list: EngineSnapshot['sessionList'], id: SessionId) {
+  const live = list?.projectionsBySession?.[id]?.values.agyAcpRuntime
+  if (live?.family === AGY_PROVIDER_ID || live?.family === 'dsh') return live
+  const summary = list?.byId[id]?.projectionValues?.agyAcpRuntime
+  if (summary?.family === AGY_PROVIDER_ID || summary?.family === 'dsh') return summary
 }
 
-export function engineSessionView(snapshot: EngineSnapshot, sessionId?: SessionId): EngineSessionView {
+export function engineSessionView(snapshot: EngineSnapshot, sessionId?: SessionId, list = snapshot.sessionList): EngineSessionView {
   const overlay = snapshot.optimistic
   const overlaid = sessionId !== undefined && overlay?.sessionId === sessionId
   const switching = Boolean(snapshot.switching && (sessionId === undefined
@@ -71,26 +73,29 @@ export function engineSessionView(snapshot: EngineSnapshot, sessionId?: SessionI
       optimistic: true,
     }
   }
+  const projected = sessionId === undefined ? undefined : listRuntime(list, sessionId)
   if (sessionId === undefined || snapshot.sessionId !== sessionId) {
+    const isDurableAgy = sessionId !== undefined && snapshot.agySessionIds.has(String(sessionId))
     return {
       ...shared,
       bound: false,
-      family: isAgySessionId(snapshot, sessionId) ? AGY_PROVIDER_ID : 'dsh',
-      locked: false,
-      strict: false,
-      source: 'status',
+      family: projected?.family ?? (isDurableAgy ? AGY_PROVIDER_ID : 'dsh'),
+      locked: projected?.locked === true,
+      strict: projected?.strictSingleModelLock === true,
+      source: projected ? 'host' : 'status',
       optimistic: false,
     }
   }
-  const runtime = snapshot.runtime
-  const agy = snapshot.family === AGY_PROVIDER_ID
+  const runtime = snapshot.runtime ?? projected
+  const family = snapshot.runtime?.family ?? projected?.family ?? snapshot.family
+  const agy = family === AGY_PROVIDER_ID
   const selection = agy ? snapshot.status?.defaultAgySelection : snapshot.status?.defaultDshSelection
   const model = (agy ? runtime?.lockedModel : undefined) ?? selection?.model ?? undefined
   const reasoningEffort = (agy ? runtime?.reasoningEffort : undefined) ?? selection?.reasoningEffort ?? undefined
   return {
     ...shared,
     bound: true,
-    family: snapshot.family,
+    family,
     locked: runtime?.locked === true,
     strict: runtime?.strictSingleModelLock === true,
     provider: agy ? AGY_PROVIDER_ID : selection?.provider,
@@ -102,6 +107,6 @@ export function engineSessionView(snapshot: EngineSnapshot, sessionId?: SessionI
 }
 
 /** Family of any sidebar row: the live/optimistic view wins for its own session. */
-export function sessionEngineFamily(snapshot: EngineSnapshot, sessionId: string): RuntimeFamily {
-  return engineSessionView(snapshot, sessionId as SessionId).family
+export function sessionEngineFamily(snapshot: EngineSnapshot, sessionId: string, list?: EngineSnapshot['sessionList']): RuntimeFamily {
+  return engineSessionView(snapshot, sessionId as SessionId, list).family
 }
