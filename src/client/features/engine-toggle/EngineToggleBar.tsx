@@ -62,12 +62,10 @@ export function EngineToggleBar({ sessionId, wide, engine, themes, useDocumentPo
           <span className="agy-acp-engine-track" aria-hidden="true"><span className="agy-acp-engine-thumb" /></span>
           <span className="agy-acp-engine-caption" aria-hidden="true">
             <EngineMark agy={agy} size={17} />
-            {locked && <LockIcon />}
           </span>
         </> : <>
           <EngineMark agy={agy} size={19} />
           <span className="agy-acp-engine-dot" aria-hidden="true" />
-          {locked && <span className="agy-acp-rail-lock"><LockIcon /></span>}
         </>}
       </button>
     </div>
