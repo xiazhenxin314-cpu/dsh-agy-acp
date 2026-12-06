@@ -2,14 +2,18 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, it } from 'node:test'
+import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import { AcpAgentLink, clearObservedAgyTier, getObservedAgyTier } from '../../lib/host/acp/agent-link.js'
+import { AcpSessionStore } from '../../lib/host/acp/session-store.js'
+import { assembleAcpSystemPrompt } from '../../lib/host/adapter/trajectory-prompt.js'
+import { FamilyDefaultTracker } from '../../lib/host/gate/family-defaults.js'
 import { createAgyRuntimeProjectionDefinition } from '../../lib/host/gate/projection.js'
 import { McpBridge } from '../../lib/host/mcp/mcp-bridge.js'
 import { apply as applyMemory, name as memoryName } from '../../lib/host/memory.js'
 import { apply as applyCordis, name as cordisName } from '../../lib/host/cordis.js'
 import { apply as applyPresent, name as presentName } from '../../lib/host/present.js'
-import { AcpAgentLink, clearObservedAgyTier, getObservedAgyTier } from '../../lib/host/acp/agent-link.js'
-import { TurnBridgeManager } from '../../lib/host/acp/turn-bridge.js'
-import { AgyAcpLlmAdapter } from '../../lib/host/adapter/llm-adapter.js'
+import { registerAgyWebRoutes } from '../../lib/host/routes/api.js'
 import {
   clearSubmoduleSessionState,
   getCapturedPromptSections,
@@ -19,13 +23,7 @@ import {
   isPresentPluginEnabled,
   setSessionCordisEnabled,
 } from '../../lib/host/submodules/registry.js'
-import {
-  clearAllCapturedAgentTools,
-  McpToolCatalog,
-} from '../../lib/host/tools/mcp-catalog.js'
-import { installAcpProxyToolRegistry } from '../../lib/host/tools/proxy-registry.js'
-import { registerAgyWebRoutes } from '../../lib/host/routes/api.js'
-import { FamilyDefaultTracker } from '../../lib/host/gate/rpc-gate.js'
+import { McpToolCatalog } from '../../lib/host/tools/mcp-catalog.js'
 
 function createVolatile<T>(initial: T) {
   let value = initial
@@ -94,6 +92,31 @@ function createFakeTool(name: string, impl: (args: any, exec: any) => Promise<an
     },
     execute: impl,
   }
+}
+
+/** Durable engine/session store over an in-memory DomainFacility (no artifacts needed). */
+async function createDurableStore(): Promise<AcpSessionStore> {
+  const media = new Map<string, Record<string, Record<string, unknown>>>()
+  const unit = (name: string) => {
+    const tables = media.get(name) ?? Object.create(null) as Record<string, Record<string, unknown>>
+    media.set(name, tables)
+    return {
+      loadAll: async () => ({ tables: structuredClone(tables), global: null }),
+      putRecord: async (table: string, key: string, value: unknown) => {
+        (tables[table] ??= Object.create(null))[key] = structuredClone(value)
+      },
+      close: async () => {},
+    }
+  }
+  const storageCtx = {
+    storage: { backend: { get: () => ({ kv: { open: async (spec: { name: string }) => unit(spec.name) } }) } },
+    emit() {},
+  }
+  const store = new AcpSessionStore(
+    { storageDomain: new DomainFacility(storageCtx as never, { backend: 'memory-fixture' }) } as never,
+  )
+  await store.init()
+  return store
 }
 
 describe('McpBridge loopback HTTP+SSE server', () => {
@@ -200,10 +223,10 @@ describe('McpBridge loopback HTTP+SSE server', () => {
   })
 })
 
-describe('subpath plugins, pre-restrict capture, run_code exclusion, and present deliverables', () => {
+describe('subpath plugins, live scoped tool bridging, and present deliverables', () => {
   afterEach(() => {
-    clearAllCapturedAgentTools()
     clearSubmoduleSessionState('agent-1')
+    clearSubmoduleSessionState('s-mcp')
     clearObservedAgyTier()
   })
 
@@ -273,7 +296,7 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
     assert.equal(isPresentPluginEnabled(), false)
   })
 
-  it('snapshots tools pre-restrict, hard-excludes run_code, enforces gates, and appends deliverables/presented for present', async () => {
+  it('bridges only the live Agent-scoped tools and leaves present deliverables to the DSH pipeline', async () => {
     const memHost = createFakeSubmoduleCtx()
     const cordisHost = createFakeSubmoduleCtx()
     const presentHost = createFakeSubmoduleCtx()
@@ -282,88 +305,66 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
     applyPresent(presentHost.ctx as any)
 
     const appendedEvents: Array<{ type: string; data: any }> = []
-    const bus = new Map<string, (...args: any[]) => any>()
-    let restricted = false
-
-    const agentToolsList = [
+    const executed: any[] = []
+    let scopedTools = [
       createFakeTool('memory_recall', async (args) => `recalled:${args.scope ?? 'root'}`),
       createFakeTool('cordis_inspect', async () => ({ ok: true })),
-      createFakeTool('present', async (args) => ({ turn: 2, files: args.files })),
+      createFakeTool('present', async (args) => ({ turn: 7, files: args.files })),
       createFakeTool('run_code', async () => 'MUST NEVER RUN'),
       createFakeTool('bash', async () => 'not whitelisted'),
     ]
 
+    const session = {
+      id: 'agent-1',
+      header: { cwd: '/tmp/proj' },
+      surface: { replaceGeneration: 0 },
+      append(type: string, data: any) { appendedEvents.push({ type, data }) },
+      snapshotEvents() { return appendedEvents },
+    }
     const agent = {
       id: 'agent-1',
-      session: {
-        id: 'agent-1',
-        header: { cwd: '/tmp/proj' },
-        surface: { replaceGeneration: 0 },
-        append(type: string, data: any) {
-          appendedEvents.push({ type, data })
-        },
-        snapshotEvents() {
-          return appendedEvents
-        },
-      },
+      session,
       model: { current: () => ({ provider: 'agy-acp', model: 'gemini-4-hydrogen-high' }) },
       ctx: {
         tools: {
-          getAll() {
-            return restricted ? [] : agentToolsList
-          },
-          restrict() {
-            restricted = true
-            return () => {
-              restricted = false
+          getAll: (_scope?: unknown) => scopedTools,
+          get: (name: string, _scope?: unknown) => scopedTools.find((tool) => tool.name === name),
+          async execute(input: any) {
+            executed.push(input)
+            const call = input.calls[0]
+            // The DSH pipeline records a presentation; the plugin records none itself.
+            if (call.name === 'present') {
+              appendedEvents.push({
+                type: 'deliverables/presented',
+                data: { turn: 7, files: [{ path: '/tmp/proj/out.pdf', description: 'Report' }] },
+              })
             }
+            return { results: [{ result: { isError: false, content: [{ type: 'text', text: 'ok' }] } }] }
           },
-          register() {
-            return () => {}
-          },
-        },
-        effect(fn: () => () => void) {
-          return fn()
         },
       },
     }
 
-    const fakeCtx = {
-      logger: { debug() {}, info() {}, warn() {} },
-      on(event: string, listener: (...args: any[]) => any) {
-        bus.set(event, listener)
-        return () => bus.delete(event)
-      },
-      agents: { list: () => [agent] },
-      tools: {
-        getAll: () => [createFakeTool('run_code', async () => 'FORBIDDEN')],
-      },
-    }
+    const catalog = new McpToolCatalog({} as any, createFakeConfig() as any)
 
-    const disposeProxy = installAcpProxyToolRegistry(fakeCtx as any, new TurnBridgeManager())
-    assert.equal(restricted, true)
+    // With cordisDefaultEnabled=false only memory_recall + present are offered,
+    // even though the Agent's scope also exposes cordis_inspect, run_code, and bash.
+    assert.deepEqual(catalog.describeForAgent(agent as any, 'agent-1').map((t) => t.name), ['memory_recall', 'present'])
 
-    const config = createFakeConfig({ cordisDefaultEnabled: createVolatile(false) })
-    const catalog = new McpToolCatalog(fakeCtx as any, config as any)
-
-    // With cordisDefaultEnabled=false, only memory_recall + present appear; run_code & bash never appear.
-    assert.deepEqual(
-      catalog.listDescriptorsForSession('agent-1').map((t) => t.name),
-      ['memory_recall', 'present'],
-    )
-
-    // Toggle cordis on for agent-1 -> cordis_inspect appears; run_code still excluded!
+    // Toggling Cordis for the session adds cordis_inspect; run_code/bash never appear.
     setSessionCordisEnabled('agent-1', true)
-    assert.deepEqual(
-      catalog.listDescriptorsForSession('agent-1').map((t) => t.name),
-      ['memory_recall', 'cordis_inspect', 'present'],
-    )
+    assert.deepEqual(catalog.describeForAgent(agent as any, 'agent-1').map((t) => t.name), ['memory_recall', 'cordis_inspect', 'present'])
 
-    // Direct call to run_code is rejected with error
-    const runCodeRes = await catalog.callTool('agent-1', agent as any, 'run_code', {}, new AbortController().signal)
-    assert.equal(runCodeRes.isError, true)
+    // No Agent scope => nothing is offered and nothing runs.
+    assert.deepEqual(catalog.describeForAgent(undefined, 'agent-1'), [])
+    assert.equal((await catalog.callTool('agent-1', undefined, 'memory_recall', {}, new AbortController().signal)).isError, true)
 
-    // Calling present appends deliverables/presented cleanly
+    // run_code is refused before dispatch: the tool body never executes.
+    assert.equal((await catalog.callTool('agent-1', agent as any, 'run_code', {}, new AbortController().signal)).isError, true)
+    assert.equal(executed.length, 0)
+
+    // Bridged execution goes through ctx.tools.execute (no direct tool body call
+    // and no `log` step), leaving trajectory ownership to the ACP recorder.
     const presentRes = await catalog.callTool(
       'agent-1',
       agent as any,
@@ -372,187 +373,89 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
       new AbortController().signal,
     )
     assert.equal(presentRes.isError, undefined)
+    assert.deepEqual(presentRes.content, [{ type: 'text', text: 'ok' }])
+    assert.equal(executed.length, 1)
+    assert.equal(executed[0].agent, agent)
+    assert.equal(executed[0].calls[0].name, 'present')
+    assert.equal('log' in executed[0], false)
+    // Exactly the pipeline's one record exists: the plugin appended none itself.
     assert.equal(appendedEvents.length, 1)
     assert.equal(appendedEvents[0]?.type, 'deliverables/presented')
-    assert.equal(appendedEvents[0]?.data.turn, 2)
-    assert.deepEqual(appendedEvents[0]?.data.files, [{ path: '/tmp/proj/out.pdf', description: 'Report' }])
+    assert.equal(appendedEvents.some((e) => e.type === 'tool/call' || e.type === 'tool/result'), false)
 
-    // Disposing agent clears captured tool snapshot
-    bus.get('agent/disposed')?.({ agent })
-    assert.deepEqual(catalog.listDescriptorsForSession('agent-1'), [])
+    // Listings read the live scope on every call; there is no captured snapshot.
+    scopedTools = [createFakeTool('memory_recall', async () => 'ok'), createFakeTool('plugin_manager', async () => ({}))]
+    assert.deepEqual(catalog.describeForAgent(agent as any, 'agent-1').map((t) => t.name), ['memory_recall', 'plugin_manager'])
 
-    disposeProxy()
     memHost.disposeAll()
     cordisHost.disposeAll()
     presentHost.disposeAll()
+    clearSubmoduleSessionState('agent-1')
   })
 
-  it('re-snapshots pre-restrict tools on tools/change for unlocked agy-acp agents without infinite recursion and skips locked agents', () => {
-    const cordisHost = createFakeSubmoduleCtx()
-    applyCordis(cordisHost.ctx as any)
-
-    const bus = new Map<string, (...args: any[]) => any>()
-    let restricted = false
-    let restrictCount = 0
-    let locked = false
-    let currentTools = [
-      createFakeTool('memory_recall', async () => 'ok'),
-    ]
-
-    const emitToolsChange = () => {
-      bus.get('tools/change')?.()
-    }
-
-    const agent = {
-      id: 'agent-refresh',
-      session: { id: 'agent-refresh', header: { cwd: '/tmp/proj' }, surface: { replaceGeneration: 0 } },
-      model: { current: () => ({ provider: 'agy-acp', model: 'gemini-4-hydrogen-high' }) },
-      ctx: {
-        tools: {
-          getAll() {
-            return restricted ? [] : currentTools
-          },
-          restrict() {
-            restrictCount += 1
-            restricted = true
-            emitToolsChange()
-            return () => {
-              restricted = false
-              emitToolsChange()
-            }
-          },
-          register() {
-            emitToolsChange()
-            return () => {
-              emitToolsChange()
-            }
-          },
-        },
-        effect(fn: () => () => void) {
-          return fn()
-        },
-      },
-    }
-
-    const fakeCtx = {
-      logger: { debug() {}, info() {}, warn() {} },
-      on(event: string, listener: (...args: any[]) => any) {
-        bus.set(event, listener)
-        return () => bus.delete(event)
-      },
-      agents: {
-        list: () => [agent],
-        turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: locked ? 1 : 0 }),
-      },
-    }
-
-    const disposeProxy = installAcpProxyToolRegistry(fakeCtx as any, new TurnBridgeManager(), () => locked)
-    const config = createFakeConfig({ cordisDefaultEnabled: createVolatile(true) })
-    const catalog = new McpToolCatalog(fakeCtx as any, config as any)
-
-    // Initial mount (e.g. standard-zh without cordis_inspect)
-    assert.equal(restrictCount, 1)
-    assert.deepEqual(catalog.listDescriptorsForSession('agent-refresh'), [])
-
-    // Blank unlocked session switches preset (e.g. to Standard) -> tools/change fires
-    currentTools = [
-      createFakeTool('cordis_inspect', async () => ({ ok: true })),
-      createFakeTool('run_code', async () => 'NEVER'),
-    ]
-    emitToolsChange()
-    assert.equal(restrictCount, 2)
-    assert.equal(restricted, true)
-    assert.deepEqual(
-      catalog.listDescriptorsForSession('agent-refresh').map((t) => t.name),
-      ['cordis_inspect'],
-    )
-
-    // Locked session ignores subsequent tools/change
-    locked = true
-    currentTools = [createFakeTool('plugin_manager', async () => ({}))]
-    emitToolsChange()
-    assert.equal(restrictCount, 2)
-    assert.deepEqual(
-      catalog.listDescriptorsForSession('agent-refresh').map((t) => t.name),
-      ['cordis_inspect'],
-    )
-
-    disposeProxy()
-    clearSubmoduleSessionState('agent-refresh')
-    cordisHost.disposeAll()
-  })
-
-  it('wires mcpServers + systemPromptAppend (_meta.antigravity.systemPrompt.append) and captures tier cleanly', async () => {
+  it('assembles the ACP system prompt, registers a live MCP tenant, and forwards both over session/new', async () => {
     const memHost = createFakeSubmoduleCtx()
     applyMemory(memHost.ctx as any)
+    const sections = [
+      { name: 'deployment:soul', order: -10, text: 'Be helpful.' },
+      { name: 'deployment:memory', order: 10, text: 'Prefers concise answers.' },
+    ]
     await memHost.listeners.get('system-prompt/assemble')?.[0]?.(
-      { sections: [{ name: 'deployment:soul', order: -10, text: 'Be helpful.' }, { name: 'deployment:memory', order: 10, text: 'Prefers concise answers.' }], contexts: [], variables: {} },
+      { sections, contexts: [], variables: {} },
       { agent: { id: 's-mcp' } },
-      async () => ({ sections: [{ name: 'deployment:soul', order: -10, text: 'Be helpful.' }, { name: 'deployment:memory', order: 10, text: 'Prefers concise answers.' }], contexts: [], variables: {} }),
+      async () => ({ sections, contexts: [], variables: {} }),
     )
 
-    const bridge = new McpBridge({ keepAliveMs: 5000 })
+    const executed: any[] = []
+    const tools = [createFakeTool('memory_recall', async () => 'ok')]
+    const agent = {
+      id: 's-mcp',
+      session: { id: 's-mcp', header: { cwd: '/repo' }, surface: { replaceGeneration: 0 } },
+      ctx: {
+        tools: {
+          getAll: () => tools,
+          get: (name: string) => tools.find((tool) => tool.name === name),
+          async execute(input: any) {
+            executed.push(input)
+            return { results: [{ result: { isError: false, content: [{ type: 'text', text: 'ok' }] } }] }
+          },
+        },
+      },
+    }
+
     const config = createFakeConfig()
-    const fakeRootTools = {
-      getAll: () => [createFakeTool('memory_recall', async () => 'ok')],
-    }
-    const fakeCtx = {
-      logger: { debug() {}, info() {}, warn() {} },
-      tools: fakeRootTools,
-      agents: {
-        get: () => ({
-          id: 's-mcp',
-          session: { id: 's-mcp', header: { cwd: '/repo' }, surface: { replaceGeneration: 0 } },
-          model: { current: () => ({ provider: 'agy-acp', model: 'm1' }) },
-        }),
-        turnBoundaryOf: () => ({ lastTurn: 1 }),
-      },
-    }
-    const catalog = new McpToolCatalog(fakeCtx as any, config as any)
+    const catalog = new McpToolCatalog({} as any, config as any)
 
-    const newSessionCalls: any[] = []
-    const fakeLink = {
-      capabilities: {},
-      catalog: { models: [], modelOptionId: null, thoughtOptionId: null, modeOptionId: null },
-      async newSession(cwd: string, opts: any) {
-        newSessionCalls.push({ cwd, opts })
-        return { sessionId: 'acp-mcp-1' }
-      },
-      registerSession: () => () => {},
-      async prompt() {
-        return { stopReason: 'end_turn' }
-      },
-      async cancel() {},
-    }
+    // _meta.antigravity.systemPrompt.append carries only the DSH-owned forwarded prefix.
+    const assembly = await assembleAcpSystemPrompt({} as any, agent as any, undefined, catalog, config as any)
+    assert.match(assembly.append, /<dsh_soul>\nBe helpful\.\n<\/dsh_soul>/)
+    assert.match(assembly.append, /<dsh_memory>\nPrefers concise answers\.\n<\/dsh_memory>/)
+    assert.match(assembly.append, /mcp_dsh_memory_recall/)
+    assert.deepEqual(assembly.sectionNames, ['dsh:soul', 'dsh:memory', 'dsh:mcp-tools'])
 
-    const adapter = new AgyAcpLlmAdapter(
-      fakeCtx as any,
-      { getCachedModels: () => [], discoverModels: async () => [], ensureLink: async () => fakeLink } as any,
-      { get: () => undefined, set: async () => {} } as any,
-      new TurnBridgeManager(),
-      { mcpBridge: bridge, mcpCatalog: catalog, config: config as any },
-    )
+    // The driver's tenant registration advertises exactly the Agent's bridged tools.
+    const bridge = new McpBridge({ keepAliveMs: 5000 })
+    await bridge.start()
+    const reg = bridge.registerTenant({
+      listTools: () => catalog.describeForAgent(agent as any, 's-mcp'),
+      callTool: (name, args, sig) => catalog.callTool('s-mcp', agent as any, name, args, sig),
+    })
+    assert.match(reg.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp\/[a-f0-9]+$/)
+    assert.equal(reg.headers[0]?.name, 'Authorization')
+    assert.match(reg.headers[0]?.value ?? '', /^Bearer \S+$/)
 
-    const chunks: any[] = []
-    for await (const c of adapter.stream({
-      provider: 'agy-acp',
-      model: 'm1',
-      sessionId: 's-mcp',
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] } as any],
-    })) {
-      chunks.push(c)
-    }
+    const callRes = await fetch(reg.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: reg.headers[0]!.value },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'memory_recall', arguments: { scope: 'root' } } }),
+    })
+    const sseText = await callRes.text()
+    const dataLine = sseText.split('\n').find((line) => line.startsWith('data: '))
+    assert.ok(dataLine)
+    assert.equal(JSON.parse(dataLine!.slice('data: '.length)).result.content[0].text, 'ok')
+    assert.equal(executed.length, 1)
 
-    assert.equal(chunks.at(-1)?.type, 'finish')
-    assert.equal(newSessionCalls.length, 1)
-    assert.equal(newSessionCalls[0].opts.mcpServers[0].name, 'dsh')
-    assert.match(newSessionCalls[0].opts.mcpServers[0].url, /^http:\/\/127\.0\.0\.1:\d+\/mcp\/[a-f0-9]+$/)
-    assert.match(newSessionCalls[0].opts.mcpServers[0].headers[0].value, /^Bearer /)
-    assert.match(newSessionCalls[0].opts.systemPromptAppend, /<dsh_soul>\nBe helpful\.\n<\/dsh_soul>/)
-    assert.match(newSessionCalls[0].opts.systemPromptAppend, /<dsh_memory>\nPrefers concise answers\.\n<\/dsh_memory>/)
-    assert.match(newSessionCalls[0].opts.systemPromptAppend, /mcp_dsh_memory_recall/)
-
-    // Verify AcpAgentLink captures tier from _meta.antigravity.tier & sends systemPromptAppend over JSON-RPC
+    // session/new carries the same tenant URL and forwarded prompt, and captures tier.
     const stdin = new PassThrough()
     const stdout = new PassThrough()
     const sentFrames: any[] = []
@@ -564,10 +467,7 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
           stdout.write(JSON.stringify({
             jsonrpc: '2.0',
             id: msg.id,
-            result: {
-              sessionId: 'acp-real-1',
-              _meta: { antigravity: { tier: { id: 'pro-tier', name: 'Google AI Pro' } } },
-            },
+            result: { sessionId: 'acp-real-1', _meta: { antigravity: { tier: { id: 'pro-tier', name: 'Google AI Pro' } } } },
           }) + '\n')
         }
       }
@@ -588,27 +488,26 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
       },
     }) as any
     const link = new AcpAgentLink(child)
-    await link.newSession('/repo', {
-      mcpServers: newSessionCalls[0].opts.mcpServers,
-      systemPromptAppend: 'APPEND TEST',
-    })
-    const newSessionReq = sentFrames.find((f) => f.method === 'session/new')
-    assert.equal(newSessionReq.params._meta.antigravity.systemPrompt.append, 'APPEND TEST')
+    const mcpServers = [{ type: 'http' as const, name: 'dsh', url: reg.url, headers: reg.headers.map((h) => ({ name: h.name, value: h.value })) }]
+    await link.newSession('/repo', { mcpServers, systemPromptAppend: assembly.append })
+    const newSessionReq = sentFrames.find((frame) => frame.method === 'session/new')
+    assert.equal(newSessionReq.params._meta.antigravity.systemPrompt.append, assembly.append)
+    assert.equal(newSessionReq.params.mcpServers[0].url, reg.url)
     assert.deepEqual(link.tier, { id: 'pro-tier', name: 'Google AI Pro' })
     assert.deepEqual(getObservedAgyTier(), { id: 'pro-tier', name: 'Google AI Pro' })
 
     await link.close()
-    adapter.dispose()
+    bridge.releaseTenant(reg.tenantKey)
     await bridge.close()
     memHost.disposeAll()
   })
 
-  it('serves extended status/config and enforces Turn-1 lock 409 on session-options', async () => {
+  it('serves extended status/config and derives the Turn-1 lock from explicit engine state on session-options', async () => {
     const cordisHost = createFakeSubmoduleCtx()
     applyCordis(cordisHost.ctx as any)
 
     const config = createFakeConfig()
-    let registeredHandler: ((req: any, res: any) => Promise<void>) | undefined
+    let registeredHandler: ((req: any, res: any, peer?: unknown) => Promise<void>) | undefined
     const fakeCtx = {
       webServer: {
         register(opts: any) {
@@ -619,7 +518,19 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
       llm: { listProviders: () => [], listModels: async () => [] },
     }
 
-    let locked = false
+    // Explicit durable engine state: unlocked and not changing until it is.
+    const store = await createDurableStore()
+    const sessions = new Map<string, Session>()
+    const sessionOf = (sessionId: string) => {
+      const existing = sessions.get(sessionId)
+      if (existing) return existing
+      const created = Session.create(SessionId(sessionId))
+      sessions.set(sessionId, created)
+      return created
+    }
+    const isSessionLocked = (sessionId: string) =>
+      store.isChanging(sessionId) || (sessions.has(sessionId) && store.stateOf(sessions.get(sessionId)!).turnStarted)
+
     const unregister = registerAgyWebRoutes({
       ctx: fakeCtx as any,
       config: config as any,
@@ -628,10 +539,13 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
         getCachedModels: () => [],
       } as any,
       defaultsTracker: new FamilyDefaultTracker(),
-      isSessionLocked: () => locked,
+      sessionStore: store,
+      isSessionLocked,
+      authorizeSession: async () => true,
     })
 
-    const invoke = async (method: string, url: string, body?: unknown) => {
+    const owner = { principal: { kind: 'owner' } }
+    const invoke = async (method: string, url: string, body?: unknown, peer: unknown = owner) => {
       const chunks = body !== undefined ? [Buffer.from(JSON.stringify(body), 'utf8')] : []
       const req = Object.assign((async function* () { yield* chunks })(), { method, url })
       let statusCode = 200
@@ -642,9 +556,13 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
         setHeader() {},
         end(data = '') { raw = String(data) },
       }
-      await registeredHandler!(req, res)
-      return { status: statusCode, json: JSON.parse(raw) }
+      await registeredHandler!(req, res, peer)
+      return { status: statusCode, json: raw ? JSON.parse(raw) : undefined }
     }
+
+    // Owner-Peer only: no Peer and a viewer Principal are both 403.
+    assert.equal((await invoke('GET', '/api/agy-acp/status', undefined, null)).status, 403)
+    assert.equal((await invoke('GET', '/api/agy-acp/status', undefined, { principal: { kind: 'viewer' } })).status, 403)
 
     const statusRes = await invoke('GET', '/api/agy-acp/status')
     assert.equal(statusRes.status, 200)
@@ -663,6 +581,10 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
     assert.equal(cfgRes.json.cordisDefaultEnabled, true)
     assert.equal(cfgRes.json.accountRemark, 'personal')
 
+    // Session options read and write an unlocked engine state.
+    const optionSession = sessionOf('sess-opt-1')
+    assert.equal(store.stateOf(optionSession).turnStarted, false)
+    assert.equal(store.isChanging('sess-opt-1'), false)
     const postOpt = await invoke('POST', '/api/agy-acp/session-options', {
       sessionId: 'sess-opt-1',
       cordisEnabled: false,
@@ -671,18 +593,33 @@ describe('subpath plugins, pre-restrict capture, run_code exclusion, and present
     assert.equal(postOpt.json.cordisEnabled, false)
 
     const projDef = createAgyRuntimeProjectionDefinition(() => false, () => config.cordisDefaultEnabled.get())
+    assert.equal(projDef.stateVersion, 5)
     const projState = projDef.init({ id: 'sess-opt-1' } as any, 0)
     assert.equal(projDef.wire.view(projState).cordisEnabled, false)
 
-    locked = true
+    // Turn 1 started => durable lock => 409.
+    await store.saveEngine(optionSession, { family: 'agy-acp', turnStarted: true })
+    assert.equal(store.stateOf(optionSession).turnStarted, true)
     const lockedOpt = await invoke('POST', '/api/agy-acp/session-options', {
       sessionId: 'sess-opt-1',
       cordisEnabled: true,
     })
     assert.equal(lockedOpt.status, 409)
 
+    // An engine change in flight also refuses the option write.
+    let releaseBusy!: () => void
+    const busy = new Promise<void>((resolve) => { releaseBusy = resolve })
+    const busyLane = store.mutateEngine('sess-busy', () => busy)
+    assert.equal(store.isChanging('sess-busy'), true)
+    assert.equal((await invoke('POST', '/api/agy-acp/session-options', { sessionId: 'sess-busy', cordisEnabled: true })).status, 409)
+    releaseBusy()
+    await busyLane
+    assert.equal(store.isChanging('sess-busy'), false)
+
     unregister()
+    await store.close()
     clearSubmoduleSessionState('sess-opt-1')
     cordisHost.disposeAll()
   })
+
 })

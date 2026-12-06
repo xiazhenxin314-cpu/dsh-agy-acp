@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Session, type SessionId } from '@deepseek-ai/dsh-session'
-import { InFlightAcpTurn } from '../../lib/host/acp/turn-bridge.js'
+import { createAcpTurnRecorder } from '../../lib/host/driver/driver-stream.js'
+import { FamilyDefaultTracker } from '../../lib/host/gate/family-defaults.js'
 import { registerAgyWebRoutes } from '../../lib/host/routes/api.js'
 import { getSubmodulesStatus, isTelemetryPluginEnabled } from '../../lib/host/submodules/registry.js'
 import { apply as applyTelemetry, name as telemetryName } from '../../lib/host/telemetry.js'
@@ -22,7 +24,33 @@ import {
   GEMINI_CONTEXT_WINDOW,
 } from '../../lib/shared/constants.js'
 
-describe('Module 2: Telemetry projection, TurnBridge usage isolation, and ./telemetry subpath', () => {
+const prompt = (text: string) => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+
+/** Native v3 turn recorder over a real Session: the ACP turn telemetry producer. */
+function createRecorderHarness(sessionId: string, modelId: string) {
+  const session = Session.create(brandString<SessionId>(sessionId))
+  const frames: Array<{ type: string }> = []
+  const agent = {
+    id: sessionId,
+    session,
+    ctx: { emit: (_name: string, payload: { frame: { type: string } }) => frames.push(payload.frame) },
+  }
+  let revision = 0
+  let attempt = 0
+  const recorder = createAcpTurnRecorder({
+    ctx: { logger: { warn() {} } },
+    agent,
+    session,
+    dshSessionId: sessionId,
+    turn: 1,
+    modelId,
+    nextRevision: () => { revision += 1; return revision },
+    nextAttempt: () => { attempt += 1; return attempt },
+  } as never)
+  return { session, recorder, frames }
+}
+
+describe('Module 2: Telemetry projection, ACP recorder usage accounting, and ./telemetry subpath', () => {
   afterEach(() => {
     clearLiveAgyTelemetry('tel-sess-1')
     clearLiveAgyTelemetry('tel-sess-k1')
@@ -38,108 +66,68 @@ describe('Module 2: Telemetry projection, TurnBridge usage isolation, and ./tele
     assert.equal(contextWindowForAgyModel(null), DEFAULT_CONTEXT_WINDOW)
   })
 
-  it('emits ZERO StreamChunk { type: "usage" } on both K=1 and K>=2 turns while recording usage_update + PromptResponse.usage', async () => {
+  it('records ACP occupancy as live context plus durable turn telemetry — never a streamed usage chunk', () => {
     // K=1 turn
-    const contextEvents: Array<{ used: number; size: number }> = []
-    const completedK1: any[] = []
-    const turn1 = new InFlightAcpTurn(
-      'tel-sess-k1',
-      1,
-      'acp-tel-1',
-      async () => {},
-      {
-        modelId: 'gemini-4-hydrogen-high',
-        onContextUsage: (info) => contextEvents.push(info),
-        onTurnCompleteUsage: (info) => completedK1.push(info),
-      },
-    )
-
-    turn1.onUpdate({
-      sessionUpdate: 'usage_update',
-      used: 42_000,
-      size: 1_048_576,
-    } as any)
-    turn1.onUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'think' } })
-    turn1.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello' } })
-    turn1.onPromptComplete({
+    const k1 = createRecorderHarness('tel-sess-k1', 'gemini-4-hydrogen-high')
+    k1.recorder.startTurn(prompt('first turn'))
+    k1.recorder.handleUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'think' } } as any)
+    k1.recorder.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello' } } as any)
+    k1.recorder.handleUpdate({ sessionUpdate: 'usage_update', used: 42_000, size: 1_048_576 } as any)
+    k1.recorder.completeTurn({
       stopReason: 'end_turn',
-      usage: {
-        inputTokens: 1_200,
-        outputTokens: 350,
-        cachedReadTokens: 800,
-        cachedWriteTokens: 100,
-        thoughtTokens: 50,
-        totalTokens: 2_450,
-      },
+      usage: { inputTokens: 1_200, outputTokens: 350, cachedReadTokens: 800, cachedWriteTokens: 100, thoughtTokens: 50, totalTokens: 2_450 },
     } as any)
 
-    const k1Chunks: any[] = []
-    for await (const c of turn1.pumpStep()) k1Chunks.push(c)
+    // Occupancy is recorded, never streamed as a usage chunk.
+    assert.equal(k1.frames.some((f) => f.type === 'usage'), false)
+    const k1Events = k1.session.snapshotEvents()
+    assert.equal(k1Events.some((e) => e.type === 'usage'), false)
+    const k1Records = k1Events.filter((e) => e.type === AGY_TELEMETRY_TURN_RECORD_TYPE)
+    assert.equal(k1Records.length, 1)
+    const turn1 = k1Records[0]!.data as any
+    assert.equal(turn1.steps, 1)
+    assert.equal(turn1.inputTokens, 1_200)
+    assert.equal(turn1.cachedReadTokens, 800)
+    assert.equal(turn1.outputTokens, 350)
+    assert.equal(turn1.contextUsed, 42_000)
+    assert.equal(turn1.contextSize, 1_048_576)
 
-    assert.equal(k1Chunks.some((c) => c.type === 'usage'), false)
-    assert.deepEqual(contextEvents, [{ used: 42_000, size: 1_048_576 }])
-    assert.equal(completedK1.length, 1)
-    assert.equal(completedK1[0].steps, 1)
-    assert.equal(completedK1[0].usage.inputTokens, 1_200)
-    assert.equal(completedK1[0].usage.cachedReadTokens, 800)
-    assert.equal(completedK1[0].usage.outputTokens, 350)
-    assert.equal(completedK1[0].contextUsed, 42_000)
-    assert.equal(completedK1[0].contextSize, 1_048_576)
+    const live1 = getLiveAgyTelemetry('tel-sess-k1')
+    assert.equal(live1.contextUsed, 42_000)
+    assert.equal(live1.contextSize, 1_048_576)
+    assert.equal(live1.turns, 1)
 
     // K=2 multi-step turn with tool_call
-    const completedK2: any[] = []
-    const turn2 = new InFlightAcpTurn(
-      'tel-sess-k2',
-      1,
-      'acp-tel-2',
-      async () => {},
-      {
-        onTurnCompleteUsage: (info) => completedK2.push(info),
-      },
-    )
-
-    turn2.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'step 1 ' } })
-    turn2.onUpdate({
-      sessionUpdate: 'tool_call',
-      toolCallId: 'tc-1',
-      title: 'Read file',
-      kind: 'read',
-      status: 'pending',
-    })
-    turn2.onUpdate({
-      sessionUpdate: 'tool_call_update',
-      toolCallId: 'tc-1',
-      status: 'completed',
-    })
-    turn2.onUpdate({
-      sessionUpdate: 'usage_update',
-      used: 65_000,
-      size: 1_048_576,
-    } as any)
-    turn2.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'step 2 done' } })
-    turn2.onPromptComplete({
+    const k2 = createRecorderHarness('tel-sess-k2', 'gemini-4-hydrogen-high')
+    k2.recorder.startTurn(prompt('second turn'))
+    k2.recorder.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'step 1 ' } } as any)
+    k2.recorder.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'Read file', kind: 'read', status: 'pending' } as any)
+    k2.recorder.handleUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' } as any)
+    k2.recorder.handleUpdate({ sessionUpdate: 'usage_update', used: 65_000, size: 1_048_576 } as any)
+    k2.recorder.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'step 2 done' } } as any)
+    k2.recorder.completeTurn({
       stopReason: 'end_turn',
-      usage: {
-        inputTokens: 2_000,
-        outputTokens: 600,
-        cachedReadTokens: 1_500,
-        totalTokens: 4_100,
-      },
+      usage: { inputTokens: 2_000, outputTokens: 600, cachedReadTokens: 1_500, totalTokens: 4_100 },
     } as any)
+    assert.equal(k2.frames.some((f) => f.type === 'usage'), false)
+    const k2Events = k2.session.snapshotEvents()
+    assert.equal(k2Events.some((e) => e.type === 'usage'), false)
+    const k2Record = k2Events.filter((e) => e.type === AGY_TELEMETRY_TURN_RECORD_TYPE)[0]!.data as any
+    assert.equal(k2Record.steps, 2)
+    assert.equal(k2Record.contextUsed, 65_000)
+    assert.equal(k2Record.totalTokens, 4_100)
 
-    const k2Step1: any[] = []
-    for await (const c of turn2.pumpStep()) k2Step1.push(c)
-    const k2Step2: any[] = []
-    for await (const c of turn2.pumpStep()) k2Step2.push(c)
+    // Canonical V4 shape: one assistant message advertises the batch, the result
+    // settles the same call once, and the turn closes with turn/end.
+    const k2Types = k2Events.map((e) => e.type)
+    assert.equal(k2Types.filter((t) => t === 'tool/call').length, 1)
+    assert.equal(k2Types.filter((t) => t === 'tool/result').length, 1)
+    assert.equal(k2Types.at(-1), 'turn/end')
 
-    const allK2Chunks = [...k2Step1, ...k2Step2]
-    assert.equal(allK2Chunks.some((c) => c.type === 'usage'), false)
-    assert.equal(k2Step1.at(-1)?.reason?.kind, 'tool-calls')
-    assert.equal(k2Step2.at(-1)?.reason?.kind, 'stop')
-    assert.equal(completedK2.length, 1)
-    assert.equal(completedK2[0].steps, 2)
-    assert.equal(completedK2[0].contextUsed, 65_000)
-    assert.equal(completedK2[0].usage.totalTokens, 4_100)
+    const live2 = getLiveAgyTelemetry('tel-sess-k2')
+    assert.equal(live2.contextUsed, 65_000)
+    assert.equal(live2.turns, 1)
+    assert.equal(live2.steps, 2)
   })
 
   it('folds durable telemetry-turn records, overlays live context occupancy, and serves /api/agy-acp/telemetry', async () => {
@@ -207,8 +195,14 @@ describe('Module 2: Telemetry projection, TurnBridge usage isolation, and ./tele
     const merged = await readSessionAgyTelemetry('tel-sess-1', {} as any)
     assert.equal(merged.contextUsed, 33_333)
 
-    // HTTP route /api/agy-acp/telemetry
-    let handler: ((req: any, res: any) => Promise<void>) | undefined
+    // HTTP reads: owner-Peer only, session access required, and strictly side-effect free.
+    let handler: ((req: any, res: any, peer?: unknown) => Promise<void>) | undefined
+    let recordCalls = 0
+    const defaultsTracker = new FamilyDefaultTracker({
+      initialDsh: { provider: 'deepseek', model: 'deepseek-v4' },
+      initialAgy: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' },
+    })
+    defaultsTracker.record = () => { recordCalls += 1 }
     const unregister = registerAgyWebRoutes({
       ctx: {
         webServer: {
@@ -220,10 +214,12 @@ describe('Module 2: Telemetry projection, TurnBridge usage isolation, and ./tele
       } as any,
       config: {} as any,
       pool: { probeBinary: async () => ({ installed: false, path: null, version: null, versionWarning: null }), getCachedModels: () => [] } as any,
-      defaultsTracker: { getDshDefault: () => null, getAgyDefault: () => null } as any,
+      defaultsTracker,
+      authorizeSession: async () => true,
     })
 
-    const invoke = async (url: string) => {
+    const owner = { principal: { kind: 'owner' } }
+    const invoke = async (url: string, peer: unknown = owner) => {
       const req = Object.assign((async function* () {})(), { method: 'GET', url })
       let statusCode = 200
       let raw = ''
@@ -232,15 +228,33 @@ describe('Module 2: Telemetry projection, TurnBridge usage isolation, and ./tele
         get statusCode() { return statusCode },
         setHeader() {},
         end(d = '') { raw = String(d) },
-      })
-      return { status: statusCode, json: JSON.parse(raw) }
+      }, peer)
+      return { status: statusCode, json: raw ? JSON.parse(raw) : undefined }
     }
+
+    // Owner admission is required before any session work.
+    assert.equal((await invoke('/api/agy-acp/status', null)).status, 403)
+    assert.equal((await invoke('/api/agy-acp/status', { principal: { kind: 'viewer' } })).status, 403)
+
+    // Status is a read: it reports the sticky defaults but never records them.
+    const statusRes = await invoke('/api/agy-acp/status')
+    assert.equal(statusRes.status, 200)
+    assert.deepEqual(statusRes.json.defaultDshSelection, { provider: 'deepseek', model: 'deepseek-v4' })
+    assert.deepEqual(statusRes.json.defaultAgySelection, { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' })
+    await invoke('/api/agy-acp/status')
+    assert.equal(recordCalls, 0)
+    assert.deepEqual(defaultsTracker.getDshDefault(), { provider: 'deepseek', model: 'deepseek-v4' })
+    assert.deepEqual(defaultsTracker.getAgyDefault(), { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' })
 
     assert.equal((await invoke('/api/agy-acp/telemetry')).status, 400)
     const okRes = await invoke('/api/agy-acp/telemetry?sessionId=tel-sess-1')
     assert.equal(okRes.status, 200)
     assert.equal(okRes.json.contextUsed, 33_333)
     assert.equal(okRes.json.turns, 2)
+    // A telemetry read never mutates live occupancy or durable totals.
+    assert.equal(getLiveAgyTelemetry('tel-sess-1').turns, 2)
+    assert.equal(getLiveAgyTelemetry('tel-sess-1').contextUsed, 33_333)
+    assert.equal(recordCalls, 0)
     unregister()
   })
 

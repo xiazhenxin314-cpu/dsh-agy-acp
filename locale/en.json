@@ -68,6 +68,7 @@
   "settings.runtime.heroSave": "Save",
   "settings.runtime.strictLock": "Strict single-model lock",
   "settings.runtime.strictLockDesc": "Controlled in plugin configuration; when enabled, intra-family model switches are also locked after Turn 1.",
+  "settings.runtime.revertDraft": "Revert edit",
   "settings.runtime.strictLockOn": "Enabled",
   "settings.runtime.strictLockOff": "Family-level only"
 }

@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import { MIN_RECOMMENDED_AGY_VERSION } from '../../shared/constants.js'
@@ -115,6 +116,10 @@ export class AgyProcessPool {
     return this.mainLink?.catalog
   }
 
+  currentLink(): AcpAgentLink | undefined {
+    return this.mainLink?.closed ? undefined : this.mainLink
+  }
+
   async ensureLink(signal?: AbortSignal): Promise<AcpAgentLink> {
     if (this.disposed) throw new Error('dsh-agy-acp: process pool is disposed')
     if (this.mainLink && !this.mainLink.closed) return this.mainLink
@@ -145,15 +150,22 @@ export class AgyProcessPool {
         () => {
           if (this.mainLink === link) this.mainLink = undefined
         },
+        // Saved ACP session ids are valid only for the process that created them, so
+        // every spawned link carries a fresh identity instead of a process-local number.
+        { identity: randomUUID() },
       )
 
+      let onSpawnReject: ((err: unknown) => void) | undefined
       const spawnPromise = new Promise<never>((_resolve, reject) => {
+        onSpawnReject = reject
         child.once('error', reject)
       })
 
       try {
         await Promise.race([link.initialize(signal), spawnPromise])
         if (spawnError !== undefined) throw spawnError
+        // A dispose() that raced this connect must not leave a live agent process behind.
+        if (this.disposed) throw new Error('dsh-agy-acp: process pool was disposed during connect')
         this.mainLink = link
         return link
       } catch (err) {
@@ -161,6 +173,7 @@ export class AgyProcessPool {
         throw err
       } finally {
         child.off('error', onSpawnError)
+        if (onSpawnReject) child.off('error', onSpawnReject)
         this.connectPromise = undefined
       }
     })()
@@ -175,12 +188,16 @@ export class AgyProcessPool {
   async discoverModels(cwd: string, signal?: AbortSignal): Promise<readonly AgyAdvertisedModel[]> {
     const link = await this.ensureLink(signal)
     if (link.catalog.models.length > 0) return link.catalog.models
-    await link.newSession(cwd, signal)
+    // The discovery session only exists to populate the catalog; release it when the agent can.
+    const discovery = await link.newSession(cwd, signal)
+    if (link.supportsCloseSession) await link.closeSession(discovery.sessionId, signal).catch(() => {})
     return link.catalog.models
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
+    // A connect in flight closes itself once it observes `disposed`; wait for it before returning.
+    await this.connectPromise?.catch(() => {})
     const link = this.mainLink
     this.mainLink = undefined
     if (link) {

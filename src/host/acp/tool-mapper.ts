@@ -59,6 +59,7 @@ export interface MergedAcpToolState {
   rawOutput?: unknown
 }
 
+/** Seeds a tool state from the first ACP `tool_call`; `null` payloads count as absent. */
 export function createToolState(tc: ToolCall): MergedAcpToolState {
   return {
     acpToolCallId: tc.toolCallId,
@@ -71,16 +72,32 @@ export function createToolState(tc: ToolCall): MergedAcpToolState {
       path: l.path,
       ...(l.line != null ? { line: l.line } : {}),
     })),
-    ...(tc.rawInput !== undefined ? { rawInput: tc.rawInput } : {}),
-    ...(tc.rawOutput !== undefined ? { rawOutput: tc.rawOutput } : {}),
+    ...(tc.rawInput != null ? { rawInput: tc.rawInput } : {}),
+    ...(tc.rawOutput != null ? { rawOutput: tc.rawOutput } : {}),
   }
 }
 
+/** Whether a call has settled: a terminal status never regresses on later updates. */
+function isTerminalStatus(status: MergedAcpToolState['status']): boolean {
+  return status === 'completed' || status === 'failed'
+}
+
+/**
+ * Merges one ACP tool-call update into its accumulated state.
+ *
+ * Null policy: an explicit `null` (and `undefined`) means "this update does not
+ * supply the field" for every field, including `rawInput`/`rawOutput`. Null never
+ * erases a prior value — later argument builders and approval views need the
+ * command/cwd an earlier update supplied.
+ *
+ * Terminal status is sticky: once `completed` or `failed`, a later update cannot
+ * regress the call to a running state.
+ */
 export function applyToolUpdate(state: MergedAcpToolState, upd: ToolCallUpdate): void {
   if (upd.kind != null) state.kind = upd.kind
   if (upd.title != null) state.title = upd.title
   if (upd.name != null) state.name = upd.name
-  if (upd.status != null) state.status = upd.status
+  if (upd.status != null && !isTerminalStatus(state.status)) state.status = upd.status
   if (upd.content != null) state.content = [...upd.content]
   if (upd.locations != null) {
     state.locations = upd.locations.map((l) => ({
@@ -88,18 +105,18 @@ export function applyToolUpdate(state: MergedAcpToolState, upd: ToolCallUpdate):
       ...(l.line != null ? { line: l.line } : {}),
     }))
   }
-  if (upd.rawInput !== undefined) state.rawInput = upd.rawInput
-  if (upd.rawOutput !== undefined) state.rawOutput = upd.rawOutput
+  if (upd.rawInput != null) state.rawInput = upd.rawInput
+  if (upd.rawOutput != null) state.rawOutput = upd.rawOutput
 }
 
-function extractCommand(rawInput: unknown, title: string): string | undefined {
+/** The command ACP supplied; display text never substitutes for a missing argument. */
+function extractCommand(rawInput: unknown): string | undefined {
   if (rawInput && typeof rawInput === 'object') {
     const obj = rawInput as Record<string, unknown>
     for (const k of ['command', 'CommandLine', 'cmd', 'script']) {
       if (typeof obj[k] === 'string' && obj[k].trim()) return obj[k]
     }
   }
-  if (title.startsWith('$ ')) return title.slice(2)
   return undefined
 }
 
@@ -377,9 +394,42 @@ function extractDiff(content: readonly ToolCallContent[]): AcpToolPresentationMe
   return undefined
 }
 
+/** Characters of one string retained in a persisted meta payload (64 KiB). */
+export const PERSISTED_STRING_LIMIT = 64 * 1024
+
+/**
+ * Bounds one opaque `rawInput`/`rawOutput` payload for persistence.
+ *
+ * `meta` is written to the session log and re-sent on every request, so a raw
+ * string over {@link PERSISTED_STRING_LIMIT} characters (a base64 image blob, a
+ * whole file body) is replaced with an explicit marker instead of being copied in
+ * whole. Smaller payloads are copied structurally so the stored value cannot
+ * alias live state; circular references and pathological depth degrade to markers.
+ */
+export function boundPersistedPayload(value: unknown): unknown {
+  return boundPayloadValue(value, 0, new WeakSet<object>())
+}
+
+function boundPayloadValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (typeof value === 'string') {
+    if (value.length <= PERSISTED_STRING_LIMIT) return value
+    return `[truncated: ${value.length}-character string omitted at the ${PERSISTED_STRING_LIMIT}-character persisted payload cap]`
+  }
+  if (value === null || typeof value !== 'object') return value
+  if (depth >= 32) return '[truncated: deeper than the 32-level persisted payload cap]'
+  if (seen.has(value)) return '[truncated: circular reference omitted]'
+  seen.add(value)
+  if (Array.isArray(value)) return value.map((item) => boundPayloadValue(item, depth + 1, seen))
+  const copy: Record<string, unknown> = {}
+  for (const [key, child] of Object.entries(value)) {
+    copy[key] = boundPayloadValue(child, depth + 1, seen)
+  }
+  return copy
+}
+
 export function buildPresentationMeta(state: MergedAcpToolState): ExtendedAcpToolMeta {
   const proxyTool = mapAcpKindToProxyTool(state.kind)
-  const command = extractCommand(state.rawInput, state.title)
+  const command = extractCommand(state.rawInput)
   const cwd = extractCwd(state.rawInput)
   const diff = extractDiff(state.content)
   const outputText = extractTextFromContent(state.content, state.rawOutput)
@@ -397,8 +447,8 @@ export function buildPresentationMeta(state: MergedAcpToolState): ExtendedAcpToo
     ...(state.locations.length > 0 ? { locations: state.locations } : {}),
     ...(diff ? { diff } : {}),
     ...(outputText ? { outputText } : {}),
-    ...(state.rawInput !== undefined ? { rawInput: state.rawInput } : {}),
-    ...(state.rawOutput !== undefined ? { rawOutput: state.rawOutput } : {}),
+    ...(state.rawInput !== undefined ? { rawInput: boundPersistedPayload(state.rawInput) } : {}),
+    ...(state.rawOutput !== undefined ? { rawOutput: boundPersistedPayload(state.rawOutput) } : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(resources.length > 0 ? { resources } : {}),
   }

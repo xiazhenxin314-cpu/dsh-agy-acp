@@ -12,7 +12,7 @@ import type {
   AgyWorkbenchSnapshot,
 } from '../../../shared/contracts.js'
 
-export type WorkbenchStatusTone = 'running' | 'waiting' | 'done' | 'failed' | 'stopped'
+export type WorkbenchStatusTone = 'running' | 'waiting' | 'done' | 'failed' | 'stopped' | 'unknown'
 
 export interface WorkbenchAgentNode {
   readonly key: string
@@ -50,10 +50,12 @@ export async function fetchWorkbenchSnapshot(
 }
 
 export async function fetchWorkbenchTranscript(
+  sessionId: string,
   convId: string,
   signal?: AbortSignal,
 ): Promise<readonly AgyTranscriptEntry[]> {
-  const url = `${API_WORKBENCH_TRANSCRIPT_PATH}?convId=${encodeURIComponent(convId)}`
+  // The host binds every transcript read to its owning session.
+  const url = `${API_WORKBENCH_TRANSCRIPT_PATH}?sessionId=${encodeURIComponent(sessionId)}&convId=${encodeURIComponent(convId)}`
   const response = await fetch(url, { credentials: 'same-origin', signal })
   if (!response.ok) {
     throw new Error(`Workbench transcript HTTP ${response.status}`)
@@ -74,6 +76,7 @@ export function isImageArtifact(artifact: AgyArtifactRef): boolean {
 }
 
 export function buildWorkbenchArtifactUrl(
+  sessionId: string | null | undefined,
   convId: string | null | undefined,
   artifact: AgyArtifactRef,
 ): string | null {
@@ -87,10 +90,10 @@ export function buildWorkbenchArtifactUrl(
   ) {
     return rawUri
   }
-  if (!convId) return null
+  if (!convId || !sessionId) return null
   const file = (artifact.path || artifact.name || '').trim()
   if (!file) return null
-  return `${API_WORKBENCH_ARTIFACT_PATH}?convId=${encodeURIComponent(convId)}&file=${encodeURIComponent(file)}`
+  return `${API_WORKBENCH_ARTIFACT_PATH}?sessionId=${encodeURIComponent(sessionId)}&convId=${encodeURIComponent(convId)}&file=${encodeURIComponent(file)}`
 }
 
 export function normalizeStatusTone(rawStatus: string | null | undefined): WorkbenchStatusTone {
@@ -99,7 +102,9 @@ export function normalizeStatusTone(rawStatus: string | null | undefined): Workb
   if (s === 'waiting') return 'waiting'
   if (s === 'completed' || s === 'done' || s === 'finished') return 'done'
   if (s === 'failed' || s === 'error') return 'failed'
-  return 'stopped'
+  if (s === 'stopped' || s === 'terminated' || s === 'killed' || s === 'cancelled' || s === 'canceled' || s === 'aborted') return 'stopped'
+  // A missing or unrecognised peer status is unknown, never "Terminated".
+  return 'unknown'
 }
 
 export function statusLabelKey(tone: WorkbenchStatusTone): string {
@@ -114,6 +119,8 @@ export function statusLabelKey(tone: WorkbenchStatusTone): string {
       return 'workbench.statusFailed'
     case 'stopped':
       return 'workbench.statusStopped'
+    case 'unknown':
+      return 'workbench.statusUnknown'
   }
 }
 
@@ -304,8 +311,24 @@ function plansEqual(
     if (t1.id !== t2.id || t1.title !== t2.title || t1.status !== t2.status || t1.owner !== t2.owner) {
       return false
     }
+    if (!sameStrings(t1.dependsOn, t2.dependsOn)) return false
+  }
+  const threadsA = a.threads ?? []
+  const threadsB = b.threads ?? []
+  for (let i = 0; i < threadsA.length; i += 1) {
+    const x = threadsA[i]!
+    const y = threadsB[i]!
+    if (x.id !== y.id || x.title !== y.title || !sameStrings(x.participants, y.participants)) return false
   }
   return true
+}
+
+/** Shallow equality for an optional string list, so same-length replacements differ. */
+function sameStrings(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  if (left.length !== right.length) return false
+  return left.every((value, index) => value === right[index])
 }
 
 function membersEqual(
@@ -325,6 +348,9 @@ function membersEqual(
       || m1.lastActivity !== m2.lastActivity
       || m1.error !== m2.error
       || m1.lastReadSeq !== m2.lastReadSeq
+      || m1.wakeMode !== m2.wakeMode
+      || m1.waitSince !== m2.waitSince
+      || m1.updatedAt !== m2.updatedAt
     ) {
       return false
     }
@@ -342,6 +368,9 @@ function boardEqual(
     if (x.seq !== y.seq || x.agent !== y.agent || x.text !== y.text || x.time !== y.time) {
       return false
     }
+    // The board view renders the mention chips, so a reshuffled mention list
+    // invalidates the snapshot even at the same message count.
+    if (!sameStrings(x.mentions, y.mentions)) return false
   }
   return true
 }
@@ -355,13 +384,38 @@ function subagentsEqual(
     const s2 = b[i]!
     if (
       s1.id !== s2.id
+      || s1.kind !== s2.kind
+      || s1.agentName !== s2.agentName
       || s1.status !== s2.status
       || s1.title !== s2.title
       || s1.conversationId !== s2.conversationId
       || s1.stepCount !== s2.stepCount
       || s1.lastActivity !== s2.lastActivity
       || s1.error !== s2.error
-      || (s1.artifacts?.length ?? 0) !== (s2.artifacts?.length ?? 0)
+      || !artifactsEqual(s1.artifacts ?? [], s2.artifacts ?? [])
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/** Compare artifacts by rendered fields so a refreshed list with the same
+ * length but different entries still invalidates the snapshot. */
+function artifactsEqual(
+  a: readonly AgyArtifactRef[],
+  b: readonly AgyArtifactRef[],
+): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]!
+    const y = b[i]!
+    if (
+      x.id !== y.id
+      || x.name !== y.name
+      || x.path !== y.path
+      || x.uri !== y.uri
+      || x.mimeType !== y.mimeType
     ) {
       return false
     }

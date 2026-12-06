@@ -16,6 +16,7 @@ function loadClient(globals: object = {}) {
     clearInterval,
     setTimeout,
     clearTimeout,
+    queueMicrotask,
     window: { __ModuleLoader__: { load: (declaration: (typeof declarations)[number]) => declarations.push(declaration) } },
     ...globals,
   }, { filename: 'lib/client.js', timeout: 1000 })
@@ -94,13 +95,13 @@ for (const { locked, main, expectedCalls, expectedSessionEngine } of [
     locked: false,
     main: 'blank',
     expectedCalls: [],
-    expectedSessionEngine: { sessionId: 'source', engine: 'agy-acp', model: status.defaultAgySelection.model },
+    expectedSessionEngine: { sessionId: 'source', engine: 'agy-acp', provider: 'agy-acp', model: status.defaultAgySelection.model },
   },
   {
     locked: true,
     main: 'blank',
     expectedCalls: [['start', 'project'], ['connect', 'project']],
-    expectedSessionEngine: { sessionId: 'blank', engine: 'agy-acp', model: status.defaultAgySelection.model },
+    expectedSessionEngine: { sessionId: 'blank', engine: 'agy-acp', provider: 'agy-acp', model: status.defaultAgySelection.model },
   },
   {
     locked: true,
@@ -194,10 +195,14 @@ test('a blank switch refreshes the AGY catalog if startup discovery had not comp
   if (typeof click === 'function') click()
   await drain()
   assert.deepEqual(structuredClone(calls), [])
-  assert.deepEqual(fixture.requests.map(request => request.path), ['/api/agy-acp/status', '/api/agy-acp/status', '/api/agy-acp/session-engine'])
+  // pre-flight catalog refresh, the transition, then the authoritative snapshot replace
+  assert.deepEqual(fixture.requests.map(request => request.path), [
+    '/api/agy-acp/status', '/api/agy-acp/status', '/api/agy-acp/session-engine', '/api/agy-acp/status',
+  ])
   assert.deepEqual(JSON.parse(fixture.requests[2].body ?? '{}'), {
     sessionId: 'source',
     engine: 'agy-acp',
+    provider: 'agy-acp',
     model: status.defaultAgySelection.model,
   })
 })
@@ -261,11 +266,12 @@ test('locked toggle with useDocumentPortal exposes confirm dialog instead of nav
   assert.deepEqual(JSON.parse(enginePost.body ?? '{}'), {
     sessionId: 'blank',
     engine: 'agy-acp',
+    provider: 'agy-acp',
     model: status.defaultAgySelection.model,
   })
 })
 
-test('switching from agy-acp to dsh calls POST /api/agy-acp/session-engine and DSH model directory select, and HTTP 409 sets switchFailed', async t => {
+test('switching from agy-acp to dsh posts one atomic session-engine change and HTTP 409 sets switchFailed', async t => {
   const { calls, list, services, sourceProjection, defaultModel } = createNavigation(false)
   sourceProjection.set({ locked: false, family: 'agy-acp', cordisEnabled: false })
   defaultModel.set({ next: { provider: 'agy-acp', model: 'gemini' } })
@@ -289,7 +295,7 @@ test('switching from agy-acp to dsh calls POST /api/agy-acp/session-engine and D
     useSessions: (select: (s: unknown) => unknown) => select(list.getSnapshot()),
   })
 
-  // 1. HTTP 409 prevents model directory select and exposes engine.switchFailed
+  // 1. HTTP 409 rolls the optimistic overlay back and exposes engine.switchFailed once
   rejectEnginePost = true
   let tree = renderAction()
   const clickFail = findElement(tree, el => el.type === 'button')?.props.onClick as (() => void) | undefined
@@ -300,7 +306,8 @@ test('switching from agy-acp to dsh calls POST /api/agy-acp/session-engine and D
   tree = renderAction()
   assert.ok(findAllElements(tree, el => el.props.role === 'status' && el.props.children === 'engine.switchFailed').length === 1)
 
-  // 2. Successful switch to dsh calls session-engine first, then directory.select(defaultDshSelection)
+  // 2. A successful switch is one host transition: provider + model + effort travel
+  //    together and the client never runs a second directory.select for this leg.
   rejectEnginePost = false
   const clickOk = findElement(tree, el => el.type === 'button')?.props.onClick as (() => void) | undefined
   assert.ok(clickOk)
@@ -308,9 +315,14 @@ test('switching from agy-acp to dsh calls POST /api/agy-acp/session-engine and D
   await drain()
   const enginePosts = fixture.requests.filter(r => r.path === '/api/agy-acp/session-engine' && r.method === 'POST')
   assert.equal(enginePosts.length, 2)
-  assert.deepEqual(JSON.parse(enginePosts[1].body ?? '{}'), { sessionId: 'source', engine: 'dsh' })
-  assert.deepEqual(structuredClone(calls), [['select', 'source', status.defaultDshSelection]])
-  assert.deepEqual(fixture.rootAttributes.get('data-agy-engine'), 'dsh')
+  assert.deepEqual(JSON.parse(enginePosts[1].body ?? '{}'), {
+    sessionId: 'source',
+    engine: 'dsh',
+    provider: status.defaultDshSelection.provider,
+    model: status.defaultDshSelection.model,
+  })
+  assert.deepEqual(structuredClone(calls), [])
+  assert.equal(fixture.rootAttributes.get('data-agy-engine'), 'dsh')
 })
 
 test('conversation.input.right AgyModelPicker invokes EngineStore.selectAgyModel via /api/agy-acp/session-engine and rolls back on 409', async t => {
@@ -338,7 +350,7 @@ test('conversation.input.right AgyModelPicker invokes EngineStore.selectAgyModel
   let openState = false
   const declarations: { id: string; factory: (load: (id: string) => unknown) => unknown }[] = []
   runInNewContext(code, {
-    AbortController, setInterval, clearInterval, setTimeout, clearTimeout,
+    AbortController, setInterval, clearInterval, setTimeout, clearTimeout, queueMicrotask,
     window: { __ModuleLoader__: { load: (d: (typeof declarations)[number]) => declarations.push(d) } },
     ...fixture.globals,
   }, { filename: 'lib/client.js', timeout: 1000 })
@@ -392,14 +404,16 @@ test('conversation.input.right AgyModelPicker invokes EngineStore.selectAgyModel
   const claudeBtn = findElement(tree, el => el.type === 'button' && el.props['data-model-id'] === 'claude-b')!
   assert.ok(claudeBtn)
   ;(claudeBtn.props.onClick as () => void)()
+  // The queued mutation starts in a microtask, after the click handler has returned.
+  await drain()
   tree = renderPicker()
   assert.ok(findElement(tree, el => el.props.className === 'agy-acp-model-trigger-name' && el.props.children === 'Claude B'))
-  await drain()
   const posts = fixture.requests.filter(r => r.path === '/api/agy-acp/session-engine' && r.method === 'POST')
   assert.equal(posts.length, 1)
   assert.deepEqual(JSON.parse(posts[0].body ?? '{}'), {
     sessionId: 'source',
     engine: 'agy-acp',
+    provider: 'agy-acp',
     model: 'claude-b',
     reasoningEffort: 'medium',
   })

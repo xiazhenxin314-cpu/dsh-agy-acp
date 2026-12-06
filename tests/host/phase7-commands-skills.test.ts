@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, it } from 'node:test'
+import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import {
   AcpAgentLink,
   getLatestAcpCommands,
@@ -47,35 +49,57 @@ function createMockChildLink(options: {
   return { link, stdout, sentFrames }
 }
 
+
+/** Durable engine/session store over an in-memory DomainFacility (no artifacts needed). */
+async function createDurableStore(): Promise<AcpSessionStore> {
+  const media = new Map<string, Record<string, Record<string, unknown>>>()
+  const unit = (name: string) => {
+    const tables = media.get(name) ?? Object.create(null) as Record<string, Record<string, unknown>>
+    media.set(name, tables)
+    return {
+      loadAll: async () => ({ tables: structuredClone(tables), global: null }),
+      putRecord: async (table: string, key: string, value: unknown) => {
+        (tables[table] ??= Object.create(null))[key] = structuredClone(value)
+      },
+      close: async () => {},
+    }
+  }
+  const storageCtx = {
+    storage: { backend: { get: () => ({ kv: { open: async (spec: { name: string }) => unit(spec.name) } }) } },
+    emit() {},
+  }
+  const store = new AcpSessionStore(
+    { storageDomain: new DomainFacility(storageCtx as never, { backend: 'memory-fixture' }) } as never,
+  )
+  await store.init()
+  return store
+}
+
+const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10))
+
 function createFakeCommandHost(options: {
   provider?: string
   defaultProvider?: string
+  session?: Session
+  sessionId?: string
   dshSkills?: readonly { name: string; description: string; modelInvocable: boolean }[]
   presets?: Record<string, { sandbox: string; approval: string }>
 } = {}) {
   const listeners = new Map<string, Array<(...args: any[]) => any>>()
   const registeredCommands = new Map<string, any>()
-  const followups: any[] = []
-  const sessionEvents: Array<{ type: string; data: any }> = []
+  const admitted: any[] = []
   const presetCalls: string[] = []
   let currentProvider = options.provider
 
+  const session = options.session ?? Session.create(SessionId(options.sessionId ?? 'cmd-sess-1'))
   const agent = {
     id: 'cmd-sess-1',
-    session: {
-      id: 'cmd-sess-1',
-      append(type: string, data: any) {
-        sessionEvents.push({ type, data })
-      },
-      snapshotEvents() {
-        return sessionEvents
-      },
-    },
+    session,
     model: {
       current: () => (currentProvider ? { provider: currentProvider, model: 'm1' } : undefined),
     },
-    followup(msg: any) {
-      followups.push(msg)
+    followup() {
+      throw new Error('agent.followup must not drive an AGY turn')
     },
     ctx: {
       commands: {
@@ -165,8 +189,8 @@ function createFakeCommandHost(options: {
     agent,
     skillCatalog,
     registeredCommands,
-    followups,
-    sessionEvents,
+    session,
+    admitted,
     presetCalls,
     setProvider(next: string | undefined) {
       currentProvider = next
@@ -295,25 +319,33 @@ describe('Module 1: ACP command bridge, skill isolation, and pre-Turn-1 link cap
         'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
       },
     })
-    const sessionStore = new AcpSessionStore(host.ctx as any)
+    const sessionStore = await createDurableStore()
+    t.after(() => sessionStore.close())
+    await sessionStore.saveEngine(host.session, { family: 'agy-acp', turnStarted: false })
+    // The durable record names the link that owns the ACP session, as the driver writes it.
     await sessionStore.set('cmd-sess-1', {
       acpSessionId: 'acp-cmd-1',
       cwd: '/tmp/proj',
       syncedMessageCount: 0,
       lastSurfaceReplaceGeneration: 0,
+      linkIdentity: link.identity,
     })
 
     const disposeBridge = installAcpCommandBridge({
       ctx: host.ctx as any,
       config: {} as any,
       pool: {
-        ensureLink: async () => link,
+        // Only the session's own pool link may apply a mode.
+        currentLink: () => link,
         probeBinary: async () => ({ installed: true }),
         discoverModels: async () => [],
       } as any,
       sessionStore,
-      getRuntimeProjectionHandle: () => undefined,
-      observedAgySessions: new Set(['cmd-sess-1']),
+          observedAgySessions: new Set(['cmd-sess-1']),
+      admitAcpMessage: async (_agent: any, message: any) => {
+        host.admitted.push(message)
+        return { accepted: true as const }
+      },
     })
     t.after(disposeBridge)
 
@@ -321,7 +353,7 @@ describe('Module 1: ACP command bridge, skill isolation, and pre-Turn-1 link cap
     assert.equal(host.registeredCommands.has('goal'), true)
     assert.equal(host.registeredCommands.has('permission'), true)
 
-    // /plan with task text -> enters plan mode, appends plan/mode event, forwards task via followup
+    // /plan with task text -> enters plan mode, appends plan/mode event, admits the task via the host
     const planCmd = host.registeredCommands.get('plan')!
     const planOn = await planCmd.handler({
       commandId: 'plan',
@@ -332,9 +364,10 @@ describe('Module 1: ACP command bridge, skill isolation, and pre-Turn-1 link cap
     })
     assert.equal(planOn.kind, 'success')
     assert.equal(getSessionDesiredAcpMode('cmd-sess-1', host.agent as any), 'plan')
-    assert.equal(host.sessionEvents.at(-1)?.type, 'plan/mode')
-    assert.equal(host.sessionEvents.at(-1)?.data.active, true)
-    assert.equal(host.followups.at(-1)?.content?.[0]?.text, 'design phase 7')
+    const planEvent = host.session.snapshotEvents().at(-1) as any
+    assert.equal(planEvent?.type, 'plan/mode')
+    assert.equal(planEvent?.data.active, true)
+    assert.equal(host.admitted.at(-1)?.content?.[0]?.text, 'design phase 7')
     assert.equal(modeCalls.at(-1), 'plan')
 
     // /plan off with attachment -> error; without attachment -> exits plan mode
@@ -355,9 +388,9 @@ describe('Module 1: ACP command bridge, skill isolation, and pre-Turn-1 link cap
     })
     assert.equal(planOff.kind, 'success')
     assert.equal(getSessionDesiredAcpMode('cmd-sess-1', host.agent as any), 'default')
-    assert.equal(host.sessionEvents.at(-1)?.data.active, false)
+    assert.equal((host.session.snapshotEvents().at(-1) as any)?.data.active, false)
 
-    // /goal -> direct pass-through via agent.followup, empty -> error
+    // /goal -> host admission of the native /goal line, empty -> error
     const goalCmd = host.registeredCommands.get('goal')!
     const goalEmpty = await goalCmd.handler({
       commandId: 'goal',
@@ -375,7 +408,7 @@ describe('Module 1: ACP command bridge, skill isolation, and pre-Turn-1 link cap
       signal: new AbortController().signal,
     })
     assert.equal(goalOk.kind, 'success')
-    assert.equal(host.followups.at(-1)?.content?.[0]?.text, '/goal ship release cleanly')
+    assert.equal(host.admitted.at(-1)?.content?.[0]?.text, '/goal ship release cleanly')
 
     // /permission -> default, accept-edits, plan, turbo, unknown
     const permCmd = host.registeredCommands.get('permission')!
@@ -399,7 +432,8 @@ describe('Module 1: ACP command bridge, skill isolation, and pre-Turn-1 link cap
       signal: new AbortController().signal,
     })
     assert.equal(permAccept.kind, 'success')
-    assert.equal(getSessionTurboAutoApprove('cmd-sess-1'), false)
+    // A downgrade clears the flag outright, so absence also means "not enabled".
+    assert.equal(getSessionTurboAutoApprove('cmd-sess-1') ?? false, false)
     assert.equal(getSessionDesiredAcpMode('cmd-sess-1', host.agent as any), 'accept-edits')
 
     const permPlan = await permCmd.handler({
@@ -422,12 +456,11 @@ describe('Module 1: ACP command bridge, skill isolation, and pre-Turn-1 link cap
     assert.equal(permUnknown.kind, 'error')
 
     // Composer permission dropdown event sync (`danger-full-access` + `never` -> turbo + accept-edits)
-    host.sessionEvents.push(
-      { type: 'permission/preset', data: { preset: 'danger-full-access' } },
-      { type: 'sandbox/mode', data: { mode: 'danger-full-access' } },
-      { type: 'approval/policy', data: { policy: 'never' } },
-    )
-    host.emit('session/event', host.agent.session, { type: 'approval/policy', data: { policy: 'never' } })
+    host.session.append('permission/preset', { preset: 'danger-full-access' })
+    host.session.append('sandbox/mode', { mode: 'danger-full-access' })
+    host.session.append('approval/policy', { policy: 'never' })
+    host.emit('session/event', host.session, { type: 'approval/policy', data: { policy: 'never' } })
+    await settle() // the sync applies the mode through the owning link asynchronously
     assert.equal(getSessionTurboAutoApprove('cmd-sess-1'), true)
     assert.equal(getSessionDesiredAcpMode('cmd-sess-1', host.agent as any), 'accept-edits')
 

@@ -1,30 +1,15 @@
 /** Pure filesystem, JSONL, transcript, and plan parsers for AgyBrainReader. */
-import {
-  closeSync,
-  existsSync,
-  fstatSync,
-  openSync,
-  readFileSync,
-  readSync,
-  readdirSync,
-  realpathSync,
-  statSync,
-} from 'node:fs'
+import { lstatSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
+import { extname, join, relative, sep } from 'node:path'
 import { API_WORKBENCH_ARTIFACT_PATH } from '../../shared/constants.js'
-import type {
-  AgyArtifactRef,
-  AgySubagentItem,
-  AgySwarmBoardMessage,
-  AgySwarmMemberSnapshot,
-  AgySwarmPlanSnapshot,
-  AgySwarmPlanTask,
-  AgyTranscriptEntry,
-  AgyWorkbenchSnapshot,
-} from '../../shared/contracts.js'
-import type { AcpSessionStore } from '../acp/session-store.js'
-import type { ExtendedAcpToolMeta, MergedAcpToolState } from '../acp/tool-mapper.js'
+import type { AgyArtifactRef, AgySwarmPlanSnapshot, AgySwarmPlanTask } from '../../shared/contracts.js'
+import {
+  type BrainConversationContext,
+  isConversationDirIntact,
+  readConversationBytes,
+  readConversationTailBytes,
+} from './brain-path.js'
 
 
 const UUID_OR_ID_RE = /^[0-9a-f-]{8,128}$/i
@@ -38,6 +23,71 @@ export const MAX_BOARD_MESSAGES = 250
 export const MAX_TRANSCRIPT_TAIL_BYTES = 1024 * 1024
 export const MAX_TRANSCRIPT_ENTRIES = 200
 export const MAX_ARTIFACT_BYTES = 20 * 1024 * 1024
+/** Most servable artifacts one conversation scan may report. */
+export const MAX_CONV_ARTIFACTS = 32
+/** Most roster members one workbench snapshot may describe. */
+export const MAX_SNAPSHOT_MEMBERS = 64
+/** Most live subagent conversations one workbench snapshot may inspect on disk. */
+export const MAX_LIVE_SUBAGENT_SCANS = 16
+/** Most directory entries one artifact scan may stat, across every level it walks. */
+export const MAX_SCAN_ENTRIES = 512
+
+/** Largest transcript tail one member summary reads. */
+const MEMBER_TRANSCRIPT_BYTES = 256 * 1024
+
+/** Bytes one snapshot always keeps for member transcripts and live-subagent scans. */
+export const MEMBER_TRANSCRIPT_BUDGET = 2 * 1024 * 1024
+
+/** Bytes the plan and the board may read; they never draw on the member allowance. */
+export const BOARD_READ_BUDGET = MAX_BOARD_FILE_BYTES + MAX_JSON_FILE_BYTES
+
+/** Wall clock one read pass may spend; the member pass arms a fresh window of its own. */
+const READ_PASS_MS = 200
+
+/**
+ * Two byte pools, one scan count, and one wall clock. Member transcripts and
+ * live-subagent scans draw on `remainingBytes`; the plan and the board draw on
+ * `remainingBoardBytes`, each still bounded by its own file limit, so a board at
+ * its cap can never starve the MEMBER_TRANSCRIPT_BUDGET kept for the members.
+ * The clock is armed when the snapshot opens and re-armed when the member pass
+ * begins, so a slow plan/board read never spends the members' window.
+ */
+export interface TranscriptReadBudget {
+  /** Bytes left for member transcripts and live-subagent scans. */
+  remainingBytes: number
+  /** Bytes left for the plan and the board, which are each capped by their own file limit. */
+  remainingBoardBytes: number
+  /** Live-subagent artifact scans this snapshot may still run. */
+  remainingScans: number
+  /** Wall-clock instant (ms) after which the current pass stops reading. */
+  deadline: number
+}
+
+/** One snapshot's allowance: two byte pools, a bounded scan count, and a bounded wall clock. */
+export function createSnapshotReadBudget(): TranscriptReadBudget {
+  return {
+    remainingBytes: MEMBER_TRANSCRIPT_BUDGET,
+    remainingBoardBytes: BOARD_READ_BUDGET,
+    remainingScans: MAX_LIVE_SUBAGENT_SCANS,
+    deadline: Date.now() + READ_PASS_MS,
+  }
+}
+
+/** Re-arm the wall clock as the member pass begins: plan/board read time is not charged to it. */
+export function startMemberClock(budget: TranscriptReadBudget): void {
+  budget.deadline = Date.now() + READ_PASS_MS
+}
+
+export function transcriptBudgetExhausted(budget: TranscriptReadBudget): boolean {
+  return budget.remainingBytes <= 0 || Date.now() > budget.deadline
+}
+
+/** Take one live-subagent scan: it costs a scan slot and the member clock, never transcript bytes. */
+export function chargeSnapshotScan(budget: TranscriptReadBudget): boolean {
+  if (budget.remainingScans <= 0 || Date.now() > budget.deadline) return false
+  budget.remainingScans -= 1
+  return true
+}
 
 export const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -45,13 +95,15 @@ export const MIME_BY_EXT: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
   '.md': 'text/markdown; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
 }
 
-export const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'])
+/** SVG is deliberately absent: active markup is never served inline as a brain artifact. */
+export const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
+
+export const REJECTED_ARTIFACT_EXTENSIONS = new Set(['.svg', '.svgz', '.html', '.htm'])
 
 export function isValidConvId(convId: string): boolean {
   if (!convId || convId.includes('..') || convId.includes('\0') || convId.includes('\\') || convId.includes('%')) {
@@ -72,54 +124,6 @@ export function isValidConvId(convId: string): boolean {
 
 export function defaultBrainRoots(): string[] {
   return [join(homedir(), '.gemini', 'antigravity-cli', 'brain')]
-}
-
-export function readTailText(filePath: string, maxBytes: number): { text: string; truncated: boolean; mtimeMs: number } | null {
-  let fd = -1
-  try {
-    fd = openSync(filePath, 'r')
-    const st = fstatSync(fd)
-    if (!st.isFile()) return null
-    const size = st.size
-    if (size === 0) return { text: '', truncated: false, mtimeMs: st.mtimeMs }
-    const toRead = Math.min(size, maxBytes)
-    const start = size - toRead
-    const buf = Buffer.allocUnsafe(toRead)
-    let offset = 0
-    while (offset < toRead) {
-      const n = readSync(fd, buf, offset, toRead - offset, start + offset)
-      if (n <= 0) break
-      offset += n
-    }
-    let text = buf.subarray(0, offset).toString('utf8')
-    const truncated = start > 0
-    if (truncated) {
-      const firstNl = text.indexOf('\n')
-      text = firstNl >= 0 ? text.slice(firstNl + 1) : ''
-    }
-    return { text, truncated, mtimeMs: st.mtimeMs }
-  } catch {
-    return null
-  } finally {
-    if (fd >= 0) {
-      try {
-        closeSync(fd)
-      } catch {
-        // ignore
-      }
-    }
-  }
-}
-
-export function safeReadJson(filePath: string, maxBytes = MAX_JSON_FILE_BYTES): unknown | null {
-  try {
-    const st = statSync(filePath)
-    if (!st.isFile() || st.size > maxBytes) return null
-    const text = readFileSync(filePath, 'utf8')
-    return JSON.parse(text) as unknown
-  } catch {
-    return null
-  }
 }
 
 export function parseJsonLines(text: string): Record<string, unknown>[] {
@@ -185,18 +189,48 @@ export function extractConvIdFromTextOrRecord(val: unknown): string | null {
   return null
 }
 
-export function summarizeTranscriptFile(filePath: string): {
+/** Read JSON through a checked conversation context, never an independently derived path. */
+export function readConversationJson(
+  ctx: BrainConversationContext | null,
+  relPath: string,
+  maxBytes = MAX_JSON_FILE_BYTES,
+): unknown | null {
+  if (!ctx) return null
+  const read = readConversationBytes(ctx, relPath, maxBytes)
+  if (read.kind !== 'ok') return null
+  try {
+    return JSON.parse(read.buffer.toString('utf8')) as unknown
+  } catch {
+    return null
+  }
+}
+
+/** Read a bounded tail through a checked conversation context. */
+export function readConversationTail(
+  ctx: BrainConversationContext | null,
+  relPath: string,
+  maxBytes: number,
+): { text: string; truncated: boolean; mtimeMs: number } | null {
+  if (!ctx) return null
+  const read = readConversationTailBytes(ctx, relPath, maxBytes)
+  return read.kind === 'ok' ? { text: read.text, truncated: read.truncated, mtimeMs: read.mtimeMs } : null
+}
+
+const EMPTY_TRANSCRIPT_SUMMARY = {
+  steps: 0,
+  lastActivity: null as string | null,
+  error: null as string | null,
+  idle: null as boolean | null,
+  mtimeMs: 0,
+}
+
+function summarizeRows(rows: readonly Record<string, unknown>[], mtimeMs: number): {
   steps: number
   lastActivity: string | null
   error: string | null
   idle: boolean | null
   mtimeMs: number
 } {
-  const tail = readTailText(filePath, 256 * 1024)
-  if (!tail) {
-    return { steps: 0, lastActivity: null, error: null, idle: null, mtimeMs: 0 }
-  }
-  const rows = parseJsonLines(tail.text)
   let steps = rows.length
   let lastActivity: string | null = null
   let error: string | null = null
@@ -253,7 +287,31 @@ export function summarizeTranscriptFile(filePath: string): {
     if (lastActivity !== null && error !== null && idle !== null) break
   }
 
-  return { steps, lastActivity, error, idle, mtimeMs: tail.mtimeMs }
+  return { steps, lastActivity, error, idle, mtimeMs }
+}
+
+/**
+ * Summarize a member/worker transcript through a checked conversation context.
+ * Returns null when the context is absent or the caller's snapshot budget is
+ * spent, so a large roster degrades instead of reading every transcript.
+ */
+export function summarizeConversationTranscript(
+  ctx: BrainConversationContext | null,
+  budget?: TranscriptReadBudget,
+): {
+  steps: number
+  lastActivity: string | null
+  error: string | null
+  idle: boolean | null
+  mtimeMs: number
+} | null {
+  if (!ctx || (budget && transcriptBudgetExhausted(budget))) return null
+  const maxBytes = budget ? Math.min(MEMBER_TRANSCRIPT_BYTES, budget.remainingBytes) : MEMBER_TRANSCRIPT_BYTES
+  // A budget-clipped tail would understate a member's steps: spend only full reads.
+  if (maxBytes < MEMBER_TRANSCRIPT_BYTES) return null
+  const tail = readConversationTail(ctx, '.system_generated/logs/transcript.jsonl', maxBytes)
+  if (budget && tail) budget.remainingBytes -= Buffer.byteLength(tail.text, 'utf8')
+  return tail ? summarizeRows(parseJsonLines(tail.text), tail.mtimeMs) : EMPTY_TRANSCRIPT_SUMMARY
 }
 
 export function parsePlanJson(raw: unknown, mtimeMs?: number): AgySwarmPlanSnapshot | null {
@@ -333,54 +391,89 @@ export function parsePlanJson(raw: unknown, mtimeMs?: number): AgySwarmPlanSnaps
 }
 
 /**
- * Pure-Node, strictly read-only reader for Antigravity CLI brain artifacts:
- * - `~/.gemini/antigravity-cli/brain/<convId>/.system_generated/swarm/` (`members.json`, `board.jsonl`, `plan.json`)
- * - `~/.gemini/antigravity-cli/brain/<convId>/.system_generated/logs/transcript.jsonl`
- * - Safe image/artifact file serving with strict `realpath` traversal guard
- * - Live in-memory subagent tracker fed from ACP `invoke_subagent` & `swarm` tool updates
+ * Pure read-only parsers for Antigravity brain files: JSON/JSONL normalization,
+ * bounded transcript tails and summaries, plan normalization, and a bounded
+ * artifact scan of one checked conversation directory. No reader instance,
+ * live state, HTTP surface, or path derivation beyond a checked context lives here.
  */
 
+/**
+ * Scan one checked conversation for servable raster images; links are never followed.
+ * The newest artifacts win: a directory's entries are ranked by mtime before the cap
+ * applies, so a busy conversation never hides the file that was just produced.
+ */
+export function scanConvDirArtifacts(ctx: BrainConversationContext | null): AgyArtifactRef[] {
+  if (!ctx) return []
+  const out: AgyArtifactRef[] = []
+  let idx = 0
+  let visited = 0
 
-export function scanConvDirArtifacts(convDir: string | null, convId: string): AgyArtifactRef[] {
-    if (!convDir) return []
-    const out: AgyArtifactRef[] = []
-    let idx = 0
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 2 || out.length >= MAX_CONV_ARTIFACTS || visited >= MAX_SCAN_ENTRIES) return
+    if (!isConversationDirIntact(ctx)) return
+    let before
+    try {
+      before = lstatSync(dir)
+    } catch {
+      return
+    }
+    if (!before.isDirectory() || before.isSymbolicLink()) return
+    let entries: string[]
+    try {
+      entries = readdirSync(dir)
+    } catch {
+      return
+    }
+    let after
+    try {
+      after = lstatSync(dir)
+    } catch {
+      return
+    }
+    // Refuse a directory swapped between listing and enumeration.
+    if (after.dev !== before.dev || after.ino !== before.ino) return
 
-    const walk = (dir: string, depth: number): void => {
-      if (depth > 2 || out.length >= 32) return
-      let entries: string[]
+    const files: Array<{ name: string; full: string; mtimeMs: number }> = []
+    const subdirs: string[] = []
+    for (const name of entries) {
+      // One scan stats at most MAX_SCAN_ENTRIES entries in total: a wide tree
+      // stops at the budget instead of walking every level it was given.
+      if (visited >= MAX_SCAN_ENTRIES) break
+      visited += 1
+      if (name === '.system_generated' || name.startsWith('.')) continue
+      const full = join(dir, name)
+      let st
       try {
-        entries = readdirSync(dir)
+        st = lstatSync(full)
       } catch {
-        return
+        continue
       }
-      for (const name of entries) {
-        if (name === '.system_generated' || name.startsWith('.')) continue
-        const full = join(dir, name)
-        try {
-          const st = statSync(full)
-          if (st.isDirectory()) {
-            walk(full, depth + 1)
-          } else if (st.isFile()) {
-            const ext = extname(name).toLowerCase()
-            if (IMAGE_EXTENSIONS.has(ext)) {
-              const relPath = relative(convDir, full).split(sep).join('/')
-              out.push({
-                id: `disk-${++idx}`,
-                name,
-                mimeType: MIME_BY_EXT[ext] ?? 'image/png',
-                path: relPath,
-                uri: toArtifactUrl(convId, relPath),
-              })
-            }
-          }
-        } catch {
-          // ignore unreadable entries
-        }
+      if (st.isSymbolicLink()) continue
+      if (st.isDirectory()) {
+        subdirs.push(full)
+        continue
       }
+      if (!st.isFile()) continue
+      const ext = extname(name).toLowerCase()
+      if (!IMAGE_EXTENSIONS.has(ext) || REJECTED_ARTIFACT_EXTENSIONS.has(ext)) continue
+      files.push({ name, full, mtimeMs: st.mtimeMs })
     }
 
-    walk(convDir, 0)
-    return out
+    files.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name))
+    for (const file of files) {
+      if (out.length >= MAX_CONV_ARTIFACTS) return
+      const relPath = relative(ctx.dir, file.full).split(sep).join('/')
+      out.push({
+        id: `disk-${++idx}`,
+        name: file.name,
+        mimeType: MIME_BY_EXT[extname(file.name).toLowerCase()] ?? 'image/png',
+        path: relPath,
+        uri: toArtifactUrl(ctx.convId, relPath),
+      })
+    }
+    for (const sub of subdirs) walk(sub, depth + 1)
   }
 
+  walk(ctx.dir, 0)
+  return out
+}

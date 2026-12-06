@@ -1,22 +1,15 @@
-/** Session mode state, skill mapping, and ACP link resolution helpers for AcpCommandBridge. */
+/** Session mode authority, skill mapping, and owning-link/mode-ACK helpers for AcpCommandBridge. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { brandString } from '@deepseek-ai/dsh-brand'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type { Session } from '@deepseek-ai/dsh-session'
 import {
   ACP_SESSION_MODES,
-  AGY_PROVIDER_ID,
+  AGY_ENGINE_EVENT_TYPE,
   type AcpSessionMode,
 } from '../../shared/constants.js'
 import type { AgyAvailableCommand } from '../../shared/contracts.js'
-import { familyOfProvider } from '../../shared/family.js'
-import {
-  getAcpSessionMode,
-  getActiveAcpLink,
-  getLatestAcpCommands,
-  type AcpAgentLink,
-} from '../acp/agent-link.js'
+import { getLatestAcpCommands, type AcpAgentLink } from '../acp/agent-link.js'
 import type { AgyProcessPool } from '../acp/process-pool.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
 import {
@@ -24,10 +17,13 @@ import {
   setSessionTurboAutoApprove,
 } from '../approval/permission-bridge.js'
 import type { AgyAcpPluginConfig } from '../config.js'
-import type { AgyRuntimeProjectionState } from '../gate/projection.js'
-import { getOptionalService } from '../service-lookup.js'
+import { ENGINE_RECORD, type EngineState } from '../gate/engine-state.js'
 
 
+/**
+ * DSH-native command names, filtered out of AGY native skill entries so the DSH
+ * definition stays the only `/model` (the client Stage 4 picker owns that name).
+ */
 export const DSH_COMMAND_GROUP_NAMES = new Set([
   'plan',
   'compact',
@@ -39,11 +35,19 @@ export const DSH_COMMAND_GROUP_NAMES = new Set([
   'feedback',
 ])
 
+/** Session events that publish an engine family hint; the durable store stays authoritative. */
+export const ENGINE_HINT_TYPES: ReadonlySet<string> = new Set([ENGINE_RECORD, AGY_ENGINE_EVENT_TYPE])
+
 const perSessionDesiredMode = new Map<string, AcpSessionMode>()
 
 export function setSessionDesiredAcpMode(dshSessionId: string, mode: AcpSessionMode): void {
   if (!dshSessionId) return
   perSessionDesiredMode.set(dshSessionId, mode)
+}
+
+export function clearSessionDesiredAcpMode(dshSessionId: string): void {
+  if (!dshSessionId) return
+  perSessionDesiredMode.delete(dshSessionId)
 }
 
 export function getSessionDesiredAcpMode(
@@ -142,45 +146,70 @@ export function appendPlanModeEvent(agent: Agent, active: boolean): void {
   }
 }
 
-export function isAgentOnAgy(
-  agent: Agent,
-  projectionHandle?: ProjectionHandle<AgyRuntimeProjectionState>,
-): boolean {
-  const current = agent.model.current()
-  if (current) {
-    return familyOfProvider(current.provider) === 'agy-acp'
+/**
+ * Engine family of a live session. AcpSessionStore.stateOf is the single
+ * authoritative source: model selection, the UI projection, and process-global
+ * caches are never consulted, so a stale preference cannot re-admit AGY commands.
+ */
+export function readSessionEngine(
+  sessionStore: AcpSessionStore,
+  session: Session,
+): EngineState | undefined {
+  try {
+    return sessionStore.stateOf(session)
+  } catch {
+    return undefined
   }
-  if (projectionHandle) {
-    try {
-      const st = projectionHandle.stateOf(agent.session)
-      if (st.family !== null) return st.family === 'agy-acp'
-    } catch {
-      // ignore
-    }
-  }
-  return false
 }
 
+/** Durable (cold, not-yet-live) engine row; undefined when the store cannot answer. */
+export function readDurableEngine(
+  sessionStore: AcpSessionStore,
+  dshSessionId: string,
+): EngineState | undefined {
+  if (!dshSessionId || !sessionStore.engineReady) return undefined
+  try {
+    return sessionStore.readEngine(dshSessionId)
+  } catch {
+    return undefined
+  }
+}
+
+export function isAgentOnAgy(agent: Agent, sessionStore: AcpSessionStore): boolean {
+  return readSessionEngine(sessionStore, agent.session)?.family === 'agy-acp'
+}
+
+/** Commands/skills for one session: the owning link's live list, else the pre-link preview. */
+export function resolveSessionCommands(
+  pool: AgyProcessPool,
+  sessionStore: AcpSessionStore,
+  dshSessionId: string,
+): readonly AgyAvailableCommand[] {
+  const acpSessionId = sessionStore.get(dshSessionId)?.acpSessionId
+  if (acpSessionId) {
+    const link = pool.currentLink()
+    if (link) return link.getSessionCommands(acpSessionId)
+  }
+  return getLatestAcpCommands(acpSessionId)
+}
+
+/**
+ * Mapping plus the owning pool link only: the process-global last-active link and
+ * implicit link creation are deliberately unused, so a command can never mutate
+ * another session's engine. A link whose identity is not the one the durable record
+ * names does not own this ACP session, so it is treated exactly like no live link.
+ */
 export async function resolveActiveLinkAndSession(
   pool: AgyProcessPool,
   sessionStore: AcpSessionStore,
   dshSessionId: string,
-  signal?: AbortSignal,
 ): Promise<{ link: AcpAgentLink | undefined; acpSessionId: string | undefined }> {
-  const saved = sessionStore.get(dshSessionId)
-  const link = getActiveAcpLink()
-  if (saved?.acpSessionId && link) {
-    return { link, acpSessionId: saved.acpSessionId }
+  const record = sessionStore.get(dshSessionId)
+  const link = pool.currentLink()
+  if (record?.acpSessionId === undefined || link === undefined || record.linkIdentity !== link.identity) {
+    return { link: undefined, acpSessionId: undefined }
   }
-  if (saved?.acpSessionId) {
-    try {
-      const ensured = await pool.ensureLink(signal)
-      return { link: ensured, acpSessionId: saved.acpSessionId }
-    } catch {
-      return { link: undefined, acpSessionId: saved.acpSessionId }
-    }
-  }
-  return { link, acpSessionId: undefined }
+  return { link, acpSessionId: record.acpSessionId }
 }
 
 export function mapAgyCommandsToSkillEntries(
@@ -196,20 +225,82 @@ export function mapAgyCommandsToSkillEntries(
     }))
 }
 
+export type ModeApplyStatus = 'confirmed' | 'deferred' | 'rejected' | 'family-changed'
+
+export interface ModeApplyOutcome {
+  readonly status: ModeApplyStatus
+  readonly acpSessionId?: string
+  readonly error?: string
+}
+
+export interface ModeApplyInput {
+  readonly pool: AgyProcessPool
+  readonly sessionStore: AcpSessionStore
+  readonly agent: Agent
+  readonly mode: AcpSessionMode
+  /** Explicit Turbo request; Turbo only survives an acknowledged accept-edits mode. */
+  readonly turbo?: boolean
+  readonly signal?: AbortSignal
+  readonly log?: (message: string) => void
+}
+
+/**
+ * Applies one mode to the session's own ACP link and reports what really happened.
+ * Turbo is granted only after an acknowledged accept-edits mode, and is cleared
+ * immediately on a downgrade, a rejected mode, or an engine-family change.
+ */
+export async function applyAcpSessionMode(input: ModeApplyInput): Promise<ModeApplyOutcome> {
+  const { pool, sessionStore, agent, mode, turbo } = input
+  if (!isAgentOnAgy(agent, sessionStore)) {
+    clearSessionCommandState(agent.id)
+    return { status: 'family-changed' }
+  }
+  const previous = perSessionDesiredMode.get(agent.id)
+  setSessionDesiredAcpMode(agent.id, mode)
+  const { link, acpSessionId } = await resolveActiveLinkAndSession(pool, sessionStore, agent.id)
+  if (!link || !acpSessionId) {
+    // No owning link yet: the driver applies the desired mode when the session opens.
+    if (turbo === true && mode === 'accept-edits') setSessionTurboAutoApprove(agent.id, true)
+    else clearSessionTurboAutoApprove(agent.id)
+    return { status: 'deferred' }
+  }
+  try {
+    await link.setSessionMode(acpSessionId, mode, input.signal)
+    if (link.getSessionMode(acpSessionId) !== mode) {
+      throw new Error(`Antigravity did not acknowledge mode "${mode}".`)
+    }
+  } catch (error) {
+    clearSessionTurboAutoApprove(agent.id)
+    if (previous) perSessionDesiredMode.set(agent.id, previous)
+    else clearSessionDesiredAcpMode(agent.id)
+    const reason = error instanceof Error ? error.message : String(error)
+    input.log?.(`dsh-agy-acp: setSessionMode(${mode}) rejected for ${agent.id}: ${reason}`)
+    return { status: 'rejected', acpSessionId, error: reason }
+  }
+  if (turbo === true && mode === 'accept-edits') setSessionTurboAutoApprove(agent.id, true)
+  else clearSessionTurboAutoApprove(agent.id)
+  return { status: 'confirmed', acpSessionId }
+}
+
 export interface AcpCommandBridgeDeps {
   readonly ctx: Context
   readonly config: AgyAcpPluginConfig
   readonly pool: AgyProcessPool
   readonly sessionStore: AcpSessionStore
-  readonly getRuntimeProjectionHandle: () => ProjectionHandle<AgyRuntimeProjectionState> | undefined
   readonly observedAgySessions: ReadonlySet<string>
+  /**
+   * Admits a composed user message on behalf of a slash command. The bridge must
+   * never call agent.followup/agent.steer on AGY, so delivery is owned by the host.
+   */
+  readonly admitAcpMessage: (
+    agent: Agent,
+    message: UserMessage,
+    signal: AbortSignal,
+  ) => Promise<{ readonly accepted: true }>
 }
 
 /**
- * Mounts:
- * 1. Agent-scoped slash command shadows (`/plan`, `/goal`, `/permission`) on `agent.ctx`
- *    whenever `agy-acp` is active on an agent (including pre-Turn-1 toggle).
- * 2. DSH `permission/preset` / `sandbox/mode` / `approval/policy` sync to ACP mode + Turbo.
- * 3. `ctx.sessionSkillCatalog.list` Host wrapper so `agy-acp` sessions only see
- *    Antigravity's native commands/skills (`available_commands_update`), zero `~/.dsh/skills` leak.
+ * The bridge mounts per-agent `/plan`, `/goal`, `/permission` shadows, applies
+ * `permission/preset` / `sandbox/mode` / `approval/policy` through the acknowledged
+ * mode path, and delegates the skill-catalog isolation to `skill-catalog.ts`.
  */

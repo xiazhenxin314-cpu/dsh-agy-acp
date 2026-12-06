@@ -12,6 +12,7 @@ import type { AgyTranslate } from '../../messages.js'
 import { GeminiAuroraIcon } from '../brand-marks/BrandIcons.js'
 import { LockIcon } from '../engine-toggle/EngineToggleBar.js'
 import type { EngineStore } from '../engine-toggle/store.js'
+import { engineSessionView } from '../engine-toggle/view.js'
 import {
   computePopoverCoords,
   filterAgyModels,
@@ -25,6 +26,7 @@ export interface AgyModelPickerProps {
   sessionId: SessionId
   engine: EngineStore
   t: AgyTranslate
+  /** Raw projection fallback, used only before the store binds this session. */
   runtime?: AgyRuntimeProjectionView
   useDocumentPortal?: GlobalStandardProps['useDocumentPortal']
 }
@@ -48,27 +50,34 @@ export function AgyModelPicker({ sessionId, engine, t, runtime, useDocumentPorta
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [coords, setCoords] = useState<{ left: number; top?: number; bottom?: number }>({ left: 12, bottom: 56 })
+  const focusTrigger = () => triggerRef.current?.focus({ preventScroll: true })
+  const closePanel = () => { setOpen(false); setQuery('') }
 
-  const matchingSession = view.sessionId === sessionId
-  const optimistic = matchingSession && view.optimisticSessionId === sessionId
-  const activeRuntime = optimistic ? view.runtime : (runtime ?? (matchingSession ? view.runtime : undefined))
-  const isAgy = optimistic
-    ? view.family === AGY_PROVIDER_ID
-    : (activeRuntime?.family === AGY_PROVIDER_ID || (view.family === AGY_PROVIDER_ID && matchingSession))
-  const lockedDisabled = Boolean(activeRuntime?.locked && activeRuntime.strictSingleModelLock)
+  // The store view is the only source while it is bound to this session; the
+  // raw projection is the fallback for the first frame before that binding.
+  const session = engineSessionView(view, sessionId)
+  const family = session.bound || session.optimistic ? session.family : runtime?.family ?? session.family
+  const isAgy = family === AGY_PROVIDER_ID
+  const lockedDisabled = session.bound
+    ? session.strict
+    : Boolean(runtime?.locked && runtime.strictSingleModelLock)
+  const switching = session.switching
+  const inactive = lockedDisabled || switching
 
   const models = view.status?.availableAgyModels ?? []
-  const { activeModelId, activeModel, efforts, activeEffort } = resolveActiveModelAndEffort(
-    models,
-    activeRuntime,
-    view.status?.defaultAgySelection,
+  const { activeModel, efforts, activeEffort } = resolveActiveModelAndEffort(
+    models, session.model, session.reasoningEffort,
   )
+  const activeModelId = activeModel?.id
   const activeEffortId = activeEffort?.id
 
   const filteredModels = useMemo(() => filterAgyModels(models, query), [models, query])
 
   useEffect(() => {
-    if (!isAgy || lockedDisabled) setOpen(false)
+    // Stay open while a mutation is in flight so the optimistic choice and its
+    // effort chips stay visible; every control inside is inert meanwhile.
+    if (isAgy && !lockedDisabled) return
+    closePanel()
   }, [isAgy, lockedDisabled])
 
   useEffect(() => {
@@ -76,15 +85,13 @@ export function AgyModelPicker({ sessionId, engine, t, runtime, useDocumentPorta
     const onPointerDown = (event: Event) => {
       const target = event.target as Node | null
       if (target && (rootRef.current?.contains(target) || panelRef.current?.contains(target))) return
-      setOpen(false)
-      setQuery('')
+      closePanel()
     }
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
-        setOpen(false)
-        setQuery('')
-        triggerRef.current?.focus({ preventScroll: true })
+        closePanel()
+        focusTrigger()
       }
     }
     document.addEventListener('pointerdown', onPointerDown, true)
@@ -95,6 +102,21 @@ export function AgyModelPicker({ sessionId, engine, t, runtime, useDocumentPorta
     }
   }, [open])
 
+  // Keep the fixed-position panel pinned to its trigger while the composer or
+  // the window scrolls and resizes underneath it.
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return
+    const sync = () => {
+      if (triggerRef.current) setCoords(computePopoverCoords(triggerRef.current))
+    }
+    window.addEventListener('scroll', sync, true)
+    window.addEventListener('resize', sync)
+    return () => {
+      window.removeEventListener('scroll', sync, true)
+      window.removeEventListener('resize', sync)
+    }
+  }, [open])
+
   if (!isAgy) return null
 
   const updateCoords = () => {
@@ -102,34 +124,32 @@ export function AgyModelPicker({ sessionId, engine, t, runtime, useDocumentPorta
   }
 
   const toggleOpen = () => {
-    if (lockedDisabled) return
+    if (inactive) return
     if (!open) {
       updateCoords()
       setQuery('')
       setOpen(true)
     } else {
-      setOpen(false)
-      setQuery('')
+      closePanel()
     }
   }
 
   const pickModel = (model: AgyAdvertisedModel) => {
-    if (lockedDisabled) return
+    if (inactive) return
     void engine.selectAgyModel(sessionId, model.id, resolveNextEffort(model, activeEffortId))
-    if (model.efforts.length === 0) {
-      setOpen(false)
-      setQuery('')
-      triggerRef.current?.focus({ preventScroll: true })
-    }
+    if (model.efforts.length === 0) closePanel()
+    // The commit already happened: hand focus back once React settles.
+    queueMicrotask(focusTrigger)
   }
 
   const pickEffort = (effortId: string) => {
-    if (lockedDisabled || !activeModel) return
+    if (inactive || !activeModel) return
     void engine.selectAgyModel(sessionId, activeModel.id, effortId)
+    queueMicrotask(focusTrigger)
   }
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (lockedDisabled) return
+    if (inactive) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       updateCoords()
@@ -199,7 +219,7 @@ export function AgyModelPicker({ sessionId, engine, t, runtime, useDocumentPorta
                 aria-checked={selected}
                 className="agy-acp-model-option"
                 data-model-id={model.id}
-                disabled={lockedDisabled}
+                disabled={inactive}
                 onClick={() => pickModel(model)}
                 onKeyDown={e => handleModelKeyDown(e, index)}
               >
@@ -231,7 +251,7 @@ export function AgyModelPicker({ sessionId, engine, t, runtime, useDocumentPorta
                   className="agy-acp-model-effort-chip"
                   data-effort-id={effort.id}
                   data-active={selected ? 'true' : 'false'}
-                  disabled={lockedDisabled}
+                  disabled={inactive}
                   onClick={() => pickEffort(effort.id)}
                 >
                   {effort.name}
@@ -241,8 +261,8 @@ export function AgyModelPicker({ sessionId, engine, t, runtime, useDocumentPorta
           </div>
         </div>
       )}
-      {view.error === 'engine.switchFailed' && (
-        <div role="status" className="agy-acp-model-error">{t('engine.switchFailed')}</div>
+      {session.errorSource === 'model' && session.error && (
+        <div role="status" className="agy-acp-model-error">{t(session.error)}</div>
       )}
     </div>
   )
@@ -259,11 +279,13 @@ export function AgyModelPicker({ sessionId, engine, t, runtime, useDocumentPorta
         type="button"
         className="agy-acp-model-trigger"
         data-locked={lockedDisabled ? 'true' : 'false'}
-        disabled={lockedDisabled}
+        data-switching={switching ? 'true' : 'false'}
+        disabled={inactive}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        aria-disabled={lockedDisabled}
+        aria-disabled={inactive}
+        aria-busy={switching}
         aria-label={triggerAriaLabel}
         title={lockedDisabled ? t('model.locked') : triggerAriaLabel}
         onClick={toggleOpen}

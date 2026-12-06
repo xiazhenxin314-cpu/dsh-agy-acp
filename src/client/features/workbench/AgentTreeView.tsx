@@ -123,7 +123,7 @@ export function AgentTreeView({
                     {node.role ? `${node.role} · ` : ''}
                     {resolveCardBarText(node, t)}
                     {node.stepCount > 0
-                      ? ` · ${formatMessageTemplate(t('workbench.stepsCount'), { steps: node.stepCount })}`
+                      ? ` · ${formatMessageTemplate(t('workbench.stepsCount'), { count: node.stepCount })}`
                       : ''}
                   </span>
                 </span>

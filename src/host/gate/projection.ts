@@ -1,9 +1,10 @@
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { z as zod } from 'zod'
-import { AGY_ENGINE_EVENT_TYPE, AGY_PROJECTION_KEY, AGY_PROVIDER_ID } from '../../shared/constants.js'
+import { AGY_PROJECTION_KEY } from '../../shared/constants.js'
 import type { AgyRuntimeProjectionView } from '../../shared/contracts.js'
 import { familyOfProvider, type RuntimeFamily } from '../../shared/family.js'
 import { isSessionCordisEnabled } from '../submodules/registry.js'
+import { readEngineHint } from './engine-state.js'
 
 export interface AgyRuntimeProjectionState {
   readonly sessionId?: string
@@ -54,7 +55,7 @@ function normalizeEffort(raw: unknown): string | null {
 }
 
 /**
- * Pure fold over DSH SessionEvents (`agy-acp/engine` ignorable plugin event +
+ * UI-only fold over DSH SessionEvents (typed engine hints plus
  * `model/selection`, `turn/start`, `request/header`, `user/message`).
  * Once Turn 1 begins, `locked` becomes `true` and `family` permanently binds
  * to `'dsh'` or `'agy-acp'` for the lifetime of the session.
@@ -66,7 +67,7 @@ export function createAgyRuntimeProjectionDefinition(
 ): Required<ProjectionDefinition<typeof AGY_PROJECTION_KEY, AgyRuntimeProjectionState>> {
   return {
     key: AGY_PROJECTION_KEY,
-    stateVersion: 4,
+    stateVersion: 5,
     stateSchema,
     init: (header?: { readonly id?: unknown }) => ({
       ...(header?.id !== undefined ? { sessionId: String(header.id) } : {}),
@@ -81,55 +82,17 @@ export function createAgyRuntimeProjectionDefinition(
       pendingReasoningEffort: null,
     }),
     apply: (state, event) => {
-      const evType = (event as { type: string }).type
-      if (evType === AGY_ENGINE_EVENT_TYPE) {
-        const payload = (event as { data?: { engine?: unknown; model?: unknown; reasoningEffort?: unknown } }).data
-        const engine = payload?.engine === AGY_PROVIDER_ID ? AGY_PROVIDER_ID : 'dsh'
-        const model = typeof payload?.model === 'string' && payload.model.trim() ? payload.model.trim() : null
-        const effort = normalizeEffort(payload?.reasoningEffort)
-
-        if (state.locked) {
-          const effectiveFamily = state.family ?? (state.lockedProvider ? familyOfProvider(state.lockedProvider) : null)
-          if (getStrictSingleModelLock() || effectiveFamily !== 'agy-acp' || engine !== AGY_PROVIDER_ID) {
-            return state
-          }
-          const nextModel = model ?? state.lockedModel ?? state.pendingModel
-          const prevEffort = state.lockedReasoningEffort ?? state.pendingReasoningEffort ?? null
-          const nextEffort = payload && 'reasoningEffort' in payload
-            ? effort
-            : (model !== null && model !== (state.lockedModel ?? state.pendingModel) ? null : prevEffort)
-          if (
-            state.lockedModel === nextModel
-            && state.pendingModel === nextModel
-            && (state.lockedReasoningEffort ?? null) === nextEffort
-            && (state.pendingReasoningEffort ?? null) === nextEffort
-          ) {
-            return state
-          }
-          return {
-            ...state,
-            lockedModel: nextModel,
-            pendingModel: nextModel,
-            lockedReasoningEffort: nextEffort,
-            pendingReasoningEffort: nextEffort,
-          }
-        }
-
-        const nextFamily: RuntimeFamily = engine === AGY_PROVIDER_ID ? 'agy-acp' : 'dsh'
-        if (
-          state.family === nextFamily
-          && state.pendingProvider === engine
-          && state.pendingModel === model
-          && (state.pendingReasoningEffort ?? null) === effort
-        ) {
-          return state
-        }
+      const next = readEngineHint(event)
+      if (next) {
+        if (state.locked && state.family !== null && state.family !== next.family) return state
+        const locked = next.turnStarted || state.locked
+        const provider = next.provider ?? next.family
+        const model = next.model ?? null
+        const effort = next.reasoningEffort ?? null
         return {
-          ...state,
-          family: nextFamily,
-          pendingProvider: engine,
-          pendingModel: model,
-          pendingReasoningEffort: effort,
+          ...state, family: next.family, locked, turnStarted: next.turnStarted || state.turnStarted,
+          lockedProvider: locked ? provider : null, lockedModel: locked ? model : null,
+          lockedReasoningEffort: locked ? effort : null, pendingProvider: provider, pendingModel: model, pendingReasoningEffort: effort,
         }
       }
 

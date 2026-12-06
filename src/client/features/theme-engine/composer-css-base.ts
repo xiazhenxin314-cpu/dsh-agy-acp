@@ -206,7 +206,6 @@ html[data-agy-theme] [data-agy-composer-overlay-marker][data-agy-composer-state=
 html[data-agy-theme] [data-agy-composer-overlay-marker][data-agy-composer-state="idle-empty"][data-agy-composer-phase="hero"] > .agy-acp-composer-aura {
   opacity: .24;
 }
-html[data-agy-theme="gemini-optical"][data-agy-scheme="dark"] [data-agy-composer-overlay-marker][data-agy-composer-state="idle-empty"][data-agy-composer-phase="hero"] > .agy-acp-composer-aura,
 html[data-agy-theme][data-agy-scheme="dark"] [data-agy-composer-overlay-marker][data-agy-composer-state="idle-empty"][data-agy-composer-phase="hero"] > .agy-acp-composer-aura {
   opacity: .40;
 }

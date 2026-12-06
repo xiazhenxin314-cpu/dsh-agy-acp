@@ -11,7 +11,7 @@
 
 To reuse DSH's native `dsh-client-ui-tool` renderers cleanly instead of maintaining parallel UI cards:
 
-1. **`native-tool-bridge.ts`**: Unwraps `mcp_dsh_*` / `dsh::*` names and maps ACP `read`/`edit`/`write`/`bash`/`grep`/`glob`/`web_search`/`web_fetch`/`todo_write`/`acp_other` calls to native DSH tool names, args, and `presentationMeta` (`path`, `cwd`, `diffs`, `exitCode`).
+1. **`native-tool-bridge.ts`**: Unwraps `mcp_dsh_*` / `dsh::*` names and maps ACP `read`/`edit`/`write`/`bash`/`grep`/`glob`/`web_search`/`web_fetch`/`todo_write`/`acp_other` calls to native DSH tool names, args, and `presentationMeta` (`path`, `cwd`, `diffs`, `exitCode`). Identity derives from the ACP tool name only; `move`/`delete` and calls without native-shaped result fields stay on DSH's generic card.
 2. **`chat-file-mentions/register.ts`**: Wraps DSH `chatFileMentions` to resolve `file://` URIs, absolute paths, workspace-relative paths, and `:line`/`#Lline` suffixes into clickable file links.
 
 ---
@@ -20,12 +20,12 @@ To reuse DSH's native `dsh-client-ui-tool` renderers cleanly instead of maintain
 
 **Safety Invariant**: DeepSeek Harness (`family: 'dsh'`) and Antigravity ACP (`family: 'agy-acp'`) cannot mix inside a session once Turn 1 begins.
 
-- **Server-Side Gate (`projection.ts`, `routes/api.ts`, `acp-agent-driver.ts`)**: `agyAcpRuntime` folds durable ignorable `agy-acp/engine` events alongside `turn/start`, `user/message`, and `request/header`. `POST /api/agy-acp/session-engine` returns `409` on cross-family changes after Turn 1 (or any change when `strictSingleModelLock: true`), while allowing intra-family AGY model/effort changes when `!strictSingleModelLock` and recording `defaultsTracker` sticky selections. `AcpAgentDriver` verifies `!runtime?.locked || runtime.family === 'agy-acp'` before driving any turn.
-- **Client Flow & Picker (`engine-toggle/store.ts`, `model-selector/AgyModelPicker.tsx`)**: Engine toggle routes `'agy-acp'` switches and model selections through `POST /api/agy-acp/session-engine` (never calling DSH `selectModel` on unregistered `'agy-acp'`); `'dsh'` switches reset engine state and call DSH `directoryFor(target).select(selection)`. When Antigravity is active, `AgyModelPicker` mounts in `conversation.input.right` (backed by `status.availableAgyModels`) while CSS hides the stock DSH `conversation.input.model` sibling.
+- **Server-Side Gate (`projection.ts`, `routes/api.ts`, `acp-agent-driver.ts`)**: The engine family is durable state in a `storageDomain` row (`AcpSessionStore.saveEngine`/`stateOf`), written before the first Antigravity turn is admitted; `agyAcpRuntime` is only a UI projection (`stateVersion: 5`) of it. `POST /api/agy-acp/session-engine` returns `409` on cross-family changes after Turn 1 (or any change when `strictSingleModelLock: true`), while allowing intra-family AGY model/effort changes when `!strictSingleModelLock` and recording `defaultsTracker` sticky selections. `AcpAgentDriver` verifies `!runtime?.locked || runtime.family === 'agy-acp'` before driving any turn.
+- **Client Flow & Picker (`engine-toggle/store.ts`, `model-selector/AgyModelPicker.tsx`)**: Engine toggle routes `'agy-acp'` switches and model selections through `POST /api/agy-acp/session-engine` (never calling DSH `selectModel` on unregistered `'agy-acp'`); `'dsh'` switches send the target `provider`/`model`/`reasoningEffort` in the same POST, so the host performs one atomic transition (no separate DSH `selectModel`). When Antigravity is active, `AgyModelPicker` mounts in `conversation.input.right` (backed by `status.availableAgyModels`) while CSS hides the stock DSH `conversation.input.model` sibling.
 
 ---
 
-## 4. Sticky Default Model & Thinking Effort (`src/host/gate/rpc-gate.ts`, `src/client/features/engine-toggle/store.ts`)
+## 4. Sticky Default Model & Thinking Effort (`src/host/gate/family-defaults.ts`, `src/client/features/engine-toggle/store.ts`)
 
 - **Requirement**: Without manual settings forms, selecting a model + reasoning effort in one conversation automatically becomes the default for the next new conversation **within the same `DSH_HOME` and engine family** (cost optimization: avoids resetting to expensive defaults like `neon` when the user chose `hydrogen`).
 - **Mechanism**:
@@ -43,7 +43,7 @@ To reuse DSH's native `dsh-client-ui-tool` renderers cleanly instead of maintain
 | **`/learn` Proposal Confirmation** | Reuses DSH `ask_question` confirmation UX when `/learn` generates learning proposals (maximizing maintainability without degrading user approval). |
 | **`/goal` Pass-Through** | Passes `/goal` intent cleanly to the active ACP session without misleading DSH-only side effects. |
 | **`/plan` Sync** | Synchronizes DSH `plan/mode` with ACP `session/set_mode('plan')` and back. |
-| **Command Discovery Route** | `GET /api/agy-acp/commands` serves merged native DSH general commands + ACP session commands for the composer autocomplete menu. |
+| **Command Discovery Route** | `GET /api/agy-acp/commands` serves the live ACP session command snapshot (`getLatestAcpCommands`); DSH's own commands are not merged here. |
 
 ---
 

@@ -1,3 +1,4 @@
+/** Native display parity for ACP tool calls, and AGY clickable file mentions. */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
@@ -7,19 +8,19 @@ import {
   unwrapMcpToolName,
 } from '../../lib/host/acp/native-tool-bridge.js'
 import { buildPresentationMeta, createToolState } from '../../lib/host/acp/tool-mapper.js'
-import { InFlightAcpTurn, TurnBridgeManager } from '../../lib/host/acp/turn-bridge.js'
-import { createAcpProxyTools } from '../../lib/host/tools/proxy-definitions.js'
 import {
   createAgyFileMentionsResolver,
   parseAssistantFileMention,
 } from '../../src/client/features/chat-file-mentions/register.ts'
 
 describe('Native tool display parity & transparent MCP unwrapping', () => {
-  it('unwraps MCP-namespaced DSH tools back to real native tool names', () => {
+  it('unwraps MCP-namespaced DSH tools by name alone and never from display text', () => {
     assert.equal(unwrapMcpToolName('mcp_dsh_present'), 'present')
     assert.equal(unwrapMcpToolName('mcp__dsh__memory_recall'), 'memory_recall')
     assert.equal(unwrapMcpToolName('dsh::cordis_inspect'), 'cordis_inspect')
-    assert.equal(unwrapMcpToolName(undefined, 'Call mcp_dsh_generate_image'), 'generate_image')
+    // `title` is peer-authored display text: a title that reads like a tool name must not rename the call.
+    assert.equal(unwrapMcpToolName(undefined, 'Call mcp_dsh_generate_image'), undefined)
+    assert.equal(unwrapMcpToolName('acp_other', 'generate_image'), undefined)
     assert.equal(unwrapMcpToolName('mcp_dsh_unknown_tool'), undefined)
   })
 
@@ -77,53 +78,41 @@ describe('Native tool display parity & transparent MCP unwrapping', () => {
     assert.equal(bashMeta.exitCode, 0)
   })
 
-  it('emits clean native tool calls from InFlightAcpTurn and registers captured MCP proxies', async () => {
-    const turn = new InFlightAcpTurn('sess-1', 1, 'acp-1', async () => {})
-    turn.onUpdate({
-      sessionUpdate: 'tool_call',
-      toolCallId: 'tc-mcp-1',
-      name: 'mcp_dsh_present',
-      title: 'mcp_dsh_present',
+  it('keeps destructive ACP calls generic and withholds a native identity its card cannot honour', () => {
+    const moveState = createToolState({
+      toolCallId: 'tc-move-1',
+      title: 'Move src/a.ts to src/b.ts',
+      kind: 'move',
+      status: 'completed',
+      rawInput: { path: 'src/a.ts', destination: 'src/b.ts' },
+    })
+    assert.equal(resolveNativeToolName(moveState), 'acp_other')
+    assert.equal(resolveNativeToolName(createToolState({
+      toolCallId: 'tc-del-1',
+      title: 'Delete src/a.ts',
+      name: 'delete',
       kind: 'other',
       status: 'completed',
-      rawInput: { files: [{ path: '/workspace/report.pdf' }] },
-      content: [{ type: 'content', content: { type: 'text', text: 'Presented' } }],
-    } as never)
-    turn.onPromptComplete({ stopReason: 'end_turn' })
+    })), 'acp_other')
 
-    const emitted: Array<{ name?: string; arguments?: string }> = []
-    for await (const chunk of turn.pumpStep()) {
-      if (chunk.type === 'block-end' && chunk.block.type === 'tool-call') {
-        emitted.push({ name: chunk.block.name, arguments: chunk.block.arguments })
-      }
-    }
-    assert.equal(emitted.length, 1)
-    assert.equal(emitted[0]?.name, 'present')
-    assert.deepEqual(JSON.parse(emitted[0]?.arguments ?? '{}'), {
-      files: [{ path: '/workspace/report.pdf' }],
+    // A `read` card reads structured result fields back; without them the call stays generic.
+    const bareRead = createToolState({
+      toolCallId: 'tc-read-2',
+      title: 'Read src/app.ts',
+      kind: 'read',
+      status: 'completed',
+      rawInput: { file_path: '/workspace/src/app.ts' },
     })
+    const bareMeta = buildNativePresentationMeta('read', bareRead, buildPresentationMeta(bareRead))
+    assert.equal('nativeToolName' in bareMeta, false)
 
-    const manager = new TurnBridgeManager()
-    const captured = new Map([
-      [
-        'present',
-        {
-          name: 'present',
-          description: 'Present deliverables',
-          parameters: { type: 'object', properties: { files: { type: 'array' } } },
-          output: { schema: { type: 'object' }, render: () => [] },
-          isConcurrencySafe: () => true,
-          execute: async () => ({}),
-        },
-      ],
-    ])
-    const proxies = createAcpProxyTools(manager, undefined, captured as never)
-    const names = new Set(proxies.map((t) => t.name))
-    assert.ok(names.has('read'))
-    assert.ok(names.has('edit'))
-    assert.ok(names.has('write'))
-    assert.ok(names.has('bash'))
-    assert.ok(names.has('present'))
+    // The human title alone cannot claim a native identity either.
+    assert.equal(resolveNativeToolName(createToolState({
+      toolCallId: 'tc-title-1',
+      title: 'read /etc/passwd',
+      kind: 'other',
+      status: 'completed',
+    })), 'acp_other')
   })
 })
 
@@ -138,8 +127,8 @@ describe('AGY clickable file path mentions (chatFileMentions wrapper)', () => {
       { path: '/workspace/README.md', line: 12 },
     )
     assert.deepEqual(
-      parseAssistantFileMention('src/host/acp/turn-bridge.ts:18', '/workspace'),
-      { path: '/workspace/src/host/acp/turn-bridge.ts', line: 18 },
+      parseAssistantFileMention('src/host/acp/native-tool-bridge.ts:18', '/workspace'),
+      { path: '/workspace/src/host/acp/native-tool-bridge.ts', line: 18 },
     )
     assert.equal(parseAssistantFileMention('https://example.com/a.ts', '/workspace'), undefined)
     assert.equal(parseAssistantFileMention('2026/12/05', '/workspace'), undefined)
@@ -163,4 +152,3 @@ describe('AGY clickable file path mentions (chatFileMentions wrapper)', () => {
     assert.deepEqual(opened, [{ path: '/workspace/src/client/index.tsx', line: 25 }])
   })
 })
-

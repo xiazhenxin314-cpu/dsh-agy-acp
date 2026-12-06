@@ -190,7 +190,7 @@ test('derives the proxy tool and title fallbacks from an incomplete tool call', 
   assert.equal(captured.reason, 'Antigravity requests permission: custom_tool')
 })
 
-test('Turbo mode short-circuits BEFORE approval.request() via session flag and falls back allow_always -> allow_once', async (t) => {
+test('Turbo mode short-circuits BEFORE approval.request() and grants exactly one allow_once', async (t) => {
   t.after(() => clearSessionTurboAutoApprove('turbo-sess-1'))
 
   let approvalCalls = 0
@@ -205,8 +205,10 @@ test('Turbo mode short-circuits BEFORE approval.request() via session flag and f
   const turboAgent = { id: 'turbo-sess-1' }
   setSessionTurboAutoApprove('turbo-sess-1', true)
 
-  const resAlways = await bridgeAcpPermission(ctx as any, turboAgent as any, permissionRequest(), new AbortController().signal)
-  assert.deepEqual(resAlways, { outcome: { outcome: 'selected', optionId: 'allow-always' } })
+  // The peer offers allow_always, but a one-shot decision never widens the grant.
+  const resFull = await bridgeAcpPermission(ctx as any, turboAgent as any, permissionRequest(), new AbortController().signal)
+  assert.deepEqual(resFull, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
+  assert.notEqual(JSON.stringify(resFull).includes('allow-always'), true)
   assert.equal(approvalCalls, 0)
 
   const resOnceOnly = await bridgeAcpPermission(
@@ -219,7 +221,7 @@ test('Turbo mode short-circuits BEFORE approval.request() via session flag and f
   assert.equal(approvalCalls, 0)
 })
 
-test('Turbo mode auto-approves on DSH danger-full-access + approval/policy never (avoiding deterministic rejection)', async () => {
+test('Turbo mode auto-approves one request on DSH danger-full-access + approval/policy never (avoiding deterministic rejection)', async () => {
   let approvalCalls = 0
   const ctx = {
     approval: {
@@ -241,8 +243,25 @@ test('Turbo mode auto-approves on DSH danger-full-access + approval/policy never
   }
 
   const response = await bridgeAcpPermission(ctx as any, fullAccessAgent as any, permissionRequest(), new AbortController().signal)
-  assert.deepEqual(response, { outcome: { outcome: 'selected', optionId: 'allow-always' } })
+  assert.deepEqual(response, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
   assert.equal(approvalCalls, 0)
+})
+
+test('A peer offering only allow_always is refused rather than widened when auto-approval applies', async (t) => {
+  t.after(() => clearSessionTurboAutoApprove('turbo-sess-2'))
+  setSessionTurboAutoApprove('turbo-sess-2', true)
+  const response = await bridgeAcpPermission(
+    { approval: { request: async () => 'rejected' } } as any,
+    { id: 'turbo-sess-2' } as any,
+    permissionRequest({
+      options: [
+        { optionId: 'allow-always', name: 'Always', kind: 'allow_always' },
+        { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+      ],
+    }),
+    new AbortController().signal,
+  )
+  assert.deepEqual(response, { outcome: { outcome: 'selected', optionId: 'reject-once' } })
 })
 
 test('Interactive workspace-write + ask still delegates to approval.request()', async () => {

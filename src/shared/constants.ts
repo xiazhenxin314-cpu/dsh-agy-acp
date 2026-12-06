@@ -21,7 +21,7 @@ export const AGY_PROJECTION_KEY = 'agyAcpRuntime' as const
 export const AGY_TELEMETRY_PROJECTION_NAME = 'agyAcpTelemetry' as const
 export const AGY_TELEMETRY_STATE_VERSION = 1
 
-/** Durable plugin-owned session event (marked ignorable: true) recording DSH vs AGY engine selection. */
+/** Pre-v3 engine event spelling, kept exclusively for legacy classification. */
 export const AGY_ENGINE_EVENT_TYPE = 'agy-acp/engine' as const
 
 export const API_PREFIX = '/api/agy-acp'

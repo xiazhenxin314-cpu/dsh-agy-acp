@@ -7,6 +7,7 @@ import { DeepSeekWhaleIcon, GeminiAuroraIcon } from '../brand-marks/BrandIcons.j
 import { ThemePicker } from '../theme-engine/ThemePicker.js'
 import type { ThemeController } from '../theme-engine/controller.js'
 import type { EngineStore } from './store.js'
+import { engineSessionView } from './view.js'
 
 export function LockIcon() {
   return <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">
@@ -98,6 +99,10 @@ function LockedSwitchWithConfirm({
         className="agy-acp-lock-popover"
         role="dialog"
         aria-label={t('engine.confirmTitle', { current })}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape') return
+          queueMicrotask(() => trigger.current?.focus({ preventScroll: true }))
+        }}
         onToggle={(e) => {
           const isOpen = (e as unknown as { newState?: string }).newState === 'open'
           setOpen(isOpen)
@@ -127,6 +132,8 @@ function LockedSwitchWithConfirm({
             data-target={targetAttr}
             onClick={() => {
               panel.current?.hidePopover()
+              // Return focus to the trigger after the commit, not before it.
+              queueMicrotask(() => trigger.current?.focus({ preventScroll: true }))
               if (sessionId) void engine.switchEngine(sessionId)
             }}
           >
@@ -150,19 +157,24 @@ interface Props {
 export function EngineToggleBar({ sessionId, wide, engine, themes, useDocumentPortal, t }: Props) {
   const view = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const theme = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
-  const live = sessionId !== undefined && view.sessionId === sessionId
-  const agy = live && view.family === 'agy-acp'
-  const locked = live && view.runtime?.locked === true
+  // One authoritative view: the optimistic overlay and the live projection can
+  // never disagree here, and the switch is inert while a mutation is in flight.
+  const session = engineSessionView(view, sessionId)
+  const live = session.bound
+  const agy = live && session.family === 'agy-acp'
+  const locked = live && session.locked
   const current = agy ? 'AGY' : 'DSH'
   const target = agy ? 'DSH' : 'AGY'
   const currentName = agy ? 'Antigravity' : 'DeepSeek Harness'
   const targetName = agy ? 'DeepSeek Harness' : 'Antigravity'
   const label = locked ? t('engine.locked', { current: currentName, target: targetName }) : t('engine.useAgy')
-  const issue = view.error ? t(view.error) : view.statusFailed ? t('engine.statusFailed')
-    : theme.saveFailed ? t('theme.saveFailed') : undefined
+  // A model-selection failure is reported once, inside the AGY picker.
+  const issue = session.error && session.errorSource !== 'model' ? t(session.error)
+    : view.statusFailed ? t('engine.statusFailed')
+      : theme.saveFailed ? t('theme.saveFailed') : undefined
 
   // Fix F-07: always disable while switching or disconnected even when locked.
-  const inactive = !live || !view.runtime || view.switching
+  const inactive = !live || !view.runtime || session.switching
   return <>
     <div className="agy-acp-engine-bar" data-wide={wide}>
       {wide && useDocumentPortal && <ThemePicker themes={themes} t={t} useDocumentPortal={useDocumentPortal} />}
@@ -172,7 +184,7 @@ export function EngineToggleBar({ sessionId, wide, engine, themes, useDocumentPo
           wide={wide}
           agy={agy}
           inactive={inactive}
-          switching={view.switching}
+          switching={session.switching}
           current={currentName}
           target={targetName}
           currentAttr={current}
@@ -186,7 +198,7 @@ export function EngineToggleBar({ sessionId, wide, engine, themes, useDocumentPo
       ) : (
         <button type="button" className="agy-acp-engine-switch" data-engine={current} data-locked={locked}
           data-problem={!!issue} role={locked ? undefined : 'switch'} aria-checked={locked ? undefined : agy}
-          aria-label={label} aria-disabled={inactive} aria-busy={view.switching}
+          aria-label={label} aria-disabled={inactive} aria-busy={session.switching}
           title={issue ? `${label} · ${issue}` : label} disabled={inactive}
           onClick={() => { if (sessionId) void engine.switchEngine(sessionId) }}>
           {wide ? <>

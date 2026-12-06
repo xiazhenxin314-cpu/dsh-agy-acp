@@ -1,6 +1,14 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineDomain, domainTable, type Domain, type KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { z as zod } from 'zod'
+import type { Session } from '@deepseek-ai/dsh-session'
+import {
+  classifyEngineHistory,
+  engineStateSchema,
+  type EngineHistory,
+  type EngineState,
+} from '../gate/engine-state.js'
 import { getOptionalService } from '../service-lookup.js'
 
 export interface AcpSessionRecord {
@@ -10,6 +18,13 @@ export interface AcpSessionRecord {
   readonly lastSurfaceReplaceGeneration: number
   readonly currentModel?: string
   readonly currentEffort?: string
+  /**
+   * Identity of the ACP link (one spawned `agy` process) that owned
+   * {@link acpSessionId}. A saved session id is only meaningful to the process
+   * that created it, so readers must not reuse the id when this is absent
+   * (every row written before domain version 3) or differs from the live link.
+   */
+  readonly linkIdentity?: string
 }
 
 const sessionRecordSchema: zod.ZodType<AcpSessionRecord> = zod.object({
@@ -19,11 +34,16 @@ const sessionRecordSchema: zod.ZodType<AcpSessionRecord> = zod.object({
   lastSurfaceReplaceGeneration: zod.number().int().nonnegative(),
   currentModel: zod.string().optional(),
   currentEffort: zod.string().optional(),
+  linkIdentity: zod.string().min(1).optional(),
 })
 
 const AGY_DOMAIN_SPEC = defineDomain({
   name: 'agy_acp',
-  version: 1,
+  // Version 3 replaces the process-local `linkGeneration` counter of version 2
+  // with a per-link `linkIdentity`. Version-1 and version-2 rows stay readable;
+  // they carry no identity, so they are simply never reused — the safe default.
+  version: 3,
+  compatibleVersions: [1, 2],
   layout: 'per-record',
   invalidRecords: 'backup-and-skip',
   tables: {
@@ -31,46 +51,162 @@ const AGY_DOMAIN_SPEC = defineDomain({
   },
 })
 
+// Not a derived cache: a bad authoritative row must fail closed, not be backed up and skipped.
+const ENGINE_DOMAIN = defineDomain({
+  name: 'agy_acp_engine',
+  version: 1,
+  layout: 'per-record',
+  tables: { engines: domainTable<string, EngineState>(engineStateSchema) },
+})
+
+export class EngineStoreUnavailable extends Error {}
+export class IncompatibleEngineHistory extends Error {}
+
+/** Session ids whose store lane the current async call chain already holds. */
+const heldLanes = new AsyncLocalStorage<ReadonlySet<string>>()
+
 /**
- * Durable DSH sessionId -> ACP session mapping backed by `ctx.storageDomain`
- * when mounted, falling back to process memory in minimal/test profiles.
+ * Durable DSH sessionId -> ACP session mapping and engine row, backed by
+ * `ctx.storageDomain`. `init()` fails closed when no durable domain exists, so a
+ * plugin-managed store is never silently downgraded to process memory; the
+ * in-memory map only serves stores a minimal host never opened.
  */
 export class AcpSessionStore {
   private readonly memory = new Map<string, AcpSessionRecord>()
   private domain: Domain<typeof AGY_DOMAIN_SPEC> | undefined
   private table: KvTable<string, AcpSessionRecord> | undefined
+  private engineDomain: Domain<typeof ENGINE_DOMAIN> | undefined
+  private engineTable: KvTable<string, EngineState> | undefined
+  private readonly classified = new WeakMap<Session, ReturnType<typeof classifyEngineHistory>>()
+  private readonly lanes = new Map<string, Promise<unknown>>()
+  private readonly changing = new Set<string>()
+  private closed = false
   private openPromise: Promise<void> | undefined
+  private readonly ctx: Context
 
-  constructor(private readonly ctx: Context) {}
+  // A plain field, not a constructor parameter property: the repo test runner
+  // (node --experimental-strip-types) rejects parameter properties.
+  constructor(ctx: Context) {
+    this.ctx = ctx
+  }
 
   async init(targetCtx: Context = this.ctx): Promise<void> {
+    if (this.closed) throw new EngineStoreUnavailable('ACP session storage is closed.')
     if (this.openPromise) return this.openPromise
-    const storageDomain = getOptionalService<{ open(spec: typeof AGY_DOMAIN_SPEC): Promise<Domain<typeof AGY_DOMAIN_SPEC>> }>(
-      targetCtx,
-      'storageDomain',
-    ) ?? getOptionalService<{ open(spec: typeof AGY_DOMAIN_SPEC): Promise<Domain<typeof AGY_DOMAIN_SPEC>> }>(
-      this.ctx,
-      'storageDomain',
-    )
-    if (!storageDomain) return
-    this.openPromise = (async () => {
+    const storage = getOptionalService<Context['storageDomain']>(targetCtx, 'storageDomain')
+      ?? getOptionalService<Context['storageDomain']>(this.ctx, 'storageDomain')
+    if (!storage) throw new EngineStoreUnavailable('DSH durable storage is unavailable.')
+    const open = async () => {
+      const engines = await storage.open(ENGINE_DOMAIN)
       try {
-        const domain = await storageDomain.open(AGY_DOMAIN_SPEC)
-        this.domain = domain
-        const table = domain.table('sessions')
-        this.table = table
-        for (const [k, v] of table.entries()) {
-          this.memory.set(k, v)
-        }
-      } catch (err) {
-        this.ctx.logger.warn('dsh-agy-acp: storageDomain open failed, falling back to memory store:', err)
+        const sessions = await storage.open(AGY_DOMAIN_SPEC)
+        if (this.closed) { await sessions.close(); throw new EngineStoreUnavailable('ACP session storage is closing.') }
+        this.domain = sessions
+        this.table = sessions.table('sessions')
+        this.engineDomain = engines
+        this.engineTable = engines.table('engines')
+        this.memory.clear() // the durable table replaces any test/minimal-host cache
+      } catch (error) {
+        // A failed open leaves the store not ready: no half-open domain, no table.
+        this.domain = this.engineDomain = undefined
+        this.table = this.engineTable = undefined
+        await engines.close()
+        throw error
       }
-    })()
+    }
+    this.openPromise = open().catch(error => { this.openPromise = undefined; throw error })
     return this.openPromise
   }
 
   get(dshSessionId: string): AcpSessionRecord | undefined {
-    return this.table?.get(dshSessionId) ?? this.memory.get(dshSessionId)
+    return this.table ? this.table.get(dshSessionId) : this.memory.get(dshSessionId)
+  }
+
+  get engineReady(): boolean { return this.engineTable !== undefined && !this.closed }
+
+  readEngine(id: string): EngineState | undefined {
+    return this.requireEngineTable().get(id)
+  }
+
+  stateOf(session: Session): EngineState {
+    const table = this.requireEngineTable()
+    // The durable row is the engine authority. A log hint only fills a session
+    // that never committed a row, so a damaged hint cannot close an openable one.
+    const durable = table.get(session.id)
+    if (durable) return durable
+    const history = this.engineHistory(session)
+    if (history.kind !== 'compatible') throw new IncompatibleEngineHistory('Session has incompatible engine history.')
+    return history.state ?? { family: 'dsh', turnStarted: false }
+  }
+
+  private engineHistory(session: Session): EngineHistory {
+    let history = this.classified.get(session)
+    if (!history) {
+      history = classifyEngineHistory(
+        session.snapshotEvents(),
+        (message) => {
+          try { this.ctx.logger?.warn?.(message) } catch {
+            // A logging failure must never turn a readable log into a refusal.
+          }
+        },
+      )
+      this.classified.set(session, history)
+    }
+    return history
+  }
+
+  async hydrateEngine(session: Session): Promise<void> {
+    const state = this.stateOf(session)
+    const table = this.requireEngineTable()
+    if (!table.get(session.id) && (state.turnStarted || state.family === 'agy-acp')) await table.put(session.id, state)
+  }
+
+  async saveEngine(session: Session, state: EngineState): Promise<void> {
+    const previous = this.stateOf(session)
+    if (previous.turnStarted && (!state.turnStarted || previous.family !== state.family)) {
+      throw new IncompatibleEngineHistory('The session engine is locked.')
+    }
+    await this.requireEngineTable().put(session.id, engineStateSchema.parse(state))
+  }
+
+  /**
+   * Run `operation` while holding the session's lane. A nested call made by an
+   * operation that already holds the lane runs inline instead of queueing behind
+   * the very lock it inherits, so a transition can update the mapping row inside
+   * its own lane without deadlocking.
+   * @param sessionId - DSH session id the lane belongs to.
+   * @param operation - work that must not interleave with another lane holder.
+   * @returns the operation's own result or failure.
+   */
+  serialize<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
+    if (heldLanes.getStore()?.has(sessionId)) return operation()
+    const run = (this.lanes.get(sessionId) ?? Promise.resolve()).then(() => {
+      const held = new Set(heldLanes.getStore() ?? [])
+      held.add(sessionId)
+      return heldLanes.run(held, operation)
+    })
+    const settled = run.then(() => {}, () => {})
+    this.lanes.set(sessionId, settled)
+    void settled.then(() => { if (this.lanes.get(sessionId) === settled) this.lanes.delete(sessionId) })
+    return run
+  }
+
+  listAgyEngineIds(): string[] {
+    if (!this.engineReady) return []
+    return [...this.requireEngineTable().entries()].filter(([, state]) => state.family === 'agy-acp').map(([id]) => id)
+  }
+
+  isChanging(id: string): boolean { return this.changing.has(id) }
+
+  mutateEngine<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    if (this.changing.has(id)) return Promise.reject(new IncompatibleEngineHistory('Engine change already in progress.'))
+    this.changing.add(id)
+    return this.serialize(id, operation).finally(() => { this.changing.delete(id) })
+  }
+
+  private requireEngineTable(): KvTable<string, EngineState> {
+    if (!this.engineTable || this.closed) throw new EngineStoreUnavailable('Engine state is not ready.')
+    return this.engineTable
   }
 
   listSessionIds(): string[] {
@@ -84,25 +220,33 @@ export class AcpSessionStore {
   }
 
   async set(dshSessionId: string, record: AcpSessionRecord): Promise<void> {
-    this.memory.set(dshSessionId, record)
-    if (this.table) {
-      await this.table.put(dshSessionId, record)
+    if (this.closed) throw new EngineStoreUnavailable('ACP session storage is closed.')
+    const validated = sessionRecordSchema.parse(record)
+    if (!this.table) {
+      // Minimal profiles and tests run without `storageDomain`; there the cache is the store.
+      this.memory.set(dshSessionId, validated)
+      return
     }
+    // Durable first, memory second: a rejected write surfaces instead of leaving the
+    // process believing a mapping is saved, and the cache never claims more than the medium.
+    await this.table.put(dshSessionId, validated)
+    this.memory.set(dshSessionId, validated)
   }
 
   async delete(dshSessionId: string): Promise<void> {
-    this.memory.delete(dshSessionId)
     if (this.table) {
       await this.table.delete(dshSessionId)
     }
+    this.memory.delete(dshSessionId)
   }
 
   async close(): Promise<void> {
-    if (this.domain) {
-      const d = this.domain
-      this.domain = undefined
-      this.table = undefined
-      await d.close()
-    }
+    this.closed = true
+    await this.openPromise?.catch(() => {})
+    await Promise.allSettled(this.lanes.values())
+    await Promise.all([this.domain?.close(), this.engineDomain?.close()])
+    this.domain = this.engineDomain = undefined
+    this.table = this.engineTable = undefined
+    this.memory.clear()
   }
 }

@@ -45,6 +45,7 @@ import { surfaceCss } from '../../src/client/features/theme-engine/surface-css.t
 import { WORKBENCH_STYLES } from '../../src/client/features/workbench/styles.ts'
 import { THEME_IDS, type ThemePresetId } from '../../src/shared/constants.ts'
 import { createFixture, findAllElements, findElement, status } from './bundle-fixture.ts'
+import { createAgyFileMentionsResolver, parseAssistantFileMention } from '../../src/client/features/chat-file-mentions/register.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(__dirname, '../..')
@@ -1352,6 +1353,63 @@ test('useHeroCopySync.ts enforces D2=甲 sibling guard (safe no-op when anchor m
   assert.equal(badgeSpan.textContent, '预览版')
 })
 
+test('useHeroCopySync re-resolves host-replaced headline spans and restores their native copy', async t => {
+  const dom = createDomTestEnv()
+  t.after(dom.cleanup)
+
+  const { useHeroCopySync } = loadClientModule<{
+    useHeroCopySync: (
+      markRef: React.RefObject<HTMLElement | null>,
+      family: 'dsh' | 'agy-acp',
+      heroTitle: string,
+      heroBadge: string,
+      staticVisualMode: boolean,
+    ) => void
+  }>('src/client/features/hero-custom/useHeroCopySync.ts')
+
+  function Harness({ family, heroTitle, heroBadge }: { family: 'dsh' | 'agy-acp'; heroTitle: string; heroBadge: string }) {
+    const ref = React.useRef<HTMLSpanElement | null>(null)
+    useHeroCopySync(ref, family, heroTitle, heroBadge, true)
+    return React.createElement('div', { className: 'hero-row' },
+      React.createElement('div', { className: 'hitbox' },
+        React.createElement('div', { 'data-slot': 'conversation.hero.brand.mark' },
+          React.createElement('span', { ref, className: 'agy-acp-hero-mark' }),
+        ),
+      ),
+      React.createElement('div', { className: 'title-group' },
+        React.createElement('span', { className: 'title-span' }, '原始标题'),
+        React.createElement('span', { className: 'badge-span' }, '原始徽章'),
+      ),
+    )
+  }
+
+  const mounted = dom.mount(React.createElement(Harness, { family: 'agy-acp', heroTitle: 'Custom Gemini', heroBadge: 'Lab' }))
+  const titleGroup = mounted.container.querySelector('.title-group') as unknown as HTMLElement
+  assert.equal(titleGroup.querySelector('.title-span')?.textContent, 'Custom Gemini')
+
+  // Host re-render replaces both span nodes while the hook stays mounted.
+  await act(async () => {
+    titleGroup.innerHTML = '<span class="title-span">新的标题</span><span class="badge-span">新徽章</span>'
+    await drain()
+  })
+  const newTitle = titleGroup.querySelector('.title-span') as unknown as HTMLElement
+  const newBadge = titleGroup.querySelector('.badge-span') as unknown as HTMLElement
+  assert.equal(newTitle.textContent, 'Custom Gemini')
+  assert.equal(newBadge.textContent, 'Lab')
+  assert.equal(newTitle.dataset.agyHeroRole, 'title')
+  assert.equal(newTitle.dataset.agyNativeText, '新的标题')
+  assert.equal(newBadge.dataset.agyNativeText, '新徽章')
+
+  // Switching to DSH restores the replaced nodes' own host copy, not our custom text.
+  await act(async () => {
+    mounted.root.render(React.createElement(Harness, { family: 'dsh', heroTitle: 'Custom Gemini', heroBadge: 'Lab' }))
+    await drain()
+  })
+  assert.equal(newTitle.textContent, '新的标题')
+  assert.equal(newBadge.textContent, '新徽章')
+  assert.equal(newTitle.dataset.agyCustomApplied, undefined)
+})
+
 // ============================================================================
 // 6. CSS Boundary Rules across all 8 stylesheets
 // ============================================================================
@@ -1471,6 +1529,9 @@ test('conversation.input.overlay uses primitive Object.is selectors, keyed ring,
   const { registerInputSlot } = loadClientModule<{
     registerInputSlot: (ctx: unknown, themes?: unknown) => void
   }>('src/client/slots/conversation-input/register.tsx')
+  const { resolveComposerAnchors } = loadClientModule<{
+    resolveComposerAnchors: (markerEl: HTMLElement | null) => { cardEl: HTMLElement | null; contentEl: HTMLElement | null; textboxEl: HTMLElement | null }
+  }>('src/client/features/theme-engine/composer-dom-bridge.ts')
 
   const slotsMap = new Map<string, React.FC<Record<string, unknown>>>()
   const strictCtx = new Proxy({
@@ -1592,10 +1653,165 @@ test('conversation.input.overlay uses primitive Object.is selectors, keyed ring,
   const ringTyping2 = mounted.container.querySelector('.agy-acp-composer-ring')
   assert.equal(ringTyping2, ringTyping1, 'ring must NOT remount while staying in typing-active')
 
+  // Pinned InputBar.ts: the workspace trigger is an inert recovery surface, not a lock.
+  textbox.setAttribute('aria-haspopup', 'menu')
+  await act(async () => {
+    mounted.root.render(React.createElement(CardHarness, { version: 4 }))
+    await drain()
+  })
+  assert.equal(marker.getAttribute('data-agy-workspace-trigger'), 'true')
+  assert.notEqual(marker.getAttribute('data-agy-composer-state'), 'error-or-locked')
+
+  // P2-04: the host may replace the composer card and re-parent the overlay;
+  // anchors, focus listeners and the ResizeObserver must rebind to the new card.
+  const contentEl = mounted.container.querySelector('[data-conversation-content]') as unknown as HTMLElement
+  const oldCard = mounted.container.querySelector('[data-composer-card]') as unknown as HTMLElement
+  const oldOverlay = oldCard.querySelector('[data-composer-overlay]') as unknown as HTMLElement
+  const replacement = dom.document.createElement('div') as unknown as HTMLElement
+  replacement.setAttribute('data-composer-card', '')
+  replacement.innerHTML = '<div data-composer-input="" role="textbox" tabindex="0"></div><div data-composer-overlay=""></div>'
+  const newOverlay = replacement.querySelector('[data-composer-overlay]') as unknown as HTMLElement
+  await act(async () => {
+    newOverlay.appendChild(oldOverlay as unknown as Node)
+    contentEl.appendChild(replacement as unknown as Node)
+    oldCard.remove()
+    await drain()
+  })
+  const newTextbox = replacement.querySelector('[data-composer-input]') as unknown as HTMLTextAreaElement
+  await act(async () => {
+    newTextbox.focus()
+    newTextbox.dispatchEvent(new dom.win.Event('focusin', { bubbles: true }) as unknown as Event)
+    await drain()
+  })
+  assert.equal(resolveComposerAnchors(marker).cardEl, replacement)
+  assert.equal(marker.getAttribute('data-agy-editor-focused'), 'true', 'rebound listeners must read the replacement textbox')
+
+  // Restore the React-owned parent chain so unmount can detach its own nodes.
+  await act(async () => {
+    oldCard.appendChild(oldOverlay as unknown as Node)
+    contentEl.appendChild(oldCard as unknown as Node)
+    replacement.remove()
+    await drain()
+  })
+
   // P2-1: !cardEl fail-open produces hidden state
   const orphanOverlay = dom.mount(
     React.createElement('div', null, React.createElement(renderOverlay, { sessionId: 's1', useInput, useSession })),
   )
   const orphanMarker = orphanOverlay.container.querySelector('[data-agy-composer-overlay-marker]') as unknown as HTMLElement
   assert.equal(orphanMarker.getAttribute('data-agy-composer-state'), 'hidden')
+})
+
+test('file mentions preserve UNC authority and keep stock resolution authoritative', () => {
+  assert.deepEqual(parseAssistantFileMention('file://server/share/a.ts:7', '/workspace'), { path: '//server/share/a.ts', line: 7 })
+  assert.deepEqual(parseAssistantFileMention('file:///workspace/src/app.ts#L42', '/workspace'), { path: '/workspace/src/app.ts', line: 42 })
+  assert.deepEqual(parseAssistantFileMention('file://localhost/workspace/b.ts', '/workspace'), { path: '/workspace/b.ts' })
+
+  const stockMatch = { open: () => {}, label: 'stock' }
+  const stock = { resolve: (value: string) => value === 'stock-target' ? stockMatch : undefined }
+  const opened: Array<{ path: string; line?: number }> = []
+  const resolver = createAgyFileMentionsResolver(
+    { openFile: ((path: string, options?: { line?: number }) => {
+      opened.push({ path, ...(options?.line ? { line: options.line } : {}) })
+    }) as (path: string) => void },
+    stock,
+    undefined,
+  )
+  assert.equal(resolver.resolve('stock-target'), stockMatch)
+  assert.equal(resolver.resolve('plain prose'), undefined)
+  const unc = resolver.resolve('file://server/share/a.ts:7')
+  assert.ok(unc)
+  assert.equal(unc.label, '//server/share/a.ts')
+  unc.open()
+  assert.deepEqual(opened, [{ path: '//server/share/a.ts', line: 7 }])
+})
+
+test('AgySettingsPage keeps dirty hero drafts across status refreshes and reverts only explicitly', async t => {
+  const dom = createDomTestEnv()
+  t.after(dom.cleanup)
+  const { AgySettingsPage } = loadClientModule<{ AgySettingsPage: React.FC<Record<string, unknown>> }>('src/client/features/settings-panel/AgySettingsPage.tsx')
+
+  let live = { ...status, staticVisualMode: false, heroTitle: 'Alpha', heroBadge: 'Beta', filterSidebarByEngine: true, hideHeroPresetInAgy: true, forwardWorkspaceInstructions: false, turboAutoApprove: false }
+  const engineListeners = new Set<() => void>()
+  let engineSnap: Record<string, unknown> = {
+    family: 'dsh', switching: false, cordisSaving: false, cordisError: false,
+    configSaving: false, configError: false, agySessionIds: new Set<string>(),
+    imageGenPluginEnabled: false, telemetryPluginEnabled: false, swarmPluginEnabled: false,
+    forwardWorkspaceInstructions: false, status: live,
+  }
+  const posts: Array<Record<string, unknown>> = []
+  const notifyEngine = () => { for (const fn of engineListeners) fn() }
+  const engine = {
+    subscribe: (fn: () => void) => { engineListeners.add(fn); return () => { engineListeners.delete(fn) } },
+    getSnapshot: () => engineSnap,
+    refreshStatus: async () => {},
+    updateConfig: async (changes: Record<string, unknown>) => {
+      posts.push(changes)
+      live = { ...live, ...changes } as typeof live
+      engineSnap = { ...engineSnap, status: live }
+      notifyEngine()
+      return true
+    },
+  }
+  const themesSnap = { available: true, saving: false, saveFailed: false, active: 'gemini-optical', config: { dshTheme: 'dsh-native', agyTheme: 'gemini-optical', activeTheme: 'dsh-native', agyAutoTheme: 'gemini-optical', manualOverride: false } }
+  const themes = { subscribe: () => () => {}, getSnapshot: () => themesSnap, chooseFor: async () => {}, resetDefaults: async () => {} }
+  const authSnap = {
+    busyAction: 'idle', pollingActive: false, actionError: null, errorDetail: null,
+    logoutConfirming: false, copiedCli: false, authStatus: live.authStatus,
+  }
+  const auth = {
+    subscribe: () => () => {},
+    getSnapshot: () => authSnap,
+    setPollingActive: () => {},
+    refresh: async () => {},
+    login: async () => {},
+    requestLogout: () => {},
+    confirmLogout: async () => {},
+    cancelLogout: () => {},
+    copyLoginCommand: async () => {},
+    submitCallback: async () => true,
+  }
+
+  const page = dom.mount(React.createElement(AgySettingsPage, { engine, themes, auth, t: (key: string) => key }))
+  const input = page.container.querySelector('#agy-acp-hero-title-input') as unknown as HTMLInputElement
+  assert.ok(input)
+  assert.equal(input.value, 'Alpha')
+  assert.ok(page.container.querySelector('[data-agy-strict-lock][data-readonly="true"]'))
+
+  // React's per-node props mirror the real handler; happy-dom does not synthesize
+  // React's onChange from a raw input event, so call the mounted handler directly.
+  const reactProps = (el: Element) => (el as unknown as Record<string, Record<string, (event: unknown) => void>>)[
+    Object.keys(el).find(key => key.startsWith('__reactProps')) as string
+  ]
+  const setInputValue = (value: string) => reactProps(input).onChange({ currentTarget: { value } })
+
+  await act(async () => { setInputValue('Draft title'); await drain() })
+  assert.equal(input.value, 'Draft title')
+  assert.ok(page.container.querySelector('[data-agy-revert="title"]'))
+
+  // A status refresh arrives while the field is dirty: the draft must survive.
+  await act(async () => {
+    live = { ...live, heroTitle: 'Server title' }
+    engineSnap = { ...engineSnap, status: live }
+    notifyEngine()
+    await drain()
+  })
+  assert.equal(input.value, 'Draft title')
+
+  // Escape is the explicit revert: adopt the latest saved value and clear dirty.
+  await act(async () => {
+    reactProps(input).onKeyDown({ key: 'Escape', keyCode: 27, nativeEvent: {}, currentTarget: { value: input.value } })
+    await drain()
+  })
+  assert.equal(input.value, 'Server title')
+  assert.equal(page.container.querySelector('[data-agy-revert="title"]'), null)
+
+  // Saving resets dirty only after the write succeeds.
+  await act(async () => { setInputValue('Saved title'); await drain() })
+  const saveButton = [...page.container.querySelectorAll('button')].find(button => button.textContent === 'settings.runtime.heroSave') as unknown as HTMLButtonElement
+  assert.ok(saveButton)
+  await act(async () => { reactProps(saveButton).onClick({}); await drain(); await drain() })
+  assert.deepEqual(posts.at(-1), { heroTitle: 'Saved title' })
+  assert.equal(input.value, 'Saved title')
+  assert.equal(page.container.querySelector('[data-agy-revert="title"]'), null)
 })

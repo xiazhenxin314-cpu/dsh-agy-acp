@@ -5,7 +5,6 @@ import type {} from '@deepseek-ai/dsh-config-editor'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import {
-  AGY_ENGINE_EVENT_TYPE,
   AGY_PROVIDER_ID,
   API_COMMANDS_PATH,
   API_CONFIG_PATH,
@@ -19,21 +18,17 @@ import {
 } from '../../shared/constants.js'
 import type {
   AgyCommandsSnapshot,
-  AgyConfigSnapshot,
   AgyStatusResponse,
+  ModelRouteRef,
   SessionOptionsResponse,
   UpdateAgyConfigRequest,
   UpdateSessionOptionsRequest,
 } from '../../shared/contracts.js'
-import { familyOfProvider, type RuntimeFamily } from '../../shared/family.js'
 import {
   getAcpSessionAvailableModes,
   getAcpSessionMode,
-  getActiveAcpLink,
   getLatestAcpCommands,
-  type AcpAgentLink,
 } from '../acp/agent-link.js'
-import type { AgyRuntimeProjectionState } from '../gate/projection.js'
 import { getOptionalService } from '../service-lookup.js'
 import {
   getSubmodulesStatus,
@@ -52,25 +47,29 @@ import {
   emptyWorkbenchSnapshot,
   fallbackAuthStatus,
   isAcpSessionMode,
-  isPlainRecord,
+  isOwnerPeer,
   isThemePreset,
-  readJsonBody,
+  readBoundedToken,
+  readConfigSnapshot,
+  readJsonRecord,
+  readSessionId,
+  readSharedConfigFields,
   resolveFallbackDshSelection,
+  sanitizeMessage,
   sendJson,
   type ApiRouteDeps,
+  type SessionEngineInput,
+  type SessionEngineResult,
+  type WebRoutePeer,
 } from './helpers.js'
 export type { ApiRouteDeps } from './helpers.js'
 
 export type WebRouteDeps = ApiRouteDeps & {
-  readonly getRuntimeProjectionHandle?: () => ProjectionHandle<AgyRuntimeProjectionState> | undefined
-}
-
-type SessionAgentLike = {
-  session?: { append?(t: string, d: unknown, o?: { ignorable?: boolean }): unknown }
-  model?: { current?(): { provider?: string } | undefined }
 }
 
 const THEME_FIELDS = ['dshTheme', 'agyTheme', 'activeTheme', 'agyAutoTheme'] as const
+/** Longest accepted artifact path inside one conversation directory. */
+const MAX_ARTIFACT_FILE_LEN = 512
 const BOOLEAN_FIELDS = [
   'agyAutoLink', 'manualOverride', 'soulMemoryEnabled', 'cordisDefaultEnabled',
   'presentEnabled', 'forwardWorkspaceInstructions', 'turboAutoApprove',
@@ -85,153 +84,156 @@ const CONFIG_SETTER_KEYS = [
   ...THEME_FIELDS, ...BOOLEAN_FIELDS, 'acpPermissionMode', 'heroTitle', 'heroBadge', 'accountRemark',
 ] as const
 
-async function readJsonRecord(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | undefined> {
-  let raw: unknown
+/** Whether `value` is one of the failure statuses the wiring may report. */
+function isEngineFailureStatus(value: unknown): value is 400 | 404 | 409 | 503 {
+  return value === 400 || value === 404 || value === 409 || value === 503
+}
+
+/** Validated engine change, or the public 400 reason it was refused. */
+function readEngineInput(body: Record<string, unknown>): { input?: SessionEngineInput; error?: string } {
+  const engine = body.engine
+  if (engine !== AGY_PROVIDER_ID && engine !== 'dsh') return { error: 'Invalid engine' }
+
+  const model = body.model === undefined ? undefined : readBoundedToken(body.model)
+  if (body.model !== undefined && model === undefined) return { error: 'Invalid model' }
+  const provider = body.provider === undefined ? undefined : readBoundedToken(body.provider)
+  if (body.provider !== undefined && provider === undefined) return { error: 'Invalid provider' }
+  const providerFitsEngine = engine === AGY_PROVIDER_ID
+    ? provider === undefined || provider === AGY_PROVIDER_ID
+    : provider !== AGY_PROVIDER_ID
+  if (!providerFitsEngine) return { error: 'Invalid provider for engine' }
+
+  let reasoningEffort: string | null | undefined
+  if (body.reasoningEffort === null) reasoningEffort = null
+  else if (body.reasoningEffort !== undefined) {
+    const effort = readBoundedToken(body.reasoningEffort)
+    if (effort === undefined) return { error: 'Invalid reasoningEffort' }
+    reasoningEffort = effort
+  }
+
+  return {
+    input: {
+      engine,
+      ...(model ? { model } : {}),
+      ...(provider ? { provider } : {}),
+      ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    },
+  }
+}
+
+/**
+ * Authoritative session admission. Fails closed: a missing callback answers
+ * 503, a thrown lookup answers 503 (an outage is not a denial), a genuine
+ * non-owner answers 403, and only a literal `true` admits.
+ */
+async function requireSessionAccess(
+  res: ServerResponse,
+  deps: WebRouteDeps,
+  sessionId: string,
+): Promise<boolean> {
+  const authorize = deps.authorizeSession
+  if (typeof authorize !== 'function') {
+    sendJson(res, 503, { error: 'Session authorization unavailable' })
+    return false
+  }
+  let allowed: boolean
   try {
-    raw = await readJsonBody(req)
+    allowed = (await authorize(sessionId)) === true
   } catch (err) {
-    sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid JSON' })
-    return undefined
+    deps.ctx.logger?.warn?.('dsh-agy-acp: authorizeSession failed:', err)
+    sendJson(res, 503, { error: 'Session authorization unavailable' })
+    return false
   }
-  if (!isPlainRecord(raw)) {
-    sendJson(res, 400, { error: 'Request body must be a JSON object' })
-    return undefined
-  }
-  return raw
+  if (!allowed) sendJson(res, 403, { error: 'Forbidden session' })
+  return allowed
 }
 
-function readSharedConfigFields(deps: WebRouteDeps) {
-  return {
-    soulMemoryEnabled: deps.config.soulMemoryEnabled?.get?.() ?? true,
-    cordisDefaultEnabled: deps.config.cordisDefaultEnabled?.get?.() ?? false,
-    presentEnabled: deps.config.presentEnabled?.get?.() ?? true,
-    forwardWorkspaceInstructions: deps.config.forwardWorkspaceInstructions?.get?.() ?? true,
-    acpPermissionMode: deps.config.acpPermissionMode?.get?.() ?? 'default',
-    turboAutoApprove: deps.config.turboAutoApprove?.get?.() ?? false,
-    hideHeroPresetInAgy: deps.config.hideHeroPresetInAgy?.get?.() ?? true,
-    filterSidebarByEngine: deps.config.filterSidebarByEngine?.get?.() ?? true,
-    staticVisualMode: deps.config.staticVisualMode?.get?.() ?? false,
-    heroTitle: deps.config.heroTitle?.get?.() ?? '',
-    heroBadge: deps.config.heroBadge?.get?.() ?? '',
-    accountRemark: deps.config.accountRemark?.get?.() ?? '',
-  }
+/** Brain reader that may additionally bind a conversation to its owning session. */
+type ConversationOwnership = {
+  ownsConversation?(sessionId: string, convId: string): boolean
 }
 
-function readConfigSnapshot(deps: WebRouteDeps): AgyConfigSnapshot {
-  const dshTheme = deps.config.dshTheme?.get?.() ?? deps.config.activeTheme?.get?.() ?? 'dsh-native'
-  const agyTheme = deps.config.agyTheme?.get?.() ?? deps.config.agyAutoTheme?.get?.() ?? 'gemini-optical'
-  return {
-    dshTheme,
-    agyTheme,
-    activeTheme: dshTheme,
-    agyAutoLink: true,
-    agyAutoTheme: agyTheme,
-    manualOverride: false,
-    ...readSharedConfigFields(deps),
+/**
+ * Conversation binding for workbench transcripts and artifacts. Fails closed:
+ * an absent reader answers 404, a missing or throwing binding answers 403.
+ */
+function requireConversationOwnership(
+  res: ServerResponse,
+  deps: WebRouteDeps,
+  sessionId: string,
+  convId: string,
+): boolean {
+  const reader = deps.brainReader as ConversationOwnership | undefined
+  if (!reader) {
+    sendJson(res, 404, { error: 'Workbench reader unavailable' })
+    return false
   }
+  const owns = reader.ownsConversation
+  let allowed = false
+  if (typeof owns === 'function') {
+    try {
+      allowed = owns.call(reader, sessionId, convId) === true
+    } catch {
+      allowed = false
+    }
+  }
+  if (!allowed) sendJson(res, 403, { error: 'Forbidden conversation' })
+  return allowed
 }
 
-function readRuntimeForSession(deps: WebRouteDeps, agent: SessionAgentLike | undefined): AgyRuntimeProjectionState | undefined {
-  if (!agent?.session) return undefined
+/**
+ * Read-only default DSH model for the status payload: the live
+ * `agentDefaultModel` selection when this Host provides one.
+ */
+function readAgentDefaultSelection(deps: WebRouteDeps): ModelRouteRef | null {
+  const svc = getOptionalService<{
+    currentSelection?: () => { provider?: unknown; model?: unknown; reasoningEffort?: unknown } | undefined
+  }>(deps.ctx, 'agentDefaultModel')
+  let selection: { provider?: unknown; model?: unknown; reasoningEffort?: unknown } | undefined
   try {
-    return deps.getRuntimeProjectionHandle?.()?.stateOf(agent.session as never)
+    selection = svc?.currentSelection?.()
   } catch {
-    return undefined
+    selection = undefined
   }
+  const provider = typeof selection?.provider === 'string' ? selection.provider : ''
+  const model = typeof selection?.model === 'string' ? selection.model : ''
+  if (!provider || !model || provider === AGY_PROVIDER_ID) return null
+  const effort = typeof selection?.reasoningEffort === 'string' ? selection.reasoningEffort : ''
+  return { provider, model, ...(effort ? { reasoningEffort: effort } : {}) }
 }
 
 async function handleSessionEnginePost(req: IncomingMessage, res: ServerResponse, deps: WebRouteDeps): Promise<void> {
   const body = await readJsonRecord(req, res)
   if (!body) return
-  if (typeof body.sessionId !== 'string' || !body.sessionId.trim()) {
-    sendJson(res, 400, { error: 'Missing sessionId' })
-    return
+  const sessionId = readSessionId(body.sessionId)
+  if (!sessionId) return sendJson(res, 400, { error: 'Missing sessionId' })
+  const parsed = readEngineInput(body)
+  if (!parsed.input) return sendJson(res, 400, { error: parsed.error ?? 'Invalid engine request' })
+
+  const change = deps.changeSessionEngine
+  if (typeof change !== 'function') return sendJson(res, 503, { error: 'Engine change unavailable' })
+  if (!(await requireSessionAccess(res, deps, sessionId))) return
+
+  const input = parsed.input
+  let result: SessionEngineResult | undefined
+  try {
+    result = await change(sessionId, input)
+  } catch (err) {
+    deps.ctx.logger?.warn?.('dsh-agy-acp: changeSessionEngine failed:', err)
   }
-
-  const sessionId = body.sessionId.trim()
-  const engine = body.engine === AGY_PROVIDER_ID ? AGY_PROVIDER_ID : 'dsh'
-  const targetFamily: RuntimeFamily = engine === AGY_PROVIDER_ID ? 'agy-acp' : 'dsh'
-  const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined
-  const reasoningEffort = typeof body.reasoningEffort === 'string' && body.reasoningEffort.trim()
-    ? body.reasoningEffort.trim()
-    : undefined
-
-  const agentsSvc = getOptionalService<{ get?(id: unknown): SessionAgentLike | undefined }>(deps.ctx, 'agents')
-  const agent = agentsSvc?.get?.(sessionId)
-  const runtimeState = readRuntimeForSession(deps, agent)
-  const isLocked = Boolean(runtimeState?.locked || runtimeState?.turnStarted || deps.isSessionLocked?.(sessionId))
-  const lockedFamily: RuntimeFamily | null =
-    runtimeState?.family
-    ?? (runtimeState?.lockedProvider ? familyOfProvider(runtimeState.lockedProvider) : null)
-    ?? (runtimeState?.pendingProvider ? familyOfProvider(runtimeState.pendingProvider) : null)
-    ?? (agent?.model?.current?.()?.provider ? familyOfProvider(agent.model.current()!.provider!) : null)
-    ?? (deps.sessionStore?.get(sessionId) ? 'agy-acp' : null)
-
-  if (isLocked && (lockedFamily !== targetFamily || targetFamily !== 'agy-acp' || deps.config.strictSingleModelLock)) {
-    sendJson(res, 409, { error: 'Session engine is locked after Turn 1.' })
-    return
+  if (result?.status !== 200) {
+    const status = isEngineFailureStatus(result?.status) ? result.status : 503
+    return sendJson(res, status, { error: sanitizeMessage(result?.error, 'Engine change rejected') })
   }
-
-  if (agent?.session && typeof agent.session.append === 'function') {
-    agent.session.append(
-      AGY_ENGINE_EVENT_TYPE,
-      { engine, ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}) },
-      { ignorable: true },
-    )
-  }
-
-  if (engine === AGY_PROVIDER_ID) {
-    const stickyModel = model ?? runtimeState?.lockedModel ?? runtimeState?.pendingModel ?? deps.defaultsTracker.getAgyDefault()?.model
-    if (model || (reasoningEffort && stickyModel)) {
-      deps.defaultsTracker.record({
-        provider: AGY_PROVIDER_ID,
-        model: model ?? stickyModel!,
-        ...(reasoningEffort ? { reasoningEffort } : {}),
-      })
-    }
-  } else if (model) {
-    const dshProvider = typeof body.provider === 'string' && body.provider.trim() && body.provider.trim() !== AGY_PROVIDER_ID
-      ? body.provider.trim()
-      : (deps.defaultsTracker.getDshDefault()?.provider ?? 'dsh')
-    deps.defaultsTracker.record({ provider: dshProvider, model, ...(reasoningEffort ? { reasoningEffort } : {}) })
-  }
-
-  const saved = deps.sessionStore?.get(sessionId)
-  if (engine === AGY_PROVIDER_ID && saved?.acpSessionId) {
-    const poolAny = deps.pool as unknown as {
-      getActiveLink?: () => AcpAgentLink | undefined
-      mainLink?: AcpAgentLink | undefined
-    }
-    const link = poolAny?.getActiveLink?.()
-      ?? (poolAny?.mainLink && !poolAny.mainLink.closed ? poolAny.mainLink : undefined)
-      ?? getActiveAcpLink()
-    if (link && !link.closed && typeof link.setConfigOption === 'function') {
-      if (model && link.catalog?.modelOptionId) {
-        await link.setConfigOption(saved.acpSessionId, link.catalog.modelOptionId, model).catch((err) => {
-          deps.ctx.logger?.warn?.('dsh-agy-acp: session-engine setConfigOption(model) failed:', err)
-        })
-      }
-      if (reasoningEffort && link.catalog?.thoughtOptionId) {
-        await link.setConfigOption(saved.acpSessionId, link.catalog.thoughtOptionId, reasoningEffort).catch((err) => {
-          deps.ctx.logger?.warn?.('dsh-agy-acp: session-engine setConfigOption(thought) failed:', err)
-        })
-      }
-    }
-    if (model || reasoningEffort) {
-      await Promise.resolve(deps.sessionStore?.set(sessionId, {
-        ...saved,
-        ...(model ? { currentModel: model } : {}),
-        ...(reasoningEffort ? { currentEffort: reasoningEffort } : {}),
-      })).catch(() => {})
-    }
-  }
-
+  // Whether the change reached a live peer is the wiring's verdict, never the route's.
+  const applied = result.applied
   sendJson(res, 200, {
     ok: true,
     sessionId,
-    engine,
-    ...(model ? { model } : {}),
-    ...(reasoningEffort ? { reasoningEffort } : {}),
+    engine: input.engine,
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+    ...(applied === 'live' || applied === 'deferred' ? { applied } : {}),
   })
 }
 
@@ -277,7 +279,7 @@ async function handleConfigPost(req: IncomingMessage, res: ServerResponse, deps:
     try {
       await editor.edit(entry, (current) => ({ ...current, ...nextPatch }))
     } catch (err) {
-      return sendJson(res, 500, { error: err instanceof Error ? err.message : 'Failed to persist config' })
+      return sendJson(res, 500, { error: sanitizeMessage(err instanceof Error ? err.message : '', 'Failed to persist config') })
     }
   } else {
     for (const key of CONFIG_SETTER_KEYS) {
@@ -289,6 +291,174 @@ async function handleConfigPost(req: IncomingMessage, res: ServerResponse, deps:
   sendJson(res, 200, readConfigSnapshot(deps))
 }
 
+/** One GET dispatch; its caller turns any unexpected failure into a fixed 503. */
+async function dispatchGet(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: WebRouteDeps,
+  url: URL,
+  peer: WebRoutePeer | undefined,
+): Promise<void> {
+  const pathname = url.pathname
+  if (pathname === API_STATUS_PATH) {
+    const cfg = readConfigSnapshot(deps)
+    const [bin, authStatus] = await Promise.all([
+      deps.pool.probeBinary(),
+      deps.authManager
+        ? (typeof deps.authManager.getCachedStatus === 'function'
+            ? Promise.resolve(deps.authManager.getCachedStatus())
+            : deps.authManager.getStatus())
+        : Promise.resolve(fallbackAuthStatus(cfg.accountRemark)),
+    ])
+    // Status is a read: the live default selection first, then the sticky
+    // tracker, then catalog discovery — never a write or a cache update.
+    const defaultDsh = readAgentDefaultSelection(deps)
+      ?? deps.defaultsTracker.getDshDefault()
+      ?? await resolveFallbackDshSelection(deps.ctx)
+    const body: AgyStatusResponse = {
+      agyInstalled: bin.installed,
+      agyPath: bin.path,
+      agyVersion: bin.version,
+      versionWarning: bin.versionWarning,
+      defaultDshSelection: defaultDsh,
+      defaultAgySelection: deps.defaultsTracker.getAgyDefault(),
+      availableAgyModels: deps.pool.getCachedModels(),
+      themesEnabled: isThemesPluginEnabled(),
+      themeConfig: {
+        dshTheme: cfg.dshTheme,
+        agyTheme: cfg.agyTheme,
+        activeTheme: cfg.dshTheme,
+        agyAutoLink: cfg.agyAutoLink,
+        agyAutoTheme: cfg.agyTheme,
+        manualOverride: cfg.manualOverride,
+      },
+      strictSingleModelLock: deps.config.strictSingleModelLock,
+      ...readSharedConfigFields(deps),
+      authStatus,
+      submodules: getSubmodulesStatus(),
+      agySessionIds: deps.listAgySessionIds ? [...deps.listAgySessionIds()] : [],
+    }
+    return sendJson(res, 200, body)
+  }
+  if (pathname === API_TELEMETRY_PATH) {
+    const sessionId = readSessionId(url.searchParams.get('sessionId'))
+    if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
+    if (!(await requireSessionAccess(res, deps, sessionId))) return
+    return sendJson(res, 200, await readSessionAgyTelemetry(sessionId, deps.ctx, deps.getTelemetryProjectionHandle?.()))
+  }
+  if (pathname === API_COMMANDS_PATH) {
+    const rawSession = url.searchParams.get('sessionId')
+    const sessionId = rawSession === null ? '' : readSessionId(rawSession)
+    if (sessionId === undefined) return sendJson(res, 400, { error: 'Invalid sessionId' })
+    if (sessionId && !(await requireSessionAccess(res, deps, sessionId))) return
+    const acpSessionId = sessionId ? (deps.sessionStore?.get(sessionId)?.acpSessionId ?? null) : null
+    const mode = acpSessionId
+      ? getAcpSessionMode(acpSessionId)
+      : sessionId && deps.getDesiredModeForSession
+        ? deps.getDesiredModeForSession(sessionId)
+        : (deps.config.acpPermissionMode?.get?.() ?? 'default')
+    const body: AgyCommandsSnapshot = {
+      sessionId,
+      acpSessionId,
+      commands: getLatestAcpCommands(acpSessionId ?? undefined),
+      mode,
+      availableModes: getAcpSessionAvailableModes(acpSessionId ?? undefined),
+    }
+    return sendJson(res, 200, body)
+  }
+  if (pathname === API_WORKBENCH_PATH) {
+    const sessionId = readSessionId(url.searchParams.get('sessionId'))
+    if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
+    if (!(await requireSessionAccess(res, deps, sessionId))) return
+    const acpSessionId = deps.sessionStore?.get(sessionId)?.acpSessionId ?? null
+    return sendJson(res, 200, deps.brainReader ? deps.brainReader.getWorkbenchSnapshot(sessionId) : emptyWorkbenchSnapshot(sessionId, acpSessionId))
+  }
+  if (pathname === API_WORKBENCH_TRANSCRIPT_PATH) {
+    const sessionId = readSessionId(url.searchParams.get('sessionId'))
+    if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
+    const convId = url.searchParams.get('convId')?.trim() ?? ''
+    if (!convId || !isValidConvId(convId)) return sendJson(res, 400, { error: 'Valid convId is required' })
+    if (!(await requireSessionAccess(res, deps, sessionId))) return
+    if (!requireConversationOwnership(res, deps, sessionId, convId)) return
+    return sendJson(res, 200, { convId, entries: deps.brainReader!.getTranscript(convId) })
+  }
+  if (pathname === API_WORKBENCH_ARTIFACT_PATH) {
+    const sessionId = readSessionId(url.searchParams.get('sessionId'))
+    if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
+    const convId = url.searchParams.get('convId')?.trim() ?? ''
+    const file = url.searchParams.get('file')?.trim() ?? ''
+    if (!convId || !file) return sendJson(res, 400, { error: 'convId and file are required' })
+    if (!isValidConvId(convId)) return sendJson(res, 400, { error: 'Valid convId is required' })
+    if (file.length > MAX_ARTIFACT_FILE_LEN || /[\u0000-\u001f\u007f]/.test(file)) return sendJson(res, 400, { error: 'Invalid file' })
+    if (!(await requireSessionAccess(res, deps, sessionId))) return
+    if (!requireConversationOwnership(res, deps, sessionId, convId)) return
+    const result = deps.brainReader!.readArtifactFile(convId, file)
+    if (result === 'forbidden') return sendJson(res, 403, { error: 'Forbidden artifact path' })
+    if (result === null) return sendJson(res, 404, { error: 'Artifact not found' })
+    // Brain artifacts are peer-supplied: never hand the browser active
+    // content such as SVG, even behind the read guards above.
+    if (result.mimeType === 'image/svg+xml' || result.filename.toLowerCase().endsWith('.svg')) {
+      return sendJson(res, 403, { error: 'Forbidden artifact type' })
+    }
+    res.statusCode = 200
+    res.setHeader('Content-Type', result.mimeType)
+    res.setHeader('Cache-Control', 'private, max-age=60')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox")
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.end(result.buffer)
+    return
+  }
+  if (pathname === API_SESSION_OPTIONS_PATH) {
+    const sessionId = readSessionId(url.searchParams.get('sessionId'))
+    if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
+    if (!(await requireSessionAccess(res, deps, sessionId))) return
+    const defaultEnabled = deps.config.cordisDefaultEnabled?.get?.() ?? false
+    const body: SessionOptionsResponse = { sessionId, cordisEnabled: isSessionCordisEnabled(sessionId, defaultEnabled) }
+    return sendJson(res, 200, body)
+  }
+  if (await handleAgyAuthRoutes(req, res, pathname, url, deps, peer)) return
+  sendJson(res, 404, { error: 'Not found' })
+}
+
+/**
+ * One request dispatch: URL parsing, every GET route, every POST route, and the
+ * auth sub-routes. The caller owns the single failure fallback.
+ */
+async function dispatchRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: WebRouteDeps,
+  peer: WebRoutePeer | undefined,
+): Promise<void> {
+  const url = new URL(req.url ?? '/', 'http://localhost')
+  if (req.method === 'GET') return dispatchGet(req, res, deps, url, peer)
+  const pathname = url.pathname
+  if (req.method === 'POST' && pathname === API_SESSION_ENGINE_PATH) {
+    return handleSessionEnginePost(req, res, deps)
+  }
+  if (req.method === 'POST' && pathname === API_CONFIG_PATH) {
+    return handleConfigPost(req, res, deps)
+  }
+  if (req.method === 'POST' && pathname === API_SESSION_OPTIONS_PATH) {
+    const rawBody = await readJsonRecord(req, res)
+    if (!rawBody) return
+    const payload = rawBody as Partial<UpdateSessionOptionsRequest>
+    const sessionId = readSessionId(payload.sessionId)
+    if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
+    if (typeof payload.cordisEnabled !== 'boolean') return sendJson(res, 400, { error: 'Invalid cordisEnabled' })
+    if (!(await requireSessionAccess(res, deps, sessionId))) return
+    if (deps.isSessionLocked?.(sessionId)) {
+      return sendJson(res, 409, { error: 'Session is locked after Turn 1; Cordis option cannot be changed.' })
+    }
+    setSessionCordisEnabled(sessionId, payload.cordisEnabled)
+    const defaultEnabled = deps.config.cordisDefaultEnabled?.get?.() ?? false
+    return sendJson(res, 200, { sessionId, cordisEnabled: isSessionCordisEnabled(sessionId, defaultEnabled) })
+  }
+  if (await handleAgyAuthRoutes(req, res, pathname, url, deps, peer)) return
+  sendJson(res, 404, { error: 'Not found' })
+}
+
 export function registerAgyWebRoutes(deps: WebRouteDeps): () => void {
   const webServer = getOptionalService<Context['webServer']>(deps.ctx, 'webServer')
   if (!webServer) return () => {}
@@ -297,127 +467,25 @@ export function registerAgyWebRoutes(deps: WebRouteDeps): () => void {
     kind: 'prefix',
     path: API_PREFIX,
     auth: 'required',
-    handler: async (req, res) => {
-      const url = new URL(req.url ?? '/', 'http://localhost')
-      const pathname = url.pathname
-
-      if (req.method === 'POST' && pathname === API_SESSION_ENGINE_PATH) {
-        return handleSessionEnginePost(req, res, deps)
-      }
-      if (req.method === 'GET' && pathname === API_STATUS_PATH) {
-        const cfg = readConfigSnapshot(deps)
-        const [bin, authStatus] = await Promise.all([
-          deps.pool.probeBinary(),
-          deps.authManager
-            ? (typeof deps.authManager.getCachedStatus === 'function'
-                ? Promise.resolve(deps.authManager.getCachedStatus())
-                : deps.authManager.getStatus())
-            : Promise.resolve(fallbackAuthStatus(cfg.accountRemark)),
-        ])
-        let defaultDsh = deps.defaultsTracker.getDshDefault()
-        if (!defaultDsh) {
-          defaultDsh = await resolveFallbackDshSelection(deps.ctx)
-          if (defaultDsh) deps.defaultsTracker.record(defaultDsh)
+    handler: async (req, res, peer?: WebRoutePeer) => {
+      // Conservative admission for every plugin endpoint: the local owner only.
+      // A missing Peer or any other Principal (remote access, viewer) is denied.
+      if (!isOwnerPeer(peer)) return sendJson(res, 403, { error: 'Forbidden' })
+      // One guarded dispatch for every method and URL: a request failure answers a
+      // fixed 503 instead of the pinned WebServer last resort rewriting an escaping
+      // throw into an empty 400. Parsing the URL is inside the guard on purpose.
+      try {
+        return await dispatchRequest(req, res, deps, peer)
+      } catch (err) {
+        deps.ctx.logger?.warn?.('dsh-agy-acp: route failed:', err)
+        // A failure after the headers left cannot become a clean error body:
+        // destroy the response rather than leave a half-written reply.
+        if (res.headersSent) {
+          if (!res.writableEnded) res.destroy()
+          return
         }
-        const body: AgyStatusResponse = {
-          agyInstalled: bin.installed,
-          agyPath: bin.path,
-          agyVersion: bin.version,
-          versionWarning: bin.versionWarning,
-          defaultDshSelection: defaultDsh,
-          defaultAgySelection: deps.defaultsTracker.getAgyDefault(),
-          availableAgyModels: deps.pool.getCachedModels(),
-          themesEnabled: isThemesPluginEnabled(),
-          themeConfig: {
-            dshTheme: cfg.dshTheme,
-            agyTheme: cfg.agyTheme,
-            activeTheme: cfg.dshTheme,
-            agyAutoLink: true,
-            agyAutoTheme: cfg.agyTheme,
-            manualOverride: false,
-          },
-          strictSingleModelLock: deps.config.strictSingleModelLock,
-          ...readSharedConfigFields(deps),
-          authStatus,
-          submodules: getSubmodulesStatus(),
-          agySessionIds: deps.listAgySessionIds ? [...deps.listAgySessionIds()] : [],
-        }
-        return sendJson(res, 200, body)
+        sendJson(res, 503, { error: 'Endpoint temporarily unavailable' })
       }
-      if (req.method === 'POST' && pathname === API_CONFIG_PATH) {
-        return handleConfigPost(req, res, deps)
-      }
-      if (req.method === 'GET' && pathname === API_TELEMETRY_PATH) {
-        const sessionId = url.searchParams.get('sessionId')?.trim()
-        if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
-        return sendJson(res, 200, await readSessionAgyTelemetry(sessionId, deps.ctx, deps.getTelemetryProjectionHandle?.()))
-      }
-      if (req.method === 'GET' && pathname === API_COMMANDS_PATH) {
-        const sessionId = url.searchParams.get('sessionId')?.trim() ?? ''
-        const acpSessionId = sessionId ? (deps.sessionStore?.get(sessionId)?.acpSessionId ?? null) : null
-        const mode = acpSessionId
-          ? getAcpSessionMode(acpSessionId)
-          : sessionId && deps.getDesiredModeForSession
-            ? deps.getDesiredModeForSession(sessionId)
-            : (deps.config.acpPermissionMode?.get?.() ?? 'default')
-        const body: AgyCommandsSnapshot = {
-          sessionId,
-          acpSessionId,
-          commands: getLatestAcpCommands(acpSessionId ?? undefined),
-          mode,
-          availableModes: getAcpSessionAvailableModes(acpSessionId ?? undefined),
-        }
-        return sendJson(res, 200, body)
-      }
-      if (req.method === 'GET' && pathname === API_WORKBENCH_PATH) {
-        const sessionId = url.searchParams.get('sessionId')?.trim()
-        if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
-        const acpSessionId = deps.sessionStore?.get(sessionId)?.acpSessionId ?? null
-        return sendJson(res, 200, deps.brainReader ? deps.brainReader.getWorkbenchSnapshot(sessionId) : emptyWorkbenchSnapshot(sessionId, acpSessionId))
-      }
-      if (req.method === 'GET' && pathname === API_WORKBENCH_TRANSCRIPT_PATH) {
-        const convId = url.searchParams.get('convId')?.trim() ?? ''
-        if (!convId || !isValidConvId(convId)) return sendJson(res, 400, { error: 'Valid convId is required' })
-        return sendJson(res, 200, { convId, entries: deps.brainReader ? deps.brainReader.getTranscript(convId) : [] })
-      }
-      if (req.method === 'GET' && pathname === API_WORKBENCH_ARTIFACT_PATH) {
-        const convId = url.searchParams.get('convId')?.trim() ?? ''
-        const file = url.searchParams.get('file')?.trim() ?? ''
-        if (!convId || !file) return sendJson(res, 400, { error: 'convId and file are required' })
-        if (!deps.brainReader) return sendJson(res, 404, { error: 'Workbench reader unavailable' })
-        const result = deps.brainReader.readArtifactFile(convId, file)
-        if (result === 'forbidden') return sendJson(res, 403, { error: 'Forbidden artifact path' })
-        if (result === null) return sendJson(res, 404, { error: 'Artifact not found' })
-        res.statusCode = 200
-        res.setHeader('Content-Type', result.mimeType)
-        res.setHeader('Cache-Control', 'private, max-age=60')
-        res.setHeader('X-Content-Type-Options', 'nosniff')
-        res.end(result.buffer)
-        return
-      }
-      if (req.method === 'GET' && pathname === API_SESSION_OPTIONS_PATH) {
-        const sessionId = url.searchParams.get('sessionId')?.trim()
-        if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
-        const defaultEnabled = deps.config.cordisDefaultEnabled?.get?.() ?? false
-        const body: SessionOptionsResponse = { sessionId, cordisEnabled: isSessionCordisEnabled(sessionId, defaultEnabled) }
-        return sendJson(res, 200, body)
-      }
-      if (req.method === 'POST' && pathname === API_SESSION_OPTIONS_PATH) {
-        const rawBody = await readJsonRecord(req, res)
-        if (!rawBody) return
-        const payload = rawBody as Partial<UpdateSessionOptionsRequest>
-        const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
-        if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
-        if (typeof payload.cordisEnabled !== 'boolean') return sendJson(res, 400, { error: 'Invalid cordisEnabled' })
-        if (deps.isSessionLocked?.(sessionId)) {
-          return sendJson(res, 409, { error: 'Session is locked after Turn 1; Cordis option cannot be changed.' })
-        }
-        setSessionCordisEnabled(sessionId, payload.cordisEnabled)
-        const defaultEnabled = deps.config.cordisDefaultEnabled?.get?.() ?? false
-        return sendJson(res, 200, { sessionId, cordisEnabled: isSessionCordisEnabled(sessionId, defaultEnabled) })
-      }
-      if (await handleAgyAuthRoutes(req, res, pathname, url, deps)) return
-      sendJson(res, 404, { error: 'Not found' })
     },
   })
 }

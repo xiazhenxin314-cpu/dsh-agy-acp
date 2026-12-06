@@ -42,6 +42,12 @@ export interface SniffedInputFacts {
   readonly hasOpenError: boolean
 }
 
+export interface ComposerAnchors {
+  readonly cardEl: HTMLElement | null
+  readonly contentEl: HTMLElement | null
+  readonly textboxEl: HTMLElement | null
+}
+
 export const NOOP_BLOCK_SERVICE: BlockServiceHandle = {
   getSnapshot: () => undefined,
   subscribe: () => () => {},
@@ -83,6 +89,19 @@ export function readComposerPhase(contentEl: HTMLElement | null): ComposerPhase 
   const raw = contentEl?.getAttribute('data-content-phase')
   if (raw === 'hero' || raw === 'active' || raw === 'settling') return raw
   return 'active'
+}
+
+/**
+ * Resolve the live card, content and textbox around the overlay marker.
+ * The host may replace the composer card (or its textbox) without remounting
+ * the overlay slot, so callers must re-run this instead of caching the first
+ * closest() result.
+ */
+export function resolveComposerAnchors(markerEl: HTMLElement | null): ComposerAnchors {
+  const cardEl = (markerEl?.closest('[data-composer-card]') as HTMLElement | null | undefined) ?? null
+  const contentEl = (markerEl?.closest('[data-conversation-content][data-content-phase]') as HTMLElement | null | undefined) ?? null
+  const textboxEl = (cardEl?.querySelector('[data-composer-input][role="textbox"]') as HTMLElement | null | undefined) ?? null
+  return { cardEl, contentEl, textboxEl }
 }
 
 export function isElementVisiblyMounted(el: HTMLElement | null): boolean {

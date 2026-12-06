@@ -284,6 +284,7 @@ test('Figure 2 Settings tab renders 3 clean cards, 2-step logout, OAuth drawer, 
   await drain()
   assert.equal(liveStatus.soulMemoryEnabled, false)
   assert.ok(findElement(tree, el => el.props.children === 'settings.runtime.strictLockOff'))
+  assert.ok(findElement(tree, el => el.props['data-agy-strict-lock'] === '' && el.props['data-readonly'] === 'true'))
 
   // 2-step Logout: first click asks confirmation without calling /auth/logout.
   let buttons = findAllElements(tree, el => el.type === 'button')
@@ -618,12 +619,11 @@ test('modelSelectorCss isolates AGY vs DSH models on [data-model-menu] without c
   assert.equal(registeredNames.has('conversation.input.model.options'), false)
   assert.equal(registeredNames.has('conversation.input.model.pane'), false)
 
+  // The stock menu is hidden by three rules only: the other engine's radio items (:has) and the stock seat (plain rule).
   assert.ok(fixture.styleContents.some(css =>
     css.includes('html[data-agy-engine="agy-acp"] [data-model-menu] [role="menuitemradio"]:has([data-provider-id]:not([data-provider-id="agy-acp"]))')
-    && css.includes('html[data-agy-engine="agy-acp"] [data-model-menu] [data-menu-group]:has([data-provider-id]):not(:has([data-provider-id="agy-acp"]))')
     && css.includes('html[data-agy-engine="agy-acp"] [data-model-menu] [data-slot="conversation.input.model.options"]')
-    && css.includes('html:not([data-agy-engine="agy-acp"]) [data-model-menu] [role="menuitemradio"]:has([data-provider-id="agy-acp"])')
-    && css.includes('html:not([data-agy-engine="agy-acp"]) [data-model-menu] [data-menu-group]:has([data-provider-id="agy-acp"])'),
+    && css.includes('html:not([data-agy-engine="agy-acp"]) [data-model-menu] [role="menuitemradio"]:has([data-provider-id="agy-acp"])'),
   ))
 })
 

@@ -5,9 +5,9 @@
 All optional capabilities live in independent subpath plugins within `@xiaoxia/dsh-agy-acp` (never polluting the core adapter when disabled) and share DSH host tools with Antigravity via `McpBridge` (`src/host/mcp/mcp-bridge.ts`):
 
 - **Transport**: Localhost-only (`127.0.0.1`) ephemeral HTTP+SSE MCP server authenticated with a fresh per-session/per-turn cryptographic Bearer token passed only in ACP `session/new` / `session/load` `mcpServers` config.
-- **PTC `run_code` Removal & Native Tool Capture (`src/host/tools/mcp-catalog.ts`)**:
-  - `McpToolCatalog` captures DSH agent tools **before** `proxy-registry.ts` swaps tools to `acp_*`.
-  - Uses `NativeToolRegistry.setRoot()` / explicit whitelist filtering (`ALLOWED_MCP_TOOL_NAMES`) and explicitly blocks `EXCLUDED_MCP_TOOL_NAMES = ['run_code']` so Antigravity uses its native ACP execution sandbox instead of DSH's PTC `run_code`, while keeping whitelisted MCP tools discoverable.
+- **PTC `run_code` Removal & Scoped MCP Bridge (`src/host/tools/mcp-catalog.ts`)**:
+  - `McpToolCatalog.describeForAgent` resolves the Agent-scoped definitions from the live DSH tools service in that Agent's own scope; there is no captured snapshot and no registry root swap.
+  - `callTool` executes the same scoped definition through `ctx.tools.execute` (DSH policy, approval and guards apply; the plugin records no `tool/call` of its own). It explicitly blocks `EXCLUDED_MCP_TOOL_NAMES = ['run_code']` so Antigravity uses its native ACP execution sandbox instead of DSH's PTC `run_code`, while keeping whitelisted MCP tools discoverable.
 
 ### Subpath Module Inventory (`src/host/submodules/registry.ts`)
 
@@ -26,10 +26,10 @@ All optional capabilities live in independent subpath plugins within `@xiaoxia/d
 
 **Core Requirement**: DSH's **Trajectory** (`轨迹`) view must reflect what Antigravity ACP **actually receives**, never misleadingly showing unforwarded DSH harness instructions (`"You are an AI Agent powered by DeepSeek harness."`, DSH core tool guides, or disabled `dsh-image-gen` reminders).
 
-1. **AGY System Prompt Precedence & Stable Prefix (`trajectory-prompt.ts` + `prompt-parts.ts`)**: AGY ACP built-in system prompt stays strictly first via `_meta.antigravity.systemPrompt.append`. `trajectory-prompt.ts` mirrors verbatim forwarded sections (`dsh:soul` -> `dsh:memory` -> `dsh:mcp-tools` -> `dsh:image-gen`, or `[]` when empty) and filters `contexts` by name (dropping only unbridged host-internal entries like `sandboxPolicy`/`approvalPolicy`/`webSurface`/`dsh-image-gen:*`).
-2. **Non-Destructive Pre-Step & Block-Level Decontamination (`pre-step-filter.ts` + `compaction-guard.ts`)**: Never calls `suppressRuntimeContext()` and never strips `time-context`, `agent-instructions` (`AGENTS.md`, default `true`), or user post-user-prompt reminders — preserving them in both DSH Trajectory and ACP prompts while stripping only DSH-exclusive `skill-catalog`/`skill-invocation` and polluting host-internal paragraphs.
+1. **AGY System Prompt Precedence & Stable Prefix (`trajectory-prompt.ts` + `prompt-parts.ts`)**: AGY ACP built-in system prompt stays strictly first via `_meta.antigravity.systemPrompt.append`. `trajectory-prompt.ts` mirrors verbatim forwarded sections (`dsh:soul` -> `dsh:memory` -> `dsh:mcp-tools` -> `dsh:image-gen`, or `[]` when empty) and filters `contexts` by name (dropping only unbridged host-internal entries like `sandbox:policy`/`approval:policy`/`app:web-surface`/`dsh-image-gen:*`).
+2. **Non-Destructive Standalone Assembly & Block-Level Decontamination (`trajectory-prompt.ts` `assembleAcpSystemPrompt` + `compaction-guard.ts`)**: Never calls `suppressRuntimeContext()` and never strips `time-context`, `agent-instructions` (`AGENTS.md`, default `true`), or user post-user-prompt reminders — preserving them in both DSH Trajectory and ACP prompts while stripping only DSH-exclusive `skill-catalog`/`skill-invocation` and polluting host-internal paragraphs.
 3. **Single Verbatim Source (`prompt-parts.ts` -> `buildForwardedSystemPromptParts`)**:
-   - Used identically by **both** `llm-adapter.ts` (`_meta.antigravity.systemPrompt.append`) and `trajectory-prompt.ts` (DSH Trajectory `系统提示词`).
+   - Used by `assembleAcpSystemPrompt` for `_meta.antigravity.systemPrompt.append` on standalone ACP turns and by the DSH Trajectory filter (`系统提示词`), so both render the same text.
    - Emits `<dsh_soul>`, `<dsh_memory>`, `<dsh_mcp_tools>`, `<dsh_image_gen>` (stripped cleanly of nested duplicate outer tags) **only** when their underlying content/subpath is genuinely non-empty and enabled in the current session.
 
 ---

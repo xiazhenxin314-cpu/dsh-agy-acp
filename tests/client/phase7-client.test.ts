@@ -476,14 +476,16 @@ test('Module 5: switchEngine refreshes status (no stale cache), preserves valid 
   click()
   await drain()
 
-  // switchEngine MUST call refreshStatus() (fetchCount === 2) and post fresh model + defaultEffort via /api/agy-acp/session-engine
-  assert.equal(fetchCount, 2)
+  // switchEngine refreshes the catalog before choosing (fetchCount 2) and replaces
+  // the durable snapshot again after the commit (fetchCount 3).
+  assert.equal(fetchCount, 3)
   assert.deepEqual(structuredClone(calls), [])
   const enginePost = fixture.requests.find(r => r.path === '/api/agy-acp/session-engine' && r.method === 'POST')
   assert.ok(enginePost)
   assert.deepEqual(JSON.parse(enginePost.body ?? '{}'), {
     sessionId: 'source',
     engine: 'agy-acp',
+    provider: 'agy-acp',
     model: 'gemini-4-hydrogen-high',
     reasoningEffort: 'medium',
   })
@@ -580,7 +582,8 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
     defaultAgySelection: { provider: 'agy-acp', model: 'gemini-3-pro', reasoningEffort: 'low' },
   }
 
-  // 1. Built bundle slot conversation.input.right hides in dsh and renders in agy-acp
+  // 1. The store view decides: the picker hides while the bound session is DSH and
+  //    renders once the same session's projection reports agy-acp.
   const { services, sourceProjection } = createNavigation(false)
   const slotFix = createFixture(services, multiModelsStatus)
   t.after(slotFix.stop)
@@ -589,20 +592,15 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
 
   const rightSlot = [...slotFix.registrations].find(r => r.options.name === 'conversation.input.right')
   assert.ok(rightSlot)
-  const dshTree = renderTree(() => rightSlot.render({
+  const renderSlotPicker = () => renderTree(() => rightSlot.render({
     sessionId: 'source',
     t: (k: string) => k,
-    useProjection: () => ({ locked: false, family: 'dsh', lockedProvider: null, lockedModel: null, strictSingleModelLock: false, cordisEnabled: false }),
+    useProjection: () => sourceProjection.getSnapshot(),
   }))
-  assert.equal(findElement(dshTree, el => el.props['data-agy-model-picker'] === 'true'), undefined)
+  assert.equal(findElement(renderSlotPicker(), el => el.props['data-agy-model-picker'] === 'true'), undefined)
 
-  const agyTree = renderTree(() => rightSlot.render({
-    sessionId: 'source',
-    t: (k: string) => k,
-    useProjection: () => ({ locked: false, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini-3-pro', strictSingleModelLock: false, cordisEnabled: false }),
-  }))
-  assert.ok(findElement(agyTree, el => el.props['data-agy-model-picker'] === 'true'))
-  void sourceProjection
+  sourceProjection.set({ locked: false, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini-3-pro', strictSingleModelLock: false, cordisEnabled: false })
+  assert.ok(findElement(renderSlotPicker(), el => el.props['data-agy-model-picker'] === 'true'))
 
   // 2. Real DOM mount via happy-dom verifies model + effort switching, keyboard Escape, rollback, and strictSingleModelLock
   const dom = createPickerDomEnv()
@@ -626,13 +624,24 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
   const listeners = new Set<() => void>()
   const selectCalls: Array<[string, string, string | undefined]> = []
   let failNextSelect = false
+  let deferNextSelect = false
+  let releaseSelect: (() => void) | undefined
   const engine = {
     subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
     getSnapshot: () => currentSnap,
     selectAgyModel: async (sessionId: string, model: string, reasoningEffort?: string) => {
       selectCalls.push([sessionId, model, reasoningEffort])
+      // A pending mutation disables every control and exposes aria-busy.
+      if (deferNextSelect) {
+        deferNextSelect = false
+        currentSnap = { ...currentSnap, switching: true }
+        for (const fn of listeners) fn()
+        await new Promise<void>((resolve) => { releaseSelect = resolve })
+        currentSnap = { ...currentSnap, switching: false }
+        for (const fn of listeners) fn()
+      }
       if (failNextSelect) {
-        currentSnap = { ...currentSnap, error: 'engine.switchFailed' }
+        currentSnap = { ...currentSnap, error: 'engine.switchFailed', errorSource: 'model' }
         for (const fn of listeners) fn()
         return false
       }
@@ -641,6 +650,7 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
       currentSnap = {
         ...currentSnap,
         error: undefined,
+        errorSource: undefined,
         status: { ...prevStatus, defaultAgySelection: { provider: 'agy-acp', model, ...(reasoningEffort ? { reasoningEffort } : {}) } },
         runtime: { ...prevRuntime, lockedModel: model, reasoningEffort: reasoningEffort ?? null },
       }
@@ -671,6 +681,8 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
   assert.deepEqual(selectCalls[0], ['source', 'claude-4-sonnet', 'medium'])
   assert.match(trigger.textContent ?? '', /Claude 4 Sonnet/)
   assert.match(trigger.textContent ?? '', /Medium/)
+  // The commit hands focus back to the trigger (queueMicrotask after commit).
+  assert.equal(dom.win.document.activeElement, trigger)
 
   const maxChip = container.querySelector('button[data-effort-id="max"]') as unknown as HTMLButtonElement
   assert.ok(maxChip)
@@ -681,13 +693,33 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
   assert.deepEqual(selectCalls[1], ['source', 'claude-4-sonnet', 'max'])
   assert.match(trigger.textContent ?? '', /Max/)
 
-  // Failed switch displays error inline
+  // A mutation in flight keeps the picker inert and cannot queue a second commit.
+  deferNextSelect = true
+  const inFlightBtn = container.querySelector('button[data-model-id="claude-4-sonnet"]') as unknown as HTMLButtonElement
+  await act(async () => {
+    inFlightBtn.click()
+    await drain()
+  })
+  assert.equal(trigger.disabled, true)
+  assert.equal(trigger.getAttribute('aria-busy'), 'true')
+  assert.equal(inFlightBtn.disabled, true)
+  assert.equal(selectCalls.length, 3)
+  await act(async () => {
+    releaseSelect?.()
+    await drain()
+  })
+  assert.equal(trigger.disabled, false)
+  assert.equal(selectCalls.length, 3)
+  assert.match(trigger.textContent ?? '', /Claude 4 Sonnet/)
+
+  // A rolled-back selection reports exactly one inline error owned by the picker
   failNextSelect = true
   const lowOrMed = container.querySelector('button[data-effort-id="medium"]') as unknown as HTMLButtonElement
   await act(async () => {
     lowOrMed.click()
     await drain()
   })
+  assert.equal(container.querySelectorAll('.agy-acp-model-error').length, 1)
   assert.equal(container.querySelector('.agy-acp-model-error')?.textContent, 'engine.switchFailed')
 
   // Escape closes popover and returns focus to trigger
@@ -710,7 +742,313 @@ test('AgyModelPicker renders only in agy-acp, switches models & efforts with ins
   assert.equal(trigger.disabled, true)
   assert.equal(trigger.getAttribute('data-locked'), 'true')
 
-  // Verify modelSelectorCss hides stock conversation.input.model in Antigravity mode while keeping [data-model-menu] rules
-  assert.match(modelSelectorCss, /html\[data-agy-engine="agy-acp"\] \[data-slot="conversation\.input\.model"\]/)
+  // The stock seat's plain hide rule stands alone so browsers without :has() keep it.
+  assert.match(modelSelectorCss, /html\[data-agy-engine="agy-acp"\] \[data-slot="conversation\.input\.model"\] \{[^}]*display: none !important;[^}]*\}/)
   assert.match(modelSelectorCss, /\[data-slot="conversation\.input\.right"\]:has\(\[data-agy-model-picker\]\) ~ \[data-slot="conversation\.input\.model"\]/)
+  // The dead [data-menu-group] selectors and the fixed 1100 literal are gone.
+  assert.equal(modelSelectorCss.includes('data-menu-group'), false)
+  assert.match(modelSelectorCss, /--agy-acp-popover-z: 1100/)
+})
+
+test('P1-12: the store view owns optimistic model selection, one rollback error, and an inert picker while a mutation is in flight', async t => {
+  const dom = createPickerDomEnv()
+  t.after(dom.cleanup)
+  const { createEngineStore } = loadClientModule<{ createEngineStore: (ctx: unknown) => Record<string, any> }>('src/client/features/engine-toggle/store.ts')
+  const { AgyModelPicker } = loadClientModule<{ AgyModelPicker: React.FC<Record<string, unknown>> }>('src/client/features/model-selector/AgyModelPicker.tsx')
+  const { services, sourceProjection } = createNavigation(false)
+  sourceProjection.set({ locked: false, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini-a', reasoningEffort: 'low', strictSingleModelLock: false, cordisEnabled: false })
+  const pickerStatus = {
+    ...status,
+    availableAgyModels: [
+      { id: 'gemini-a', name: 'Gemini A', contextWindow: 1_000_000, efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' },
+      { id: 'claude-b', name: 'Claude B', contextWindow: 200_000, efforts: [{ id: 'medium', name: 'Medium' }], defaultEffort: 'medium' },
+    ],
+    defaultAgySelection: { provider: 'agy-acp', model: 'gemini-a', reasoningEffort: 'low' },
+    agySessionIds: ['source'],
+  }
+  const posts: string[] = []
+  let releasePost: (() => void) | undefined
+  let replyStatus = 409
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (path: string, init?: { body?: string }) => {
+    if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => pickerStatus }
+    if (path === '/api/agy-acp/session-engine') {
+      posts.push(init?.body ?? '')
+      await new Promise<void>((resolve) => { releasePost = resolve })
+      return replyStatus === 200
+        ? { ok: true, status: 200, json: async () => ({ ok: true, sessionId: 'source', engine: 'agy-acp', model: 'claude-b', reasoningEffort: 'medium' }) }
+        : { ok: false, status: replyStatus, json: async () => ({ error: 'locked' }) }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }) as unknown as typeof fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const fixture = createFixture(services)
+  t.after(fixture.stop)
+  const engine = createEngineStore(fixture.context as never) as {
+    getSnapshot: () => Record<string, any>
+    subscribe: (fn: () => void) => () => void
+    viewOf: (sessionId: string) => { family: string; model?: string }
+    selectAgyModel: (sessionId: string, model: string, effort?: string) => Promise<boolean>
+  }
+  await act(async () => { await drain() })
+  assert.equal(engine.viewOf('source').family, 'agy-acp')
+  const { container } = dom.mount(React.createElement(AgyModelPicker, { sessionId: 'source', engine, t: (k: string) => k }))
+  const trigger = container.querySelector('button.agy-acp-model-trigger') as unknown as HTMLButtonElement
+  assert.ok(trigger)
+  assert.match(trigger.textContent ?? '', /Gemini A/)
+  await act(async () => {
+    trigger.dispatchEvent(new dom.win.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }) as unknown as Event)
+    await drain()
+  })
+  const claudeBtn = container.querySelector('button[data-model-id="claude-b"]') as unknown as HTMLButtonElement
+  assert.ok(claudeBtn)
+  await act(async () => { claudeBtn.click(); await drain() })
+  // Optimistic overlay: the view, the trigger text, and the open list agree at once.
+  assert.equal(posts.length, 1)
+  assert.equal(engine.viewOf('source').model, 'claude-b')
+  assert.match(trigger.textContent ?? '', /Claude B/)
+  assert.equal(dom.win.document.activeElement, trigger)
+  // Inert while in flight: a second commit cannot start a second POST.
+  assert.equal(trigger.disabled, true)
+  assert.equal(claudeBtn.disabled, true)
+  await act(async () => {
+    (container.querySelector('button[data-model-id="gemini-a"]') as unknown as HTMLButtonElement).click()
+    await drain()
+  })
+  assert.equal(posts.length, 1)
+  // 409 rolls the overlay back once and reports a single picker-owned error.
+  await act(async () => { releasePost?.(); await drain() })
+  assert.match(trigger.textContent ?? '', /Gemini A/)
+  assert.equal(trigger.disabled, false)
+  assert.equal(container.querySelectorAll('.agy-acp-model-error').length, 1)
+  assert.equal(engine.getSnapshot().error, 'engine.switchFailed')
+  assert.equal(engine.getSnapshot().errorSource, 'model')
+  // A committed selection adopts the host-confirmed model, not the request.
+  replyStatus = 200
+  await act(async () => { claudeBtn.click(); await drain() })
+  assert.equal(posts.length, 2)
+  await act(async () => { releasePost?.(); await drain() })
+  assert.match(trigger.textContent ?? '', /Claude B/)
+  assert.equal(engine.getSnapshot().error, undefined)
+})
+
+test('P2-01: sidebar badges replace the durable AGY snapshot and follow the optimistic engine view', async t => {
+  const dom = createPickerDomEnv()
+  t.after(dom.cleanup)
+  const { createEngineStore } = loadClientModule<{ createEngineStore: (ctx: unknown) => Record<string, any> }>('src/client/features/engine-toggle/store.ts')
+  const { SessionRowEngineIcon } = loadClientModule<{ SessionRowEngineIcon: React.FC<Record<string, unknown>> }>('src/client/features/sidebar-sessions/SessionEngineBadge.tsx')
+  const { services, sourceProjection } = createNavigation(false)
+  sourceProjection.set({ locked: false, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini-a', strictSingleModelLock: false, cordisEnabled: false })
+  let durableIds = ['source', 'gone']
+  const posts: string[] = []
+  let releasePost: (() => void) | undefined
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (path: string, init?: { body?: string }) => {
+    if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => ({ ...status, agySessionIds: durableIds }) }
+    if (path === '/api/agy-acp/session-engine') {
+      posts.push(init?.body ?? '')
+      await new Promise<void>((resolve) => { releasePost = resolve })
+      return { ok: true, status: 200, json: async () => ({ ok: true, sessionId: 'source', engine: 'dsh', model: 'dsh-default' }) }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }) as unknown as typeof fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const fixture = createFixture(services)
+  t.after(fixture.stop)
+  const engine = createEngineStore(fixture.context as never) as {
+    getSnapshot: () => Record<string, any>
+    viewOf: (sessionId: string) => { family: string }
+    switchEngine: (sessionId: string) => Promise<void>
+    refreshStatus: () => Promise<unknown>
+  }
+  await act(async () => { await drain() })
+  const mountRow = (sessionId: string) => {
+    const { container } = dom.mount(React.createElement(SessionRowEngineIcon, { sessionId, engine }))
+    return container.querySelector('[data-session-engine]') as HTMLElement
+  }
+  const goneRow = mountRow('gone')
+  assert.equal(goneRow.getAttribute('data-session-engine'), 'agy-acp')
+  // Every status snapshot replaces the durable set: a deleted row stops being AGY.
+  durableIds = ['source']
+  await act(async () => { await engine.refreshStatus(); await drain() })
+  assert.equal(engine.getSnapshot().agySessionIds.has('gone'), false)
+  assert.equal(goneRow.getAttribute('data-session-engine'), 'dsh')
+  // The bound session's badge follows the optimistic view, not the stale snapshot.
+  const liveRow = mountRow('source')
+  assert.equal(liveRow.getAttribute('data-session-engine'), 'agy-acp')
+  let switching: Promise<void> | undefined
+  await act(async () => {
+    switching = engine.switchEngine('source')
+    await drain()
+  })
+  assert.equal(engine.getSnapshot().agySessionIds.has('source'), true)
+  assert.equal(engine.viewOf('source').family, 'dsh')
+  assert.equal(liveRow.getAttribute('data-session-engine'), 'dsh')
+  await act(async () => { releasePost?.(); await switching; await drain() })
+  assert.equal(posts.length, 1)
+  assert.deepEqual(JSON.parse(posts[0] ?? '{}'), {
+    sessionId: 'source',
+    engine: 'dsh',
+    provider: status.defaultDshSelection.provider,
+    model: status.defaultDshSelection.model,
+  })
+  assert.equal(liveRow.getAttribute('data-session-engine'), 'dsh')
+})
+
+test('P2-18: a second switch click while the first is in flight is a no-op, not a mirrored POST', async t => {
+  const { createEngineStore } = loadClientModule<{ createEngineStore: (ctx: unknown) => Record<string, any> }>('src/client/features/engine-toggle/store.ts')
+  const { services, sourceProjection } = createNavigation(false)
+  sourceProjection.set({ locked: false, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini-a', strictSingleModelLock: false, cordisEnabled: false })
+  const posts: string[] = []
+  let releasePost: (() => void) | undefined
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (path: string, init?: { body?: string }) => {
+    if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => ({ ...status, agySessionIds: ['source'] }) }
+    if (path === '/api/agy-acp/session-engine') {
+      posts.push(init?.body ?? '')
+      // Only the first POST waits here; a mirrored second one is recorded at once
+      // instead of blocking this test on a release that never comes.
+      if (posts.length === 1) await new Promise<void>((resolve) => { releasePost = resolve })
+      return { ok: true, status: 200, json: async () => ({ ok: true, sessionId: 'source', engine: 'dsh', model: status.defaultDshSelection.model }) }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }) as unknown as typeof fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const fixture = createFixture(services)
+  t.after(fixture.stop)
+  const engine = createEngineStore(fixture.context as never) as {
+    getSnapshot: () => Record<string, any>
+    viewOf: (sessionId: string) => { family: string }
+    switchEngine: (sessionId: string) => Promise<void>
+  }
+  // The store is framework-agnostic: plain timer turns drive it, no React act scope.
+  await drain()
+
+  const first = engine.switchEngine('source')
+  // The double click lands while the first switch is still waiting on the host.
+  const second = engine.switchEngine('source')
+  await drain()
+  // The second click is refused at once, while the first switch is still in flight.
+  let secondSettled = false
+  void second.then(() => { secondSettled = true })
+  await drain()
+  assert.equal(secondSettled, true)
+  assert.equal(posts.length, 1)
+  assert.equal(engine.getSnapshot().switching, true)
+
+  releasePost?.()
+  // Timer turns only: the first switch commits in microtasks, and a mirrored second
+  // switch would have started and POSTed by now.
+  await drain()
+  await drain()
+  // Exactly one POST: the second click never queued a mirrored switch that would
+  // land after the first and flip the engine back.
+  assert.equal(posts.length, 1)
+  assert.equal(engine.viewOf('source').family, 'dsh')
+  assert.equal(engine.getSnapshot().switching, false)
+  // Never awaited: a pre-fix mirrored switch must not surface as a rejection here.
+  void first.catch(() => undefined)
+  void second.catch(() => undefined)
+})
+
+test('P2-16: a workspace that fails to connect reports one engine error and leaks no rejection', async t => {
+  const dom = createPickerDomEnv()
+  t.after(dom.cleanup)
+  const { createEngineStore } = loadClientModule<{ createEngineStore: (ctx: unknown) => Record<string, any> }>('src/client/features/engine-toggle/store.ts')
+  const { services, sourceProjection } = createNavigation(true)
+  sourceProjection.set({ locked: true, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini', reasoningEffort: 'low', strictSingleModelLock: false, cordisEnabled: false })
+  // The Workspace the switch was navigating to disappears before it connects.
+  services.uiWorkspace = {
+    startSession: () => {},
+    connectWorkspace: () => { throw new Error('workspace vanished') },
+  }
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => { process.off('unhandledRejection', onUnhandled) })
+  const posts: string[] = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (path: string, init?: { body?: string }) => {
+    if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => ({ ...status, agySessionIds: ['source'] }) }
+    if (path === '/api/agy-acp/session-engine') {
+      posts.push(init?.body ?? '')
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }) as unknown as typeof fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const fixture = createFixture(services)
+  t.after(fixture.stop)
+  const engine = createEngineStore(fixture.context as never) as {
+    getSnapshot: () => Record<string, any>
+    switchEngine: (sessionId: string) => Promise<void>
+    viewOf: (sessionId: string) => { family: string }
+  }
+  await act(async () => { await drain() })
+  await act(async () => { await engine.switchEngine('source'); await drain() })
+  await new Promise<void>((resolve) => { setImmediate(resolve) })
+  // A vanished workspace is a visible switch failure, not a silent no-op...
+  assert.equal(engine.getSnapshot().error, 'engine.switchFailed')
+  assert.equal(engine.getSnapshot().errorSource, 'switch')
+  assert.equal(engine.getSnapshot().switching, false)
+  assert.equal(engine.viewOf('source').family, 'agy-acp')
+  // ...no request was attempted and no rejection escaped the queue.
+  assert.deepEqual(posts, [])
+  assert.deepEqual(unhandled, [])
+})
+
+test('P2-17: a throw while the overlay is published is one switch error, not a rejection', async t => {
+  const dom = createPickerDomEnv()
+  t.after(dom.cleanup)
+  const { createEngineStore } = loadClientModule<{ createEngineStore: (ctx: unknown) => Record<string, any> }>('src/client/features/engine-toggle/store.ts')
+  const { services, sourceProjection } = createNavigation(false)
+  sourceProjection.set({ locked: false, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini-a', strictSingleModelLock: false, cordisEnabled: false })
+  const posts: string[] = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (path: string, init?: { body?: string }) => {
+    if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => ({ ...status, agySessionIds: ['source'] }) }
+    if (path === '/api/agy-acp/session-engine') {
+      posts.push(init?.body ?? '')
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }) as unknown as typeof fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const fixture = createFixture(services)
+  t.after(fixture.stop)
+  const engine = createEngineStore(fixture.context as never) as {
+    getSnapshot: () => Record<string, any>
+    subscribe: (fn: () => void) => () => void
+    switchEngine: (sessionId: string) => Promise<void>
+    viewOf: (sessionId: string) => { family: string }
+  }
+  await act(async () => { await drain() })
+
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => { process.off('unhandledRejection', onUnhandled) })
+
+  // Publishing the overlay is the first patch that flips 'switching'. A throw
+  // there must roll the view back instead of rejecting the mutation promise.
+  let armed = true
+  const off = engine.subscribe(() => {
+    if (!armed || engine.getSnapshot().switching !== true) return
+    armed = false
+    throw new Error('overlay publish failed')
+  })
+  t.after(off)
+
+  // Fire-and-forget like the sidebar badge, and no handler attached yet: an
+  // escaping throw has to surface as an unhandled rejection.
+  const pending = engine.switchEngine('source')
+  await new Promise<void>((resolve) => { setImmediate(resolve) })
+  await new Promise<void>((resolve) => { setImmediate(resolve) })
+  assert.deepEqual(posts, [])
+  assert.deepEqual(unhandled, [])
+  assert.equal(engine.getSnapshot().error, 'engine.switchFailed')
+  assert.equal(engine.getSnapshot().errorSource, 'switch')
+  assert.equal(engine.getSnapshot().switching, false)
+  assert.equal(engine.viewOf('source').family, 'agy-acp')
+  await pending.catch(() => undefined)
 })

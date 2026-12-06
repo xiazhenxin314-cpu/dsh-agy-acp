@@ -14,6 +14,9 @@ export const WORKBENCH_MESSAGES_EN = {
   'workbench.retry': 'Retry',
   'workbench.emptyTitle': 'No subagents or Swarm runs yet',
   'workbench.emptyDesc': 'When Antigravity invokes a built-in subagent (such as research, browser, or image generation) or runs /swarm, live progress, board messages, and generated artifacts appear here.',
+  'workbench.idleTitle': 'No subagents or Swarm runs yet',
+  'workbench.idleDesc': 'When Antigravity invokes a built-in subagent or runs /swarm, live progress appears here.',
+  'workbench.coordinator': 'Coordinator',
   'workbench.noSession': 'Open an Antigravity session to view its workbench.',
   'workbench.mainAgent': 'Main Agent',
   'workbench.swarmBadge': 'Swarm',
@@ -24,6 +27,7 @@ export const WORKBENCH_MESSAGES_EN = {
   'workbench.statusDone': 'Completed',
   'workbench.statusFailed': 'Failed',
   'workbench.statusStopped': 'Terminated',
+  'workbench.statusUnknown': 'Unknown',
   'workbench.stepsCount': '{count} steps',
   'workbench.imagesCount': '{count} img',
   'workbench.artifactsCount': '{count} files',
@@ -61,6 +65,11 @@ export const WORKBENCH_MESSAGES_EN = {
   'workbench.closeLightbox': 'Close',
   'workbench.showRawArgs': 'Arguments',
   'workbench.showRawResult': 'Result',
+  'workbench.jobsDrawerTitle': 'Background Tasks & Outputs',
+  'workbench.jobsLive': '{count} live',
+  'workbench.jobsSeeAll': 'See all ({count})',
+  'workbench.jobsShowLess': 'Show less',
+  'workbench.jobsOpenArtifact': 'Open artifact',
 } as const satisfies Record<string, string>
 
 export const WORKBENCH_MESSAGES_ZH = {
@@ -79,6 +88,9 @@ export const WORKBENCH_MESSAGES_ZH = {
   'workbench.retry': '重试',
   'workbench.emptyTitle': '当前会话暂无子代理或 Swarm 任务',
   'workbench.emptyDesc': '当 Antigravity 调用内置子代理（如 research、browser、生图）或使用 /swarm 协作时，此处会实时展示任务树、公告板与产物预览。',
+  'workbench.idleTitle': '当前会话暂无子代理或 Swarm 任务',
+  'workbench.idleDesc': '当 Antigravity 调用内置子代理或使用 /swarm 协作时，此处会实时展示运行进度。',
+  'workbench.coordinator': '协调者',
   'workbench.noSession': '请先打开一个 Antigravity 会话以查看任务台。',
   'workbench.mainAgent': '主代理',
   'workbench.swarmBadge': 'Swarm 协作',
@@ -89,6 +101,7 @@ export const WORKBENCH_MESSAGES_ZH = {
   'workbench.statusDone': '已完成',
   'workbench.statusFailed': '已失败',
   'workbench.statusStopped': '已终止',
+  'workbench.statusUnknown': '未知',
   'workbench.stepsCount': '{count} 步',
   'workbench.imagesCount': '{count} 图',
   'workbench.artifactsCount': '{count} 产物',
@@ -126,6 +139,11 @@ export const WORKBENCH_MESSAGES_ZH = {
   'workbench.closeLightbox': '关闭',
   'workbench.showRawArgs': '调用参数',
   'workbench.showRawResult': '返回结果',
+  'workbench.jobsDrawerTitle': '后台任务与产物',
+  'workbench.jobsLive': '{count} 个进行中',
+  'workbench.jobsSeeAll': '查看全部（{count}）',
+  'workbench.jobsShowLess': '收起',
+  'workbench.jobsOpenArtifact': '打开产物',
 } as const satisfies Record<keyof typeof WORKBENCH_MESSAGES_EN, string>
 
 export type WorkbenchMessageKey = keyof typeof WORKBENCH_MESSAGES_EN

@@ -1,7 +1,13 @@
 /**
- * Safe Antigravity authentication & quota manager (`agy usage --json`, `agy acp --login`
- * with strict loopback SSRF callback validation, and ACP v1 `logout`).
- * Never reads or parses raw credential files on disk.
+ * Safe Antigravity authentication & quota manager (`agy usage --json`,
+ * `agy acp --login` with strict loopback callback validation, and ACP v1
+ * `logout`). Never reads or parses raw credential files on disk.
+ *
+ * One login is one `LoginAttempt` (see `login-attempt.ts`). The manager keeps
+ * at most one live attempt, guards every state write with that attempt's
+ * identity, and treats any callback from an older epoch as stale. Child
+ * stdout/stderr never reaches the Client; only fixed messages and an exit
+ * code do.
  *
  * @module host/acp/auth-manager
  */
@@ -9,7 +15,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import type {
   AgyAuthLoginState,
-  AgyAuthQuotaBucket,
   AgyAuthQuotaGroup,
   AgyAuthStatus,
 } from '../../shared/contracts.js'
@@ -20,9 +25,9 @@ import {
   type AgyTierInfo,
 } from './agent-link.js'
 import type { AgyProcessPool } from './process-pool.js'
-
 import {
   AuthCallbackValidationError,
+  DEFAULT_KILL_GRACE_MS,
   DEFAULT_LOGIN_URL_TIMEOUT_MS,
   DEFAULT_USAGE_CACHE_TTL_MS,
   LOGIN_PROCESS_MAX_LIFETIME_MS,
@@ -30,12 +35,16 @@ import {
   USAGE_TIMEOUT_MS,
   buildSanitizedAgyEnv,
   parseAgyUsageJson,
-  parseLoggedInEmail,
-  parseOAuthLoginOutput,
-  safeKill,
   validateLocalCallbackUrl,
-  validateOAuthCodeInput,
 } from './auth-parsers.js'
+import {
+  ChildShutdown,
+  LOGIN_FAILURE,
+  LoginAttempt,
+  loginExitFailureMessage,
+  type LoginAttemptOutcome,
+} from './login-attempt.js'
+
 export {
   AuthCallbackValidationError,
   buildSanitizedAgyEnv,
@@ -44,7 +53,12 @@ export {
   parseOAuthLoginOutput,
   validateLocalCallbackUrl,
   validateOAuthCodeInput,
-}
+} from './auth-parsers.js'
+export { LOGIN_FAILURE, loginExitFailureMessage } from './login-attempt.js'
+
+const CODE_EXCHANGE_TIMEOUT_MS = 15_000
+const LOOPBACK_EXIT_WAIT_MS = 5_000
+const LOOPBACK_REQUEST_TIMEOUT_MS = 10_000
 
 export interface AgyAuthManagerOptions {
   readonly getAgyBin: () => string
@@ -58,6 +72,10 @@ export interface AgyAuthManagerOptions {
   readonly fetchImpl?: typeof fetch
   readonly usageCacheTtlMs?: number
   readonly loginUrlTimeoutMs?: number
+  /** Lifetime reaper for one login attempt; also bounds a hung ACP login. */
+  readonly loginMaxLifetimeMs?: number
+  /** SIGTERM -> SIGKILL window for login and usage children. */
+  readonly killGraceMs?: number
 }
 
 export class AgyAuthManager {
@@ -65,6 +83,8 @@ export class AgyAuthManager {
   private readonly fetchImpl: typeof fetch
   private readonly usageCacheTtlMs: number
   private readonly loginUrlTimeoutMs: number
+  private readonly loginMaxLifetimeMs: number
+  private readonly killGraceMs: number
   private readonly unsubTier: () => void
 
   private signedIn = false
@@ -74,13 +94,14 @@ export class AgyAuthManager {
   private loginState: AgyAuthLoginState = 'idle'
   private authUrl: string | null = null
   private loginError: string | null = null
-  private expectedPort: number | null = null
 
   private lastProbeAt = 0
   private probePromise: Promise<void> | undefined
-  private loginChild: ChildProcess | undefined
-  private loginLifetimeTimer: ReturnType<typeof setTimeout> | undefined
-  private loginExitPromise: Promise<number | null> | undefined
+  private usageAbort: AbortController | undefined
+  private probeEpoch = 0
+  private loginEpoch = 0
+  private attempt: LoginAttempt | undefined
+  private redemptionInFlight = false
   private recyclePromise: Promise<void> | undefined
 
   constructor(private readonly options: AgyAuthManagerOptions) {
@@ -88,6 +109,8 @@ export class AgyAuthManager {
     this.fetchImpl = options.fetchImpl ?? fetch
     this.usageCacheTtlMs = options.usageCacheTtlMs ?? DEFAULT_USAGE_CACHE_TTL_MS
     this.loginUrlTimeoutMs = options.loginUrlTimeoutMs ?? DEFAULT_LOGIN_URL_TIMEOUT_MS
+    this.loginMaxLifetimeMs = options.loginMaxLifetimeMs ?? LOGIN_PROCESS_MAX_LIFETIME_MS
+    this.killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS
     this.tier = getObservedAgyTier()
     this.unsubTier = subscribeObservedAgyTier((tier) => {
       this.tier = tier
@@ -126,8 +149,8 @@ export class AgyAuthManager {
   }
 
   /**
-   * Non-blocking stale-while-revalidate status snapshot for latency-sensitive paths
-   * (e.g. DSH <-> Antigravity engine switching). Never awaits `agy usage --json`.
+   * Non-blocking stale-while-revalidate status snapshot for latency-sensitive
+   * paths (e.g. DSH <-> Antigravity engine switching). Never awaits `agy usage`.
    */
   getCachedStatus(): AgyAuthStatus {
     const now = Date.now()
@@ -139,29 +162,48 @@ export class AgyAuthManager {
 
   private async probeUsage(): Promise<void> {
     if (this.probePromise) return this.probePromise
+    const epoch = this.probeEpoch
+    const controller = new AbortController()
+    this.usageAbort = controller
 
     this.probePromise = (async () => {
-      const result = await this.runUsageCli()
-      this.lastProbeAt = Date.now()
-      this.signedIn = result.signedIn
-      this.quotaGroups = result.quotaGroups
-      if (!result.signedIn) {
-        this.tier = null
-        this.setAccountEmail(null)
-        clearObservedAgyTier()
-      } else if (this.loginState === 'error' && !this.loginChild) {
-        this.loginState = 'idle'
-        this.authUrl = null
-        this.loginError = null
-      }
+      const result = await this.runUsageCli(controller.signal)
+      // A logout/dispose during the probe invalidates it: a stale result must
+      // not resurrect a signed-in identity.
+      if (epoch !== this.probeEpoch || controller.signal.aborted) return
+      this.applyUsageResult(result)
     })().finally(() => {
+      if (this.usageAbort === controller) this.usageAbort = undefined
       this.probePromise = undefined
     })
 
     return this.probePromise
   }
 
-  private runUsageCli(): Promise<{ readonly signedIn: boolean; readonly quotaGroups: AgyAuthQuotaGroup[] }> {
+  private applyUsageResult(result: { readonly signedIn: boolean; readonly quotaGroups: AgyAuthQuotaGroup[] }): void {
+    this.lastProbeAt = Date.now()
+    this.signedIn = result.signedIn
+    this.quotaGroups = result.quotaGroups
+    if (!result.signedIn) {
+      this.tier = null
+      this.setAccountEmail(null)
+      clearObservedAgyTier()
+    } else if (this.loginState === 'error' && !this.attempt?.isActive) {
+      this.loginState = 'idle'
+      this.authUrl = null
+      this.loginError = null
+    }
+  }
+
+  private runUsageCli(signal: AbortSignal): Promise<{
+    readonly signedIn: boolean
+    readonly quotaGroups: AgyAuthQuotaGroup[]
+  }> {
+    const empty = (): { readonly signedIn: boolean; readonly quotaGroups: AgyAuthQuotaGroup[] } => ({
+      signedIn: false,
+      quotaGroups: [],
+    })
+
     return new Promise((resolve) => {
       let child: ChildProcess
       try {
@@ -170,53 +212,111 @@ export class AgyAuthManager {
           env: buildSanitizedAgyEnv(),
         })
       } catch {
-        resolve({ signedIn: false, quotaGroups: [] })
+        resolve(empty())
         return
       }
 
+      const shutdown = new ChildShutdown(child, this.killGraceMs)
       const chunks: Buffer[] = []
       let bytes = 0
       let settled = false
+
       const finish = (res: { readonly signedIn: boolean; readonly quotaGroups: AgyAuthQuotaGroup[] }): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
         resolve(res)
       }
 
       const timer = setTimeout(() => {
-        safeKill(child)
-        finish({ signedIn: false, quotaGroups: [] })
+        shutdown.terminate()
+        finish(empty())
       }, USAGE_TIMEOUT_MS)
+      timer.unref?.()
+
+      const onAbort = (): void => {
+        shutdown.terminate()
+        finish(empty())
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      if (signal.aborted) onAbort()
 
       child.stdout?.on('data', (chunk: Buffer) => {
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
         bytes += buf.length
         if (bytes > MAX_USAGE_BYTES) {
-          safeKill(child)
-          finish({ signedIn: false, quotaGroups: [] })
+          shutdown.terminate()
+          finish(empty())
           return
         }
         chunks.push(buf)
       })
 
-      child.once('error', () => finish({ signedIn: false, quotaGroups: [] }))
+      child.once('error', () => finish(empty()))
       child.once('close', (code) => {
-        finish(code === 0 ? parseAgyUsageJson(Buffer.concat(chunks).toString('utf8')) : { signedIn: false, quotaGroups: [] })
+        finish(code === 0 ? parseAgyUsageJson(Buffer.concat(chunks).toString('utf8')) : empty())
       })
     })
   }
 
+  /** Drop the current attempt without publishing a failure (superseded, logout, dispose). */
   private stopLoginChild(): void {
-    if (this.loginLifetimeTimer !== undefined) {
-      clearTimeout(this.loginLifetimeTimer)
-      this.loginLifetimeTimer = undefined
+    const attempt = this.attempt
+    this.attempt = undefined
+    attempt?.invalidate()
+  }
+
+  /**
+   * True only for the live attempt of the current login epoch. A settled but
+   * still-current attempt stays current so its redemption can finish; a
+   * logout, dispose, or newer login makes every later callback stale.
+   */
+  private isCurrentAttempt(attempt: LoginAttempt): boolean {
+    return this.attempt === attempt && attempt.id === this.loginEpoch
+  }
+
+  private handleAuthorizeUrl(attempt: LoginAttempt, url: string): void {
+    if (!this.isCurrentAttempt(attempt) || !attempt.isActive) return
+    this.authUrl = url
+    this.loginState = 'pending'
+    this.loginError = null
+  }
+
+  private handleFailure(attempt: LoginAttempt, message: string): void {
+    if (!this.isCurrentAttempt(attempt)) return
+    this.loginState = 'error'
+    this.loginError = message
+    this.authUrl = null
+  }
+
+  /**
+   * The only place a login attempt can move the manager's auth state; a stale
+   * attempt is ignored, so a late close cannot re-sign-in a signed-out user.
+   */
+  private handleSettled(attempt: LoginAttempt, outcome: LoginAttemptOutcome): void {
+    if (!this.isCurrentAttempt(attempt)) return
+    if (outcome.email) this.setAccountEmail(outcome.email)
+    if (outcome.failedEarly) {
+      if (outcome.diagnostic) {
+        this.options.logger?.debug?.('dsh-agy-acp: agy acp --login stderr tail:', outcome.diagnostic)
+      }
+      return
     }
-    const prev = this.loginChild
-    this.loginChild = undefined
-    this.loginExitPromise = undefined
-    this.expectedPort = null
-    safeKill(prev)
+    if (outcome.code === 0) {
+      this.signedIn = true
+      this.loginState = 'idle'
+      this.authUrl = null
+      this.loginError = null
+      this.lastProbeAt = 0
+      this.recyclePromise = this.recyclePoolSafely()
+      return
+    }
+    this.loginState = 'error'
+    this.loginError = loginExitFailureMessage(outcome.code)
+    if (outcome.diagnostic) {
+      this.options.logger?.debug?.('dsh-agy-acp: agy acp --login stderr tail:', outcome.diagnostic)
+    }
   }
 
   async startLogin(): Promise<AgyAuthStatus> {
@@ -224,7 +324,6 @@ export class AgyAuthManager {
     this.loginState = 'pending'
     this.authUrl = null
     this.loginError = null
-    this.expectedPort = null
 
     let child: ChildProcess
     try {
@@ -232,236 +331,153 @@ export class AgyAuthManager {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: buildSanitizedAgyEnv(),
       })
-    } catch (err) {
+    } catch {
       this.loginState = 'error'
-      this.loginError = err instanceof Error ? err.message : String(err)
+      this.loginError = LOGIN_FAILURE.spawnFailed
       return this.snapshot()
     }
 
-    this.loginChild = child
-    this.loginLifetimeTimer = setTimeout(() => {
-      if (this.loginChild === child) {
-        this.loginState = 'error'
-        this.loginError = 'OAuth login timed out waiting for completion.'
-        this.stopLoginChild()
-      }
-    }, LOGIN_PROCESS_MAX_LIFETIME_MS)
-    this.loginLifetimeTimer.unref?.()
-
-    const MAX_OUTPUT_CHARS = 64 * 1024
-    let combinedOutput = ''
-    let stderrText = ''
-    let resolveReady: (() => void) | undefined
-    let readySettled = false
-    let partialParseTimer: ReturnType<typeof setTimeout> | undefined
-    const clearPartialTimer = (): void => {
-      if (partialParseTimer !== undefined) {
-        clearTimeout(partialParseTimer)
-        partialParseTimer = undefined
-      }
-    }
-    const settleReady = (): void => {
-      if (readySettled) return
-      clearPartialTimer()
-      readySettled = true
-      resolveReady?.()
-    }
-
-    const tryParseOutput = (requireLineTerminator: boolean): void => {
-      if (this.loginChild !== child) return
-      const email = parseLoggedInEmail(combinedOutput)
-      if (email) this.setAccountEmail(email)
-      if (this.authUrl) return
-      const candidate = requireLineTerminator
-        ? (() => {
-            const lastBreak = Math.max(combinedOutput.lastIndexOf('\n'), combinedOutput.lastIndexOf('\r'))
-            return lastBreak >= 0 ? combinedOutput.slice(0, lastBreak + 1) : ''
-          })()
-        : combinedOutput
-      if (!candidate) return
-      const parsed = parseOAuthLoginOutput(candidate)
-      if (!parsed) return
-      this.authUrl = parsed.authUrl
-      if (parsed.expectedPort !== null) {
-        this.expectedPort = parsed.expectedPort
-      }
-      settleReady()
-    }
-
-    const inspectOutput = (chunk: Buffer, isStderr: boolean): void => {
-      const text = chunk.toString('utf8')
-      if (combinedOutput.length < MAX_OUTPUT_CHARS) {
-        combinedOutput += text.slice(0, MAX_OUTPUT_CHARS - combinedOutput.length)
-      }
-      if (isStderr && stderrText.length < MAX_OUTPUT_CHARS) {
-        stderrText += text.slice(0, MAX_OUTPUT_CHARS - stderrText.length)
-      }
-      if (this.loginChild !== child) return
-      tryParseOutput(true)
-      if (!this.authUrl) {
-        clearPartialTimer()
-        partialParseTimer = setTimeout(() => {
-          partialParseTimer = undefined
-          tryParseOutput(false)
-        }, 120)
-        partialParseTimer.unref?.()
-      }
-    }
-
-    child.stdout?.on('data', (chunk: Buffer) => inspectOutput(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk), false))
-    child.stderr?.on('data', (chunk: Buffer) => inspectOutput(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk), true))
-
-    this.loginExitPromise = new Promise<number | null>((resolve) => {
-      child.once('error', (err) => {
-        if (this.loginChild === child) {
-          this.loginState = 'error'
-          this.loginError = err instanceof Error ? err.message : String(err)
-          this.stopLoginChild()
-        }
-        settleReady()
-        resolve(null)
-      })
-      child.once('close', (code) => {
-        clearPartialTimer()
-        if (this.loginChild !== child) { resolve(code); return }
-        const finalEmail = parseLoggedInEmail(combinedOutput)
-        if (finalEmail) this.setAccountEmail(finalEmail)
-        if (this.loginLifetimeTimer !== undefined) {
-          clearTimeout(this.loginLifetimeTimer)
-          this.loginLifetimeTimer = undefined
-        }
-        this.loginChild = undefined
-        this.expectedPort = null
-        if (code === 0) {
-          this.signedIn = true
-          this.loginState = 'idle'
-          this.authUrl = null
-          this.loginError = null
-          this.lastProbeAt = 0
-          this.recyclePromise = this.recyclePoolSafely()
-        } else {
-          this.loginState = 'error'
-          this.loginError = stderrText.trim() || `agy acp --login exited with code ${String(code ?? 'unknown')}`
-        }
-        settleReady()
-        resolve(code)
-      })
+    const attempt = new LoginAttempt({
+      id: (this.loginEpoch += 1),
+      child,
+      loginUrlTimeoutMs: this.loginUrlTimeoutMs,
+      maxLifetimeMs: this.loginMaxLifetimeMs,
+      killGraceMs: this.killGraceMs,
+      onAuthorizeUrl: (owner, url) => this.handleAuthorizeUrl(owner, url),
+      onFailure: (owner, message) => this.handleFailure(owner, message),
+      onSettled: (owner, outcome) => this.handleSettled(owner, outcome),
     })
-
-    await new Promise<void>((resolve) => {
-      if (readySettled) { resolve(); return }
-      const timer = setTimeout(() => {
-        clearPartialTimer()
-        tryParseOutput(false)
-        if (this.loginChild === child && !this.authUrl) {
-          this.loginState = 'error'
-          this.loginError = stderrText.trim() || 'Timed out waiting for OAuth login URL from agy acp --login.'
-          this.stopLoginChild()
-        }
-        resolve()
-      }, this.loginUrlTimeoutMs)
-      resolveReady = () => { clearTimeout(timer); resolve() }
-    })
+    this.attempt = attempt
+    await attempt.awaitAuthorizeUrl()
     return this.snapshot()
   }
 
+  /**
+   * Redeem a pasted callback URL or authorization code exactly once per
+   * attempt. The attempt is snapshotted here; every later write is identity-
+   * guarded, and a second concurrent submit is refused instead of racing the
+   * first redemption (which would consume the code twice).
+   */
   async submitCallbackUrl(callbackOrCode: string): Promise<AgyAuthStatus> {
-    const exitWait = this.loginExitPromise
+    const attempt = this.attempt
+    if (!attempt || !attempt.isActive) {
+      throw new AuthCallbackValidationError('No active OAuth login session is waiting for an authorization callback.')
+    }
+    if (this.redemptionInFlight) {
+      throw new AuthCallbackValidationError('An OAuth callback is already being processed.')
+    }
+    this.redemptionInFlight = true
+    try {
+      return await this.redeem(attempt, callbackOrCode)
+    } finally {
+      this.redemptionInFlight = false
+    }
+  }
 
-    // Mode A: Headless / SSH code-paste flow (antigravity.google/oauth-callback -> write code to stdin).
-    if (this.expectedPort === null) {
-      const child = this.loginChild
-      if (!child || !child.stdin || child.stdin.destroyed) {
-        throw new AuthCallbackValidationError('No active OAuth login session is waiting for an authorization code.')
-      }
-      const cleanCode = validateOAuthCodeInput(callbackOrCode)
-      await new Promise<void>((resolve, reject) => {
-        child.stdin!.write(`${cleanCode}\n`, 'utf8', (err) => {
-          if (err) reject(err)
-          else resolve()
-        })
+  private async redeem(attempt: LoginAttempt, raw: string): Promise<AgyAuthStatus> {
+    const port = attempt.expectedPort
+    return port === null
+      ? this.redeemAuthorizationCode(attempt, raw)
+      : this.redeemLoopbackCallback(attempt, raw, port)
+  }
+
+  /** Headless flow: the code goes to the child's stdin. */
+  private async redeemAuthorizationCode(attempt: LoginAttempt, raw: string): Promise<AgyAuthStatus> {
+    if (/^\s*https?:\/\//i.test(raw)) {
+      throw new AuthCallbackValidationError('Paste the authorization code, not the callback URL.')
+    }
+    await attempt.writeCode(raw)
+    await attempt.waitForExit(CODE_EXCHANGE_TIMEOUT_MS)
+    if (!this.isCurrentAttempt(attempt)) return this.snapshot()
+    await this.recyclePromise?.catch(() => {})
+    return this.getStatus(true)
+  }
+
+  /**
+   * Loopback flow: fetch only 127.0.0.1 at the attempt's own port, with a path
+   * and query taken from the validated URL. Any host in the pasted URL is
+   * discarded, redirects are never followed, and only a 2xx answer counts.
+   */
+  private async redeemLoopbackCallback(attempt: LoginAttempt, raw: string, port: number): Promise<AgyAuthStatus> {
+    const validated = validateLocalCallbackUrl(raw, port)
+    const target = `http://127.0.0.1:${port}${validated.pathname}${validated.search}`
+
+    let response: Response
+    try {
+      response = await this.fetchImpl(target, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { accept: 'text/html' },
+        signal: AbortSignal.timeout(LOOPBACK_REQUEST_TIMEOUT_MS),
       })
-      if (exitWait) {
-        let exitTimer: ReturnType<typeof setTimeout> | undefined
-        try {
-          await Promise.race([
-            exitWait,
-            new Promise<void>((resolve) => {
-              exitTimer = setTimeout(resolve, 15_000)
-              exitTimer.unref?.()
-            }),
-          ])
-        } finally {
-          if (exitTimer !== undefined) clearTimeout(exitTimer)
-        }
-      }
-      if (this.recyclePromise) {
-        await this.recyclePromise.catch(() => {})
-      }
-      return this.getStatus(true)
+    } catch {
+      throw new Error('Local OAuth callback request failed.')
     }
 
-    // Mode B: Local loopback callback port flow (strict SSRF-validated loopback fetch).
-    const validated = validateLocalCallbackUrl(callbackOrCode, this.expectedPort)
-    const loopbackTarget = `http://127.0.0.1:${this.expectedPort}${validated.pathname}${validated.search}`
-
-    const response = await this.fetchImpl(loopbackTarget, {
-      method: 'GET',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(10_000),
-    })
-
     try {
-      if (response.status >= 500) {
-        throw new Error(`Local OAuth callback returned HTTP ${response.status}`)
+      const status = response.status
+      if (status < 200 || status >= 300) {
+        // 3xx (never followed) and 4xx are a caller/validation problem; a 5xx is
+        // a loopback listener failure that the route reports as unavailable.
+        if (status < 500) {
+          throw new AuthCallbackValidationError(`Local OAuth callback was refused (HTTP ${status}).`)
+        }
+        throw new Error(`Local OAuth callback failed (HTTP ${status}).`)
       }
     } finally {
       await response.body?.cancel().catch(() => {})
     }
 
-    if (exitWait) {
-      let exitTimer: ReturnType<typeof setTimeout> | undefined
-      try {
-        await Promise.race([
-          exitWait,
-          new Promise<void>((resolve) => {
-            exitTimer = setTimeout(resolve, 5_000)
-            exitTimer.unref?.()
-          }),
-        ])
-      } finally {
-        if (exitTimer !== undefined) clearTimeout(exitTimer)
-      }
-    }
-    if (this.recyclePromise) {
-      await this.recyclePromise.catch(() => {})
-    }
-
+    await attempt.waitForExit(LOOPBACK_EXIT_WAIT_MS)
+    if (!this.isCurrentAttempt(attempt)) return this.snapshot()
+    await this.recyclePromise?.catch(() => {})
     return this.getStatus(true)
   }
 
+  /**
+   * Sign out. The local status reset happens first and unconditionally: the
+   * ACP/pool step can fail, but it can never leave `signedIn: true` next to a
+   * cleared identity, and it never turns logout into a thrown route error.
+   */
   async logout(): Promise<AgyAuthStatus> {
     this.stopLoginChild()
+    this.invalidateProbe()
+    this.resetAuthState()
+
+    try {
+      if (this.options.pool) {
+        const link = await this.options.pool.ensureLink()
+        try {
+          await link.logout()
+        } finally {
+          await this.recyclePoolSafely()
+        }
+      }
+    } catch {
+      this.options.logger?.warn?.('dsh-agy-acp: ACP logout failed; local auth state was still reset.')
+    }
+
+    return this.snapshot()
+  }
+
+  /** Identity, quota, tier, and login fields reset as one unit. */
+  private resetAuthState(): void {
+    this.signedIn = false
+    this.tier = null
+    this.quotaGroups = []
     this.loginState = 'idle'
     this.authUrl = null
     this.loginError = null
-    this.setAccountEmail(null)
-
-    if (this.options.pool) {
-      const link = await this.options.pool.ensureLink()
-      try {
-        await link.logout()
-      } finally {
-        await this.recyclePoolSafely()
-      }
-    }
-
-    clearObservedAgyTier()
-    this.tier = null
-    this.signedIn = false
-    this.quotaGroups = []
     this.lastProbeAt = Date.now()
-    return this.snapshot()
+    this.setAccountEmail(null)
+    clearObservedAgyTier()
+  }
+
+  /** Cancel and epoch-invalidate any in-flight usage probe. */
+  private invalidateProbe(): void {
+    this.probeEpoch += 1
+    this.usageAbort?.abort()
+    this.usageAbort = undefined
   }
 
   private async recyclePoolSafely(): Promise<void> {
@@ -471,13 +487,14 @@ export class AgyAuthManager {
       } else if (this.options.pool?.dispose) {
         await this.options.pool.dispose()
       }
-    } catch (err) {
-      this.options.logger?.warn?.('dsh-agy-acp: pool recycle after auth change failed:', err)
+    } catch {
+      this.options.logger?.warn?.('dsh-agy-acp: pool recycle after auth change failed.')
     }
   }
 
   async dispose(): Promise<void> {
     this.unsubTier()
     this.stopLoginChild()
+    this.invalidateProbe()
   }
 }

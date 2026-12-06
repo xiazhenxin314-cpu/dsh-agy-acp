@@ -1,23 +1,28 @@
 /**
- * Filters `system-prompt/assemble` output for `agy-acp` sessions:
+ * Shapes the DSH-owned prompt an Antigravity (`agy-acp`) turn forwards:
  * 1. Replaces `sections` with the exact verbatim forwarded prefix
  *    (`dsh:soul` -> `dsh:memory` -> `dsh:mcp-tools` -> `dsh:image-gen`) so DSH
  *    Trajectory matches `_meta.antigravity.systemPrompt.append` 1:1 while AGY's
  *    built-in system prompt remains strictly first.
  * 2. Surgically filters `contexts` by name to drop only unbridged DSH host-internal
- *    entries (`sandboxPolicy`, `approvalPolicy`, `webSurface`, `plugin-clis`, and
- *    `dsh-image-gen:*` when `./image-gen` is inactive), preserving all user-defined
- *    and time/post-user-prompt runtime contexts without global suppression.
- *
- * @module host/adapter/trajectory-prompt
- */
+ *    entries (`sandbox:policy`, `approval:policy`, `app:web-surface`, `plugin-clis`,
+ *    and `dsh-image-gen:*` when `./image-gen` is inactive), preserving all
+ *    user-defined and time/post-user-prompt runtime contexts without suppression.
+ * 3. Assembles that same prefix for a standalone ACP turn through the real DSH
+ *    `systemPrompt` service, since no model loop runs to emit the waterfall.
+*
+* @module host/adapter/trajectory-prompt
+*/
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { AssembledContext, AssembledSection, PromptPresentation } from '@deepseek-ai/dsh-system-prompt'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { AssembleContext, AssembledContext, AssembledSection, PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
+import { renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import type { AgyAcpPluginConfig } from '../config.js'
 import type { McpBridgeToolDescriptor } from '../mcp/mcp-bridge.js'
-import { isImageGenPluginEnabled, isMemoryPluginEnabled } from '../submodules/registry.js'
+import { getOptionalService } from '../service-lookup.js'
+import { getCapturedPromptSections, isImageGenPluginEnabled, isMemoryPluginEnabled } from '../submodules/registry.js'
 import type { McpToolCatalog } from '../tools/mcp-catalog.js'
 import { buildForwardedSystemPromptParts } from './prompt-parts.js'
 
@@ -28,12 +33,15 @@ const SECTION_ORDER_BY_ID: Readonly<Record<string, number>> = {
   'dsh:image-gen': 30,
 }
 
+// Real upstream context names (0.2.3-alpha.3). DSH sandbox and approval policy
+// describe DSH-native tool semantics; an ACP turn runs the agent's own tools with
+// its own approval flow, so those paragraphs are not forwarded and must not be
+// recorded as seen either.
 const UNBRIDGED_HOST_CONTEXT_NAMES = new Set([
-  'sandboxPolicy',
-  'approvalPolicy',
-  'webSurface',
+  'sandbox:policy',
+  'approval:policy',
+  'app:web-surface',
   'plugin-clis',
-  'pluginClis',
 ])
 
 export function filterAntigravityRuntimeContexts(
@@ -81,31 +89,94 @@ export function filterAntigravityTrajectorySections(
   }))
 }
 
-export function installAntigravityTrajectoryPromptFilter(
+/** The slice of the DSH `systemPrompt` service one ACP turn needs. */
+interface SystemPromptLike {
+  assemble(context: AssembleContext): Promise<PromptAssembly>
+}
+
+/** Sections captured by the memory subpath, used only when the service is absent. */
+function capturedFallbackSections(agentId: string, memoryEnabled: boolean): AssembledSection[] {
+  if (!memoryEnabled) return []
+  const captured = getCapturedPromptSections(agentId)
+  const sections: AssembledSection[] = []
+  if (captured?.soul) sections.push({ name: 'deployment:soul', order: 0, text: captured.soul, interpolate: false })
+  if (captured?.memory) sections.push({ name: 'deployment:memory', order: 10, text: captured.memory, interpolate: false })
+  return sections
+}
+
+/** What one ACP turn forwards in `_meta.antigravity.systemPrompt.append`, as recorded. */
+export interface AcpSystemPromptAssembly {
+  /** Exact text forwarded to the agent; empty when nothing is forwarded. */
+  readonly append: string
+  /** Runtime-context names whose text reaches the agent, in snapshot order. */
+  readonly forwardedContexts: readonly string[]
+  /** Forwarded prompt-section names, in send order. */
+  readonly sectionNames: readonly string[]
+}
+
+/**
+ * Assemble the DSH-owned system prompt for one standalone ACP turn.
+ *
+ * A standalone ACP turn never runs the native model loop, so the
+ * `system-prompt/assemble` waterfall does not run by itself and nothing is
+ * captured. This asks the real DSH {@link SystemPrompt} service to assemble for
+ * this agent and session — no model call, no tools, no admission — which also
+ * fires the memory subpath's capture listener, then applies the same forwarding
+ * filter the trajectory path uses, so the rendered `append` and the recorded
+ * trajectory are the same text by construction.
+ *
+ * It reports only DSH-owned material that is actually forwarded. The agent's own
+ * built-in instructions are private to it and are never claimed here.
+ * @param ctx - host context holding `systemPrompt` (absent in minimal profiles).
+ * @param agent - agent whose Session is about to run an ACP turn.
+ * @param signal - cancellation for the assembly.
+ * @param mcpCatalog - source of the bridged MCP tool names and the image-gen hint.
+ * @param config - plugin config; `soulMemoryEnabled` gates soul/memory forwarding.
+ * @returns the forwarded text plus the names the driver may log.
+ */
+export async function assembleAcpSystemPrompt(
   ctx: Context,
-  config: Partial<AgyAcpPluginConfig>,
+  agent: Agent,
+  signal: AbortSignal | undefined,
   mcpCatalog: McpToolCatalog,
-): () => void {
-  return ctx.on('system-prompt/assemble', async (assembly: PromptPresentation, context, next) => {
-    const result = (await next()) ?? assembly
-    const provider = context?.modelSelection?.provider ?? context?.agent?.model?.current?.()?.provider
-    if (provider !== AGY_PROVIDER_ID) {
-      return result
-    }
+  config: Partial<AgyAcpPluginConfig>,
+): Promise<AcpSystemPromptAssembly> {
+  const agentId = String(agent.id)
+  const memoryEnabled = isMemoryPluginEnabled() && (config.soulMemoryEnabled?.get?.() ?? true)
+  const service = getOptionalService<SystemPromptLike>(ctx, 'systemPrompt')
+    ?? getOptionalService<SystemPromptLike>((agent as unknown as { ctx?: unknown }).ctx, 'systemPrompt')
 
-    const agent = context?.agent
-    const sessionId = context?.session?.id ?? agent?.id
-    const memoryEnabled = isMemoryPluginEnabled() && (config.soulMemoryEnabled?.get?.() ?? true)
-    const imageGenActive = isImageGenPluginEnabled()
-    const tools = mcpCatalog.describeForAgent(agent, sessionId)
-    const imageGenDefaultHint = mcpCatalog.getImageGenGuidance(sessionId)
-    const rawSections = Array.isArray(result?.sections) ? result.sections : []
-    const rawContexts = Array.isArray(result?.contexts) ? result.contexts : []
+  let assembly: PromptAssembly | undefined
+  if (service && typeof service.assemble === 'function') {
+    assembly = await service.assemble({
+      agent,
+      session: agent.session,
+      scope: agent,
+      ...(signal ? { signal } : {}),
+    })
+  }
 
-    return {
-      ...result,
-      sections: filterAntigravityTrajectorySections(rawSections, tools, memoryEnabled, imageGenDefaultHint),
-      contexts: filterAntigravityRuntimeContexts(rawContexts, imageGenActive),
-    }
-  }, { prepend: true })
+  const rawSections = assembly?.sections ?? capturedFallbackSections(agentId, memoryEnabled)
+  const rawContexts = assembly?.contexts ?? []
+  const forwardedTools = mcpCatalog.describeForAgent(agent, agentId)
+  const sections = filterAntigravityTrajectorySections(
+    rawSections,
+    forwardedTools,
+    memoryEnabled,
+    mcpCatalog.getImageGenGuidance(agentId, forwardedTools),
+  )
+  const contexts = filterAntigravityRuntimeContexts(rawContexts, isImageGenPluginEnabled())
+  const presented: PromptAssembly = {
+    sections,
+    contexts,
+    variables: assembly?.variables ?? {},
+    tools: [],
+    systemUpdates: () => [],
+  }
+
+  return {
+    append: renderPrompt(presented),
+    forwardedContexts: renderContextSections(presented).map((section) => section.name),
+    sectionNames: sections.map((section) => section.name),
+  }
 }

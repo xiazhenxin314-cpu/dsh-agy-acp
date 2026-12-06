@@ -23,6 +23,8 @@ interface ObservableLike<T = unknown> {
   subscribe(listener: () => void): () => void
 }
 
+type ObservableSnapshot<T> = ObservableLike<T>
+
 interface SlotEntryLike {
   readonly component: (props: Record<string, unknown>) => ReactNode
   readonly options: { readonly id?: string; readonly priority?: number }
@@ -31,6 +33,12 @@ interface SlotEntryLike {
 }
 
 const hookSelectorCache = new WeakMap<ObservableLike, <R>(selector: (value: unknown) => R) => R>()
+
+/** Stable fallback used while the native dock entry has no settings source. */
+const DETAILED_MODE_SOURCE: ObservableSnapshot<'compact' | 'detailed'> = {
+  subscribe: () => () => {},
+  getSnapshot: () => 'detailed',
+}
 
 function makeObservableHook(source: ObservableLike) {
   let hook = hookSelectorCache.get(source)
@@ -52,14 +60,32 @@ function findNativeDockEntry(ctx: Context, id: 'activity' | 'usage'): SlotEntryL
     .find(entry => entry.options?.id === id && (entry.options.priority ?? 0) > -1)
 }
 
-function readPerformanceMode(nativeEntry: SlotEntryLike | undefined, props: Record<string, unknown>): 'compact' | 'detailed' {
+function resolvePerformanceSource(
+  nativeEntry: SlotEntryLike | undefined,
+  props: Record<string, unknown>,
+): ObservableSnapshot<'compact' | 'detailed'> {
   const injected = nativeEntry?.inject?.(props)
   const hooks = injected && typeof injected === 'object' ? (injected as { hooks?: Record<string, unknown> }).hooks : undefined
-  const perfSource = hooks?.performanceUsage as ObservableLike<'compact' | 'detailed'> | undefined
+  const perfSource = hooks?.performanceUsage as ObservableSnapshot<'compact' | 'detailed'> | undefined
   if (!perfSource || typeof perfSource.subscribe !== 'function' || typeof perfSource.getSnapshot !== 'function') {
-    return 'detailed'
+    return DETAILED_MODE_SOURCE
   }
-  return makeObservableHook(perfSource)(val => val === 'compact' ? 'compact' : 'detailed')
+  return perfSource
+}
+
+/**
+ * Performance and usage detail preference of the native Chat settings. The
+ * hook always runs — falling back to `detailed` — so the delegate keeps the
+ * same hook order even when the native entry is missing on one render and
+ * present on the next.
+ */
+function usePerformanceMode(
+  nativeEntry: SlotEntryLike | undefined,
+  props: Record<string, unknown>,
+): 'compact' | 'detailed' {
+  const source = useMemo(() => resolvePerformanceSource(nativeEntry, props), [nativeEntry, props])
+  const mode = useSyncExternalStore(source.subscribe, source.getSnapshot)
+  return mode === 'compact' ? 'compact' : 'detailed'
 }
 
 function NativeDockDelegate({ ctx, entry, props }: {
@@ -102,7 +128,7 @@ export function createDockSlotComponents(ctx: Context) {
   function AgyOrNativeActivity(props: DockProps) {
     const { isAgy, projected, running } = useSessionTelemetryContext(props)
     const nativeEntry = findNativeDockEntry(ctx, 'activity')
-    const mode = readPerformanceMode(nativeEntry, props as unknown as Record<string, unknown>)
+    const mode = usePerformanceMode(nativeEntry, props as unknown as Record<string, unknown>)
     const telemetry = useAgyTelemetry(props.sessionId, projected, running, isAgy)
     if (!isAgy) return nativeEntry ? <NativeDockDelegate ctx={ctx} entry={nativeEntry} props={props as unknown as Record<string, unknown>} /> : null
     return <AgyActivityPill telemetry={telemetry} compact={mode === 'compact'} useDocumentPortal={props.useDocumentPortal} t={props.t} />
@@ -111,7 +137,7 @@ export function createDockSlotComponents(ctx: Context) {
   function AgyOrNativeUsage(props: DockProps) {
     const { isAgy, projected, running } = useSessionTelemetryContext(props)
     const nativeEntry = findNativeDockEntry(ctx, 'usage')
-    const mode = readPerformanceMode(nativeEntry, props as unknown as Record<string, unknown>)
+    const mode = usePerformanceMode(nativeEntry, props as unknown as Record<string, unknown>)
     const telemetry = useAgyTelemetry(props.sessionId, projected, running, isAgy)
     if (!isAgy) return nativeEntry ? <NativeDockDelegate ctx={ctx} entry={nativeEntry} props={props as unknown as Record<string, unknown>} /> : null
     return <AgyUsagePill telemetry={telemetry} compact={mode === 'compact'} useDocumentPortal={props.useDocumentPortal} t={props.t} />
@@ -127,7 +153,7 @@ export function createDockSlotComponents(ctx: Context) {
   function AgyTurnTailTelemetry(props: TurnTailProps) {
     const { isAgy, projected, running } = useSessionTelemetryContext(props)
     const nativeEntry = findNativeDockEntry(ctx, 'usage') ?? findNativeDockEntry(ctx, 'activity')
-    const mode = readPerformanceMode(nativeEntry, props as unknown as Record<string, unknown>)
+    const mode = usePerformanceMode(nativeEntry, props as unknown as Record<string, unknown>)
     const telemetry = useAgyTelemetry(props.sessionId, projected, running, isAgy)
     if (!isAgy || mode === 'compact') return null
     const turnUsage = findTurnTelemetry(telemetry, props.turn.turn)

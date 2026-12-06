@@ -7,7 +7,6 @@ import type { ThemeController } from '../theme-engine/controller.js'
 import type { AuthStore } from './auth-store.js'
 
 interface SettingsPageProps { engine: EngineStore; themes: ThemeController; auth: AuthStore; t: AgyTranslate }
-type ExtendedStatus = AgyStatusResponse & { readonly staticVisualMode?: boolean; readonly heroTitle?: string; readonly heroBadge?: string }
 
 function formatResetTime(raw: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw || null
@@ -28,7 +27,7 @@ function SwitchControl({ checked, disabled, label, onChange }: {
 }) {
   return (
     <label className="agy-acp-switch">
-      <input type="checkbox" role="switch" className="agy-acp-switch-input" checked={checked} disabled={disabled}
+      <input type="checkbox" role="switch" className="agy-acp-switch-input" checked={Boolean(checked)} disabled={Boolean(disabled)}
         aria-label={label} onChange={e => onChange(e.currentTarget.checked)} />
       <span className="agy-acp-switch-track" aria-hidden="true"><span className="agy-acp-switch-thumb" /></span>
     </label>
@@ -231,31 +230,40 @@ function AccountCard({ status, auth, t }: {
 }
 
 function RuntimeCard({ engine, status, themes, t }: {
-  status: ExtendedStatus; engine: EngineStore; themes: ThemeController; t: AgyTranslate
+  status: AgyStatusResponse; engine: EngineStore; themes: ThemeController; t: AgyTranslate
 }) {
   const themeSnap = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
-  const savedTitle = status.heroTitle ?? ''
-  const savedBadge = status.heroBadge ?? ''
-  const [titleDraft, setTitleDraft] = useState(savedTitle)
-  const [lastTitle, setLastTitle] = useState(savedTitle)
-  const [badgeDraft, setBadgeDraft] = useState(savedBadge)
-  const [lastBadge, setLastBadge] = useState(savedBadge)
+  const savedTitle = status.heroTitle
+  const savedBadge = status.heroBadge
+  // Hero copy is optional; an unconfigured status must not crash the settings page.
+  const [titleDraft, setTitleDraft] = useState(savedTitle ?? '')
+  const [badgeDraft, setBadgeDraft] = useState(savedBadge ?? '')
+  const [titleDirty, setTitleDirty] = useState(false)
+  const [badgeDirty, setBadgeDirty] = useState(false)
 
+  // Status refreshes must never overwrite an unsaved draft: only adopt the
+  // server value while the field is clean (or after an explicit revert).
   useEffect(() => {
-    if (savedTitle !== lastTitle) { setTitleDraft(savedTitle); setLastTitle(savedTitle) }
-  }, [savedTitle, lastTitle])
+    if (!titleDirty) setTitleDraft(savedTitle)
+  }, [savedTitle, titleDirty])
   useEffect(() => {
-    if (savedBadge !== lastBadge) { setBadgeDraft(savedBadge); setLastBadge(savedBadge) }
-  }, [savedBadge, lastBadge])
+    if (!badgeDirty) setBadgeDraft(savedBadge)
+  }, [savedBadge, badgeDirty])
 
   const trimmedTitle = titleDraft.trim()
   const trimmedBadge = badgeDraft.trim()
-  const saveTitle = () => {
-    if (trimmedTitle !== savedTitle) void engine.updateConfig({ heroTitle: trimmedTitle } as never)
+  const saveTitle = async () => {
+    if (trimmedTitle === savedTitle) { setTitleDirty(false); setTitleDraft(savedTitle); return }
+    const ok = await engine.updateConfig({ heroTitle: trimmedTitle }).catch(() => false)
+    if (ok) setTitleDirty(false)
   }
-  const saveBadge = () => {
-    if (trimmedBadge !== savedBadge) void engine.updateConfig({ heroBadge: trimmedBadge } as never)
+  const saveBadge = async () => {
+    if (trimmedBadge === savedBadge) { setBadgeDirty(false); setBadgeDraft(savedBadge); return }
+    const ok = await engine.updateConfig({ heroBadge: trimmedBadge }).catch(() => false)
+    if (ok) setBadgeDirty(false)
   }
+  const revertTitle = () => { setTitleDraft(savedTitle); setTitleDirty(false) }
+  const revertBadge = () => { setBadgeDraft(savedBadge); setBadgeDirty(false) }
 
   return (
     <section className="agy-acp-settings-card" data-agy-card="runtime">
@@ -297,34 +305,57 @@ function RuntimeCard({ engine, status, themes, t }: {
         <SettingRow title={t('settings.runtime.heroTitle')} description={t('settings.runtime.heroCustomHint')}>
           <input id="agy-acp-hero-title-input" type="text" maxLength={80} className="agy-acp-settings-input agy-acp-settings-input-hero"
             aria-label={t('settings.runtime.heroTitle')} value={titleDraft} placeholder={t('settings.runtime.heroTitlePlaceholder')}
-            onChange={e => setTitleDraft(e.currentTarget.value)}
-            onKeyDown={e => { if (!e.nativeEvent?.isComposing && e.keyCode !== 229 && e.key === 'Enter') saveTitle() }} />
+            onChange={e => { setTitleDraft(e.currentTarget.value); setTitleDirty(true) }}
+            onKeyDown={e => {
+              if (e.nativeEvent?.isComposing || e.keyCode === 229) return
+              if (e.key === 'Enter') void saveTitle()
+              else if (e.key === 'Escape') revertTitle()
+            }} />
           <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary"
-            disabled={trimmedTitle === savedTitle} onClick={saveTitle}>
+            disabled={trimmedTitle === savedTitle} onClick={() => { void saveTitle() }}>
             {t('settings.runtime.heroSave')}
           </button>
+          {titleDirty && (
+            <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary" data-agy-revert="title"
+              aria-label={t('settings.runtime.revertDraft')} title={t('settings.runtime.revertDraft')} onClick={revertTitle}>
+              ↺
+            </button>
+          )}
         </SettingRow>
         <SettingRow title={t('settings.runtime.heroBadge')}>
           <input id="agy-acp-hero-badge-input" type="text" maxLength={32} className="agy-acp-settings-input agy-acp-settings-input-hero"
             aria-label={t('settings.runtime.heroBadge')} value={badgeDraft} placeholder={t('settings.runtime.heroBadgePlaceholder')}
-            onChange={e => setBadgeDraft(e.currentTarget.value)}
-            onKeyDown={e => { if (!e.nativeEvent?.isComposing && e.keyCode !== 229 && e.key === 'Enter') saveBadge() }} />
+            onChange={e => { setBadgeDraft(e.currentTarget.value); setBadgeDirty(true) }}
+            onKeyDown={e => {
+              if (e.nativeEvent?.isComposing || e.keyCode === 229) return
+              if (e.key === 'Enter') void saveBadge()
+              else if (e.key === 'Escape') revertBadge()
+            }} />
           <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary"
-            disabled={trimmedBadge === savedBadge} onClick={saveBadge}>
+            disabled={trimmedBadge === savedBadge} onClick={() => { void saveBadge() }}>
             {t('settings.runtime.heroSave')}
           </button>
+          {badgeDirty && (
+            <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary" data-agy-revert="badge"
+              aria-label={t('settings.runtime.revertDraft')} title={t('settings.runtime.revertDraft')} onClick={revertBadge}>
+              ↺
+            </button>
+          )}
         </SettingRow>
         <SettingRow title={t('settings.runtime.filterSidebar')} description={t('settings.runtime.filterSidebarDesc')}>
-          <SwitchControl checked={status.filterSidebarByEngine ?? true}
+          <SwitchControl checked={Boolean(status.filterSidebarByEngine)}
             label={t('settings.runtime.filterSidebar')} onChange={next => { void engine.updateConfig({ filterSidebarByEngine: next }) }} />
         </SettingRow>
         <SettingRow title={t('settings.runtime.hideHeroPreset')} description={t('settings.runtime.hideHeroPresetDesc')}>
-          <SwitchControl checked={status.hideHeroPresetInAgy}
+          <SwitchControl checked={Boolean(status.hideHeroPresetInAgy)}
             label={t('settings.runtime.hideHeroPreset')} onChange={next => { void engine.updateConfig({ hideHeroPresetInAgy: next }) }} />
         </SettingRow>
         <SettingRow title={t('settings.runtime.strictLock')} description={t('settings.runtime.strictLockDesc')}>
-          <span className="agy-acp-pill" data-tone={status.strictSingleModelLock ? 'info' : 'muted'}>
-            {t(status.strictSingleModelLock ? 'settings.runtime.strictLockOn' : 'settings.runtime.strictLockOff')}
+          <span className="agy-acp-readonly-value" data-readonly="true" data-agy-strict-lock=""
+            title={t('settings.runtime.strictLockDesc')}>
+            <span className="agy-acp-pill" data-tone={status.strictSingleModelLock ? 'info' : 'muted'}>
+              {t(status.strictSingleModelLock ? 'settings.runtime.strictLockOn' : 'settings.runtime.strictLockOff')}
+            </span>
           </span>
         </SettingRow>
         <SettingRow title={t('settings.runtime.turboPermissionTitle')} description={t('settings.runtime.turboPermissionDesc')}>
@@ -341,7 +372,7 @@ export function AgySettingsPage({ engine, themes, auth, t }: SettingsPageProps) 
   const engineSnap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const themeSnap = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
   const authSnap = useSyncExternalStore(auth.subscribe, auth.getSnapshot)
-  const status = engineSnap.status as ExtendedStatus | undefined
+  const status = engineSnap.status
   const loginState = (authSnap.authStatus ?? status?.authStatus)?.loginState
 
   useEffect(() => { void engine.refreshStatus() }, [engine])

@@ -11,6 +11,7 @@ import {
 import type { WorkbenchTranslate } from './AgentTreeView.js'
 
 export interface TranscriptDrawerProps {
+  readonly sessionId: string
   readonly node: WorkbenchAgentNode
   readonly visible: boolean
   readonly onBack: () => void
@@ -21,6 +22,15 @@ interface LightboxState {
   readonly url: string
   readonly name: string
 }
+
+interface TranscriptLoad {
+  readonly convId: string | null
+  readonly entries: readonly AgyTranscriptEntry[]
+  readonly loading: boolean
+  readonly error: string | null
+}
+
+const EMPTY_LOAD: TranscriptLoad = { convId: null, entries: [], loading: false, error: null }
 
 function roleLabelKey(type: AgyTranscriptEntry['type']): string {
   switch (type) {
@@ -52,11 +62,13 @@ function safeFormatJson(value: unknown): string {
 }
 
 function ArtifactThumbnails({
+  sessionId,
   convId,
   artifacts,
   onOpenImage,
   t,
 }: {
+  sessionId: string
   convId: string | null
   artifacts: readonly AgyArtifactRef[]
   onOpenImage: (item: LightboxState) => void
@@ -66,13 +78,13 @@ function ArtifactThumbnails({
   return (
     <div className="agy-wb-artifact-grid">
       {artifacts.map((art) => {
-        const url = buildWorkbenchArtifactUrl(convId, art)
+        const url = buildWorkbenchArtifactUrl(sessionId, convId, art)
         const isImg = isImageArtifact(art)
         if (isImg && url) {
           return (
             <button
               type="button"
-              key={art.id || art.name}
+              key={art.id || art.path || art.name}
               className="agy-wb-artifact-thumb"
               onClick={() => onOpenImage({ url, name: art.name })}
               title={`${t('workbench.openImage')}: ${art.name}`}
@@ -89,7 +101,7 @@ function ArtifactThumbnails({
         }
         return (
           <div
-            key={art.id || art.name}
+            key={art.id || art.path || art.name}
             className="agy-wb-artifact-thumb"
             title={art.path || art.name}
           >
@@ -101,40 +113,49 @@ function ArtifactThumbnails({
   )
 }
 
-export function TranscriptDrawer({ node, visible, onBack, t }: TranscriptDrawerProps) {
-  const [entries, setEntries] = useState<readonly AgyTranscriptEntry[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+export function TranscriptDrawer({ sessionId, node, visible, onBack, t }: TranscriptDrawerProps) {
+  const [load, setLoad] = useState<TranscriptLoad>(EMPTY_LOAD)
   const [lightbox, setLightbox] = useState<LightboxState | null>(null)
 
   const convId = node.conversationId
+  // A different conversation must never render the previous transcript, even
+  // for the frame before its own fetch resolves.
+  const current = load.convId === convId ? load : EMPTY_LOAD
+  const entries = current.entries
+  const loading = current.loading
+  const error = current.error
 
   const loadTranscript = useCallback(
     async (signal?: AbortSignal) => {
       if (!convId) {
-        setEntries([])
-        setError(null)
+        setLoad(EMPTY_LOAD)
         return
       }
-      setLoading(true)
-      setError(null)
+      setLoad({ convId, entries: [], loading: true, error: null })
       try {
-        const list = await fetchWorkbenchTranscript(convId, signal)
+        const list = await fetchWorkbenchTranscript(sessionId, convId, signal)
         if (!signal?.aborted) {
-          setEntries(list)
+          setLoad({ convId, entries: list, loading: false, error: null })
         }
       } catch (err) {
         if (!signal?.aborted) {
-          setError(err instanceof Error ? err.message : t('workbench.drawerError'))
-        }
-      } finally {
-        if (!signal?.aborted) {
-          setLoading(false)
+          setLoad({
+            convId,
+            entries: [],
+            loading: false,
+            error: err instanceof Error ? err.message : t('workbench.drawerError'),
+          })
         }
       }
     },
-    [convId, t],
+    [sessionId, convId, t],
   )
+
+  // A back gesture closes any open preview as well as returning to the tree.
+  const handleBack = () => {
+    setLightbox(null)
+    onBack()
+  }
 
   useEffect(() => {
     if (!visible) return
@@ -151,6 +172,10 @@ export function TranscriptDrawer({ node, visible, onBack, t }: TranscriptDrawerP
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [lightbox])
+
+  useEffect(() => {
+    setLightbox(null)
+  }, [convId])
 
   const combinedArtifacts = useMemo(() => {
     const map = new Map<string, AgyArtifactRef>()
@@ -169,7 +194,7 @@ export function TranscriptDrawer({ node, visible, onBack, t }: TranscriptDrawerP
   return (
     <div className="agy-wb-drawer">
       <div className="agy-wb-drawer-head">
-        <button type="button" className="agy-wb-back-btn" onClick={onBack}>
+        <button type="button" className="agy-wb-back-btn" onClick={handleBack}>
           <span aria-hidden="true">←</span>
           <span>{t('workbench.drawerBack')}</span>
         </button>
@@ -194,7 +219,7 @@ export function TranscriptDrawer({ node, visible, onBack, t }: TranscriptDrawerP
         )}
       </div>
 
-      <div className="agy-wb-scroll">
+      <div className="agy-wb-scroll agy-wb-transcript-body">
         {(node.role || node.model || convId) && (
           <div className="agy-wb-card-meta">
             {node.role && <span className="agy-wb-tag">{node.role}</span>}
@@ -213,6 +238,7 @@ export function TranscriptDrawer({ node, visible, onBack, t }: TranscriptDrawerP
           <div className="agy-wb-section-card">
             <span className="agy-wb-section-title">{t('workbench.artifactsSection')}</span>
             <ArtifactThumbnails
+              sessionId={sessionId}
               convId={convId}
               artifacts={combinedArtifacts}
               onOpenImage={setLightbox}
@@ -273,21 +299,21 @@ export function TranscriptDrawer({ node, visible, onBack, t }: TranscriptDrawerP
                   {entry.text && <div className="agy-wb-entry-text">{entry.text}</div>}
 
                   {entry.thinking && (
-                    <details className="agy-wb-details">
+                    <details key="thinking" className="agy-wb-details">
                       <summary>{t('workbench.roleThinking')}</summary>
                       <pre className="agy-wb-code">{entry.thinking}</pre>
                     </details>
                   )}
 
                   {argsText && (
-                    <details className="agy-wb-details">
+                    <details key="args" className="agy-wb-details">
                       <summary>{t('workbench.showRawArgs')}</summary>
                       <pre className="agy-wb-code">{argsText}</pre>
                     </details>
                   )}
 
                   {resultText && (
-                    <details className="agy-wb-details">
+                    <details key="result" className="agy-wb-details">
                       <summary>{t('workbench.showRawResult')}</summary>
                       <pre className="agy-wb-code">{resultText}</pre>
                     </details>
@@ -295,6 +321,7 @@ export function TranscriptDrawer({ node, visible, onBack, t }: TranscriptDrawerP
 
                   {entryArtifacts.length > 0 && (
                     <ArtifactThumbnails
+                      sessionId={sessionId}
                       convId={convId}
                       artifacts={entryArtifacts}
                       onOpenImage={setLightbox}

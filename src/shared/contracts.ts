@@ -89,6 +89,19 @@ export interface AgyPersistedModelSelection {
   readonly reasoningEffort?: string
 }
 
+/**
+ * Host -> Client reply for one `POST /api/agy-acp/session-engine` change.
+ * `applied` stays optional so a client built before it keeps working.
+ */
+export interface SessionEngineReply {
+  readonly ok: boolean
+  readonly status: number
+  readonly model?: string
+  readonly reasoningEffort?: string
+  /** 'live' = the running engine carries the choice; 'deferred' = stored for the next turn. */
+  readonly applied?: 'live' | 'deferred'
+}
+
 export interface AgyAdvertisedModel {
   readonly id: string
   readonly name: string
@@ -340,5 +353,9 @@ export interface AgyWorkbenchSnapshot {
   readonly members: readonly AgySwarmMemberSnapshot[]
   readonly board: readonly AgySwarmBoardMessage[]
   readonly subagents: readonly AgySubagentItem[]
+  /** Roster members beyond the per-snapshot cap; absent when none were dropped. */
+  readonly omittedMembers?: number
+  /** True when the member transcript pass stopped at its byte/time budget. */
+  readonly degraded?: boolean
   readonly updatedAt: number
 }

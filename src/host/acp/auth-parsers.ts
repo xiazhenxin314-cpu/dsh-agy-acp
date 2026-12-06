@@ -1,27 +1,17 @@
-/** Pure env sanitization, `agy usage --json` parsing, and OAuth SSRF validation helpers. */
 /**
- * Safe Antigravity authentication & quota manager (`agy usage --json`, `agy acp --login`
- * with strict loopback SSRF callback validation, and ACP v1 `logout`).
- * Never reads or parses raw credential files on disk.
+ * Pure helpers for the Antigravity auth surface: sanitized child env,
+ * `agy usage --json` parsing, OAuth login-output classification (official
+ * origin allowlist, redirect_uri-derived callback port), loopback callback
+ * validation, and diagnostic redaction.
  *
- * @module host/acp/auth-manager
+ * Nothing here spawns a process or performs I/O, so every helper is safe to
+ * call from a test with synthetic strings. Process lifetime and kill
+ * escalation live in `login-attempt.ts`.
+ *
+ * @module host/acp/auth-parsers
  */
 
-import { spawn, type ChildProcess } from 'node:child_process'
-import type {
-  AgyAuthLoginState,
-  AgyAuthQuotaBucket,
-  AgyAuthQuotaGroup,
-  AgyAuthStatus,
-} from '../../shared/contracts.js'
-import {
-  clearObservedAgyTier,
-  getObservedAgyTier,
-  subscribeObservedAgyTier,
-  type AgyTierInfo,
-} from './agent-link.js'
-import type { AgyProcessPool } from './process-pool.js'
-
+import type { AgyAuthQuotaBucket, AgyAuthQuotaGroup } from '../../shared/contracts.js'
 
 const SANITIZED_ENV_KEYS = [
   'HOME', 'PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
@@ -34,20 +24,32 @@ export const USAGE_TIMEOUT_MS = 12_000
 export const MAX_USAGE_BYTES = 1024 * 1024
 export const DEFAULT_LOGIN_URL_TIMEOUT_MS = 15_000
 export const LOGIN_PROCESS_MAX_LIFETIME_MS = 10 * 60_000
+/** How long a line-less login-output burst may stay quiet before it is parsed. */
+export const LOGIN_URL_PARSE_DELAY_MS = 120
+/** Per-field cap for retained login output (never echoed to the Client). */
+export const MAX_LOGIN_OUTPUT_CHARS = 64 * 1024
+/** SIGTERM -> SIGKILL window used by `ChildShutdown`. */
+export const DEFAULT_KILL_GRACE_MS = 1_500
+/** An OAuth loopback listener is only trusted at an unprivileged port. */
+export const MIN_LOOPBACK_PORT = 1024
+export const MAX_LOOPBACK_PORT = 65_535
+
+/**
+ * The only origins an `agy acp --login` sign-in URL may use. A URL outside
+ * this list is reported as unrecognized instead of being shown to the user:
+ * the CLI prints attacker-controlled text only if its own output was tampered
+ * with, and a pasted token must never leave the Host.
+ */
+export const LOGIN_URL_ORIGINS: readonly string[] = [
+  'https://accounts.google.com',
+  'https://oauth2.googleapis.com',
+  'https://antigravity.google',
+]
 
 export class AuthCallbackValidationError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'AuthCallbackValidationError'
-  }
-}
-
-export function safeKill(child: ChildProcess | undefined): void {
-  if (!child || typeof child.exitCode === 'number' || typeof child.signalCode === 'string' || child.killed) return
-  try {
-    child.kill('SIGTERM')
-  } catch {
-    // ignore kill failure if child already exited
   }
 }
 
@@ -111,12 +113,7 @@ export function parseAgyUsageJson(stdout: string): {
       const name = typeof b.name === 'string' && b.name.trim() ? b.name.trim() : id
       const rawReset = typeof b.reset_time === 'string' ? b.reset_time : b.resetTime
       const resetTime = typeof rawReset === 'string' && rawReset.trim() ? rawReset.trim() : null
-      buckets.push({
-        id,
-        name,
-        remainingFraction: fraction,
-        resetTime,
-      })
+      buckets.push({ id, name, remainingFraction: fraction, resetTime })
     }
 
     if (buckets.length > 0) {
@@ -150,57 +147,103 @@ export function validateOAuthCodeInput(rawInput: string): string {
   }
   return trimmed
 }
-
-export function parseOAuthLoginOutput(output: string): {
+/** A sign-in URL taken from the CLI output, plus its loopback callback port. */
+export interface ParsedLoginUrl {
   readonly authUrl: string
   readonly expectedPort: number | null
-} | null {
-  const googleMatch = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/i.exec(output)
-  const fallbackMatch = /https:\/\/[^\s"'<>]+/i.exec(output)
-  const rawUrl = googleMatch?.[0] ?? fallbackMatch?.[0]
-  if (!rawUrl) return null
+}
 
-  const cleanUrl = rawUrl.replace(/[),.;]+$/u, '')
-  let expectedPort: number | null = null
+/**
+ * Classification of one `agy acp --login` output burst. `unrecognized` is a
+ * distinct state, not a timeout: the CLI printed an https URL that is not an
+ * official sign-in endpoint, so the Host keeps waiting but reports the
+ * difference instead of silently treating it as "no output yet".
+ */
+export type LoginOutputClassification =
+  | ({ readonly kind: 'url' } & ParsedLoginUrl)
+  | { readonly kind: 'unrecognized' }
+  | { readonly kind: 'none' }
+
+const HTTPS_URL_PATTERN = /https:\/\/[^\s"'<>\[\]`]+/gi
+const TRAILING_PUNCTUATION = /[),.;}]+$/u
+
+export function isAllowedLoginUrl(rawUrl: string): boolean {
+  let parsed: URL
   try {
-    const parsed = new URL(cleanUrl)
-    const redirectRaw = parsed.searchParams.get('redirect_uri')
-    if (redirectRaw) {
-      const redirectUrl = new URL(redirectRaw)
-      if (
-        redirectUrl.protocol === 'http:'
-        && (redirectUrl.hostname === 'localhost' || redirectUrl.hostname === '127.0.0.1')
-        && redirectUrl.port
-      ) {
-        const port = Number(redirectUrl.port)
-        if (Number.isInteger(port) && port > 0 && port <= 65535) {
-          expectedPort = port
-        }
-      }
-    }
+    parsed = new URL(rawUrl)
   } catch {
-    // Fallback regex below if URL query parsing failed.
+    return false
   }
+  if (parsed.protocol !== 'https:') return false
+  if (parsed.username !== '' || parsed.password !== '') return false
+  return LOGIN_URL_ORIGINS.includes(parsed.origin)
+}
 
-  if (expectedPort === null) {
-    const redirectMatch = /redirect_uri=http(?:%3A|:)(?:%2F|\/){2}(?:localhost|127\.0\.0\.1)(?:%3A|:)(\d+)/i.exec(cleanUrl)
-      ?? /http:\/\/(?:localhost|127\.0\.0\.1):(\d+)/i.exec(output)
-    if (redirectMatch?.[1]) {
-      const port = Number(redirectMatch[1])
-      if (Number.isInteger(port) && port > 0 && port <= 65535) {
-        expectedPort = port
-      }
+/**
+ * Read the loopback callback port from the *selected* authorization URL's
+ * `redirect_uri` only. Buffer text elsewhere is never a port source, and a
+ * privileged or out-of-range port is refused (treated as no loopback port,
+ * i.e. the headless code-paste flow).
+ */
+function loopbackRedirectPort(authUrl: string): number | null {
+  const parsed = new URL(authUrl)
+  const redirectRaw = parsed.searchParams.get('redirect_uri')
+  if (!redirectRaw) return null
+  let redirect: URL
+  try {
+    redirect = new URL(redirectRaw)
+  } catch {
+    return null
+  }
+  if (redirect.protocol !== 'http:') return null
+  if (redirect.hostname !== '127.0.0.1' && redirect.hostname !== 'localhost') return null
+  if (redirect.username !== '' || redirect.password !== '') return null
+  const port = Number(redirect.port)
+  if (!Number.isInteger(port) || port < MIN_LOOPBACK_PORT || port > MAX_LOOPBACK_PORT) return null
+  return port
+}
+
+export function classifyLoginOutput(output: string): LoginOutputClassification {
+  let sawForeignHttps = false
+  for (const match of output.matchAll(HTTPS_URL_PATTERN)) {
+    const candidate = match[0].replace(TRAILING_PUNCTUATION, '')
+    if (isAllowedLoginUrl(candidate) && looksLikeAuthorizationRequest(candidate)) {
+      return { kind: 'url', authUrl: candidate, expectedPort: loopbackRedirectPort(candidate) }
     }
+    sawForeignHttps = true
   }
+  return sawForeignHttps ? { kind: 'unrecognized' } : { kind: 'none' }
+}
 
-  return { authUrl: cleanUrl, expectedPort }
+/**
+ * An allowlisted origin alone is not enough: a plain docs/marketing link on
+ * the same origin must never be shown as the sign-in URL. A real OAuth
+ * authorization request carries at least one of these parameters.
+ */
+function looksLikeAuthorizationRequest(rawUrl: string): boolean {
+  const parsed = new URL(rawUrl)
+  for (const key of ['redirect_uri', 'response_type', 'client_id', 'code_challenge']) {
+    if (parsed.searchParams.has(key)) return true
+  }
+  return false
+}
+
+/** Backwards-compatible view: only an allowlisted sign-in URL is returned. */
+export function parseOAuthLoginOutput(output: string): ParsedLoginUrl | null {
+  const result = classifyLoginOutput(output)
+  return result.kind === 'url' ? { authUrl: result.authUrl, expectedPort: result.expectedPort } : null
 }
 
 export function validateLocalCallbackUrl(rawUrl: string, expectedPort: number | null): URL {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     throw new AuthCallbackValidationError('Callback URL is required.')
   }
-  if (expectedPort === null || !Number.isInteger(expectedPort) || expectedPort <= 0) {
+  if (
+    expectedPort === null
+    || !Number.isInteger(expectedPort)
+    || expectedPort < MIN_LOOPBACK_PORT
+    || expectedPort > MAX_LOOPBACK_PORT
+  ) {
     throw new AuthCallbackValidationError('No active OAuth login session is waiting for a callback.')
   }
 
@@ -228,3 +271,25 @@ export function validateLocalCallbackUrl(rawUrl: string, expectedPort: number | 
   return parsed
 }
 
+/** Cap for a retained (never published) diagnostic string. */
+export const MAX_DIAGNOSTIC_CHARS = 2_000
+
+const DIAGNOSTIC_RULES: readonly (readonly [RegExp, string])[] = [
+  [/https?:\/\/[^\s"'<>]+/gi, '<redacted-url>'],
+  [/\b4\/[0-9A-Za-z._~-]{8,}/g, '<redacted-code>'],
+  [/\b(code|state|access_token|id_token|refresh_token|code_verifier)=([^\s&"']+)/gi, '$1=<redacted>'],
+]
+
+/**
+ * Strip anything shaped like a callback URL or an OAuth code from text that
+ * the Host may retain for local diagnostics. Child stdout/stderr is never sent
+ * to the Client; this is the second line of defence for logs and snapshots.
+ */
+export function redactSensitiveDiagnostic(text: string): string {
+  if (typeof text !== 'string' || text.length === 0) return ''
+  let out = text
+  for (const [pattern, replacement] of DIAGNOSTIC_RULES) {
+    out = out.replace(pattern, replacement)
+  }
+  return out.slice(0, MAX_DIAGNOSTIC_CHARS)
+}

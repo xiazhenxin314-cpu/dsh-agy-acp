@@ -68,6 +68,7 @@
   "settings.runtime.heroSave": "保存",
   "settings.runtime.strictLock": "严格单模型锁定",
   "settings.runtime.strictLockDesc": "在插件配置中控制；启用后首轮发出将同时锁定同阵营内模型切换。",
+  "settings.runtime.revertDraft": "撤销修改",
   "settings.runtime.strictLockOn": "已开启",
   "settings.runtime.strictLockOff": "仅锁阵营"
 }

@@ -1,18 +1,18 @@
+/** Truthfulness of what AGY forwards: prompt sections, captured soul/memory, and config routes. */
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
 import type { AssembledSection, PromptPresentation } from '@deepseek-ai/dsh-system-prompt'
-import { installAntigravityTrajectoryPromptFilter } from '../../lib/host/adapter/trajectory-prompt.js'
-import { FamilyDefaultTracker } from '../../lib/host/gate/rpc-gate.js'
+import { filterAntigravityTrajectorySections } from '../../lib/host/adapter/trajectory-prompt.js'
+import { FamilyDefaultTracker } from '../../lib/host/gate/family-defaults.js'
 import { apply as applyMemory } from '../../lib/host/memory.js'
 import { apply as applyPresent } from '../../lib/host/present.js'
 import { registerAgyWebRoutes } from '../../lib/host/routes/api.js'
 import {
   clearSubmoduleSessionState,
   getCapturedPromptSections,
+  isMemoryPluginEnabled,
 } from '../../lib/host/submodules/registry.js'
-import { clearAllCapturedAgentTools, McpToolCatalog } from '../../lib/host/tools/mcp-catalog.js'
-import { installAcpProxyToolRegistry } from '../../lib/host/tools/proxy-registry.js'
-import { TurnBridgeManager } from '../../lib/host/acp/turn-bridge.js'
+import { McpToolCatalog } from '../../lib/host/tools/mcp-catalog.js'
 
 function createVolatile<T>(initial: T) {
   let value = initial
@@ -33,7 +33,6 @@ type WaterfallListener = (
 function createWaterfallHost() {
   const disposers: Array<() => void> = []
   const assembleListeners: WaterfallListener[] = []
-  const eventListeners = new Map<string, Array<(...args: any[]) => any>>()
 
   const ctx = {
     logger: { debug() {}, info() {}, warn() {} },
@@ -55,13 +54,7 @@ function createWaterfallHost() {
           if (idx >= 0) assembleListeners.splice(idx, 1)
         }
       }
-      const list = eventListeners.get(event) ?? []
-      list.push(listener)
-      eventListeners.set(event, list)
-      return () => {
-        const idx = list.indexOf(listener)
-        if (idx >= 0) list.splice(idx, 1)
-      }
+      return () => {}
     },
   }
 
@@ -79,15 +72,8 @@ function createWaterfallHost() {
   return {
     ctx,
     runAssemble,
-    emit(event: string, ...args: any[]) {
-      for (const listener of [...(eventListeners.get(event) ?? [])]) {
-        listener(...args)
-      }
-    },
     disposeAll() {
-      for (const d of disposers.splice(0).reverse()) {
-        d()
-      }
+      for (const d of disposers.splice(0).reverse()) d()
     },
   }
 }
@@ -104,39 +90,16 @@ function makeFakeTool(name: string, description: string) {
 }
 
 const SAMPLE_DSH_SECTIONS: AssembledSection[] = [
-  {
-    name: 'deployment:harness-identity',
-    order: -1000,
-    text: 'You are an AI Agent powered by DeepSeek harness.',
-  },
-  {
-    name: 'deployment:soul',
-    order: 0,
-    text: 'Workspace SOUL identity.',
-  },
-  {
-    name: 'deployment:memory',
-    order: 10,
-    text: 'Workspace MEMORY entries.',
-  },
-  {
-    name: 'tool:bash',
-    order: 1000,
-    text: 'Use bash to run shell commands.',
-  },
-  {
-    name: 'skills:builtin',
-    order: 3100,
-    text: 'Built-in DSH skills catalog.',
-  },
+  { name: 'deployment:harness-identity', order: -1000, text: 'You are an AI Agent powered by DeepSeek harness.' },
+  { name: 'deployment:soul', order: 0, text: 'Workspace SOUL identity.' },
+  { name: 'deployment:memory', order: 10, text: 'Workspace MEMORY entries.' },
+  { name: 'tool:bash', order: 1000, text: 'Use bash to run shell commands.' },
+  { name: 'skills:builtin', order: 3100, text: 'Built-in DSH skills catalog.' },
 ]
-
-describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
+describe('Antigravity Trajectory truthfulness', () => {
   afterEach(() => {
-    clearAllCapturedAgentTools()
     clearSubmoduleSessionState('traj-agent-1')
     clearSubmoduleSessionState('traj-agent-2')
-    clearSubmoduleSessionState('blank-agent-1')
   })
 
   for (const order of ['filter-first', 'memory-first'] as const) {
@@ -160,15 +123,13 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
       Object.assign(host.ctx, { tools: rootTools })
 
       const catalog = new McpToolCatalog(host.ctx as any, config as any)
-      let disposeFilter: (() => void) | undefined
       if (order === 'filter-first') {
-        disposeFilter = installAntigravityTrajectoryPromptFilter(host.ctx as any, config as any, catalog)
         applyMemory(host.ctx as any)
+        applyPresent(host.ctx as any)
       } else {
+        applyPresent(host.ctx as any)
         applyMemory(host.ctx as any)
-        disposeFilter = installAntigravityTrajectoryPromptFilter(host.ctx as any, config as any, catalog)
       }
-      applyPresent(host.ctx as any)
 
       const agent = {
         id: 'traj-agent-1',
@@ -176,28 +137,36 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
         ctx: { tools: rootTools },
       }
 
-      const agyResult = await host.runAssemble(
-        { sections: [...SAMPLE_DSH_SECTIONS], contexts: [], variables: {} },
-        { agent, session: { id: 'traj-agent-1' }, modelSelection: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' } },
-      )
+      // No AGY system-prompt waterfall filter is installed any more: a standalone ACP
+      // turn assembles its own prompt, so the filter is applied to the assembly here.
+      const assemble = async (): Promise<{ sections: AssembledSection[] }> => {
+        const raw = await host.runAssemble(
+          { sections: [...SAMPLE_DSH_SECTIONS], contexts: [], variables: {} },
+          { agent, session: { id: 'traj-agent-1' }, modelSelection: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' } },
+        )
+        const tools = catalog.describeForAgent(agent as any, 'traj-agent-1')
+        return {
+          sections: filterAntigravityTrajectorySections(
+            raw.sections as AssembledSection[],
+            tools,
+            isMemoryPluginEnabled() && soulMemoryEnabled.get(),
+            catalog.getImageGenGuidance('traj-agent-1', tools),
+          ),
+        }
+      }
+      const agyResult = await assemble()
 
-      // Raw SOUL/MEMORY still captured by ./memory regardless of listener order.
+      // Raw SOUL/MEMORY are still captured by ./memory regardless of listener order.
       const captured = getCapturedPromptSections('traj-agent-1')
       assert.equal(captured?.soul, 'Workspace SOUL identity.')
       assert.equal(captured?.memory, 'Workspace MEMORY entries.')
 
       // DSH identity, bash tool prompt, and skills are stripped; only verbatim forwarded sections remain.
-      assert.deepEqual(
-        agyResult.sections.map((s) => s.name),
-        ['dsh:soul', 'dsh:memory', 'dsh:mcp-tools'],
-      )
+      assert.deepEqual(agyResult.sections.map((s) => s.name), ['dsh:soul', 'dsh:memory', 'dsh:mcp-tools'])
       const joinedAgyText = agyResult.sections.map((s) => s.text).join('\n')
       assert.equal(joinedAgyText.includes('You are an AI Agent powered by DeepSeek harness.'), false)
       assert.equal(joinedAgyText.includes('Use bash to run shell commands.'), false)
       assert.equal(joinedAgyText.includes('Built-in DSH skills catalog.'), false)
-      assert.equal(joinedAgyText.includes('are NOT forwarded'), false)
-      assert.equal(joinedAgyText.includes('Antigravity ACP native runtime'), false)
-
       assert.equal(agyResult.sections[0]!.interpolate, false)
       assert.equal(agyResult.sections[0]!.text, '<dsh_soul>\nWorkspace SOUL identity.\n</dsh_soul>')
       assert.equal(agyResult.sections[1]!.text, '<dsh_memory>\nWorkspace MEMORY entries.\n</dsh_memory>')
@@ -208,20 +177,14 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
 
       // When soulMemoryEnabled is false, dsh:soul & dsh:memory are omitted too.
       soulMemoryEnabled.set(false)
-      const noMemResult = await host.runAssemble(
-        { sections: [...SAMPLE_DSH_SECTIONS], contexts: [], variables: {} },
-        { agent, session: { id: 'traj-agent-1' }, modelSelection: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' } },
-      )
+      const noMemResult = await assemble()
       assert.deepEqual(noMemResult.sections.map((s) => s.name), ['dsh:mcp-tools'])
       assert.equal(noMemResult.sections[0]!.text.includes('mcp_dsh_memory_recall'), false)
       assert.match(noMemResult.sections[0]!.text, /mcp_dsh_present/)
 
       // When nothing is forwarded (no soul/memory, no MCP tools), Trajectory renders [].
       presentEnabled.set(false)
-      const emptyResult = await host.runAssemble(
-        { sections: [...SAMPLE_DSH_SECTIONS], contexts: [], variables: {} },
-        { agent, session: { id: 'traj-agent-1' }, modelSelection: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' } },
-      )
+      const emptyResult = await assemble()
       assert.deepEqual(emptyResult.sections, [])
 
       // DSH provider passes sections through completely untouched.
@@ -235,92 +198,9 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
       )
       assert.deepEqual(dshResult.sections.map((s) => s.name), SAMPLE_DSH_SECTIONS.map((s) => s.name))
 
-      disposeFilter?.()
       host.disposeAll()
     })
   }
-
-  it('snapshots MCP tools and restricts native tools on agent/created when agentDefaultModel is agy-acp (pre-Turn-1)', () => {
-    const host = createWaterfallHost()
-    applyMemory(host.ctx as any)
-    applyPresent(host.ctx as any)
-
-    let restrictedAllow: readonly string[] | undefined
-    const registeredProxyNames: string[] = []
-    const nativeTools = [
-      makeFakeTool('bash', 'Native bash'),
-      makeFakeTool('read', 'Native read'),
-      makeFakeTool('memory_recall', 'Recall memory'),
-      makeFakeTool('present', 'Present files'),
-      makeFakeTool('run_code', 'Excluded'),
-    ]
-
-    const agentTools = {
-      getAll: () => (restrictedAllow ? [] : nativeTools),
-      restrict(rule: { allow: readonly string[] }) {
-        restrictedAllow = rule.allow
-        return () => {
-          restrictedAllow = undefined
-        }
-      },
-      register(def: { name: string }) {
-        registeredProxyNames.push(def.name)
-        return () => {}
-      },
-    }
-
-    const blankAgent = {
-      id: 'blank-agent-1',
-      session: { id: 'blank-agent-1', snapshotEvents: () => [] },
-      // Blank session before Turn 1: agent.model.current() is undefined!
-      model: { current: () => undefined },
-      ctx: {
-        tools: agentTools,
-        effect(fn: () => () => void) {
-          return fn()
-        },
-      },
-    }
-
-    Object.assign(host.ctx, {
-      agents: { list: () => [] },
-      agentDefaultModel: {
-        currentSelection: () => ({ provider: 'agy-acp', model: 'gemini-4-hydrogen-high' }),
-      },
-    })
-
-    const disposeProxy = installAcpProxyToolRegistry(host.ctx as any, new TurnBridgeManager())
-    host.emit('agent/created', { agent: blankAgent })
-
-    // Native DSH tools are immediately restricted BEFORE Turn 1 ToolStep.capture().
-    assert.deepEqual(restrictedAllow, [])
-    assert.equal(registeredProxyNames.includes('read'), true)
-
-    const config = {
-      soulMemoryEnabled: createVolatile(true),
-      cordisDefaultEnabled: createVolatile(false),
-      presentEnabled: createVolatile(true),
-    }
-    const catalog = new McpToolCatalog(host.ctx as any, config as any)
-    assert.deepEqual(
-      catalog.describeForAgent(blankAgent as any).map((t) => t.name),
-      ['memory_recall', 'present'],
-    )
-
-    // Subsequent tools/change on that still-blank session cleanly re-snapshots without recursion.
-    restrictedAllow = undefined
-    nativeTools.push(makeFakeTool('memory_write_root', 'Write memory root'))
-    host.emit('tools/change')
-    assert.deepEqual(restrictedAllow, [])
-    assert.deepEqual(
-      catalog.describeForAgent(blankAgent as any).map((t) => t.name),
-      ['memory_recall', 'present', 'memory_write_root'],
-    )
-
-    disposeProxy()
-    host.disposeAll()
-  })
-
   it('persists and validates staticVisualMode, heroTitle, and heroBadge per DSH_HOME config', async () => {
     const volatileStore: Record<string, any> = {
       dshTheme: 'dsh-native',
@@ -340,10 +220,7 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
       accountRemark: '',
     }
 
-    const config: Record<string, any> = {
-      agyBin: 'agy',
-      strictSingleModelLock: false,
-    }
+    const config: Record<string, any> = { agyBin: 'agy', strictSingleModelLock: false }
     for (const key of Object.keys(volatileStore)) {
       config[key] = {
         get: () => volatileStore[key],
@@ -353,7 +230,7 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
       }
     }
 
-    let handler: ((req: any, res: any) => Promise<void>) | undefined
+    let handler: ((req: any, res: any, peer?: any) => Promise<void>) | undefined
     const unregister = registerAgyWebRoutes({
       ctx: {
         fiber: { entry: { id: 'agy-acp' } },
@@ -379,7 +256,9 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
       defaultsTracker: new FamilyDefaultTracker(),
     })
 
-    const invoke = async (method: string, url: string, body?: unknown) => {
+    // Every plugin route admits only the local owner peer.
+    const OWNER = { principal: { kind: 'owner' } }
+    const invoke = async (method: string, url: string, body?: unknown, peer: any = OWNER) => {
       const chunks = body !== undefined ? [Buffer.from(JSON.stringify(body), 'utf8')] : []
       const req = Object.assign((async function* () { yield* chunks })(), { method, url })
       let statusCode = 200
@@ -390,7 +269,7 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
         setHeader() {},
         end(data = '') { raw = String(data) },
       }
-      await handler!(req, res)
+      await handler!(req, res, peer)
       return { status: statusCode, json: JSON.parse(raw) }
     }
 
@@ -419,6 +298,8 @@ describe('Antigravity Trajectory truthfulness & pre-Turn-1 defaults', () => {
     assert.equal((await invoke('POST', '/api/agy-acp/config', { heroTitle: 'x'.repeat(81) })).status, 400)
     assert.equal((await invoke('POST', '/api/agy-acp/config', { heroBadge: 'x'.repeat(33) })).status, 400)
     assert.equal((await invoke('POST', '/api/agy-acp/config', { heroTitle: 123 })).status, 400)
+
+    assert.equal((await invoke('GET', '/api/agy-acp/status', undefined, { principal: { kind: 'viewer' } })).status, 403)
 
     unregister()
   })

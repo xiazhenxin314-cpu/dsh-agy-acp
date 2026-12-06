@@ -7,17 +7,18 @@ export const settingsPanelCss = `
 .agy-acp-general-title { font-weight: 500; color: var(--dsw-alias-label-primary); }
 .agy-acp-general-hint { font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-tertiary); }
 .agy-acp-settings {
-  box-sizing: border-box; width: 100%; max-width: 720px; padding: 20px 24px 32px;
+  box-sizing: border-box; width: 100%; padding: 8px 0;
   display: grid; gap: 16px; color: var(--dsw-alias-label-primary);
-  font: 400 13px/1.5 system-ui, -apple-system, sans-serif;
+  font-family: var(--dsw-font-family, inherit); font-size: 13px; line-height: 1.5;
 }
 .agy-acp-settings-header { display: grid; gap: 4px; }
 .agy-acp-settings-title { margin: 0; font-size: 16px; font-weight: 500; line-height: 24px; color: var(--dsw-alias-label-primary); }
 .agy-acp-settings-subtitle { margin: 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-tertiary); }
 .agy-acp-settings-card {
   display: grid; gap: 14px; padding: 16px 18px;
-  background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 12px; corner-shape: round;
+  background: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1));
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l2));
+  border-radius: var(--dsw-radius-xl, 12px); corner-shape: round;
 }
 .agy-acp-settings-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap; }
 .agy-acp-settings-card-title-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; }
@@ -36,10 +37,11 @@ export const settingsPanelCss = `
 .agy-acp-btn {
   box-sizing: border-box; height: 30px; padding: 0 12px; border-radius: 8px; corner-shape: round;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  font: 500 12.5px/1 system-ui, -apple-system, sans-serif; text-decoration: none; white-space: nowrap; cursor: pointer;
+  font: inherit; font-weight: 500; font-size: 12.5px; line-height: 1; text-decoration: none; white-space: nowrap; cursor: pointer;
   transition: background var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)), border-color var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)), opacity var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));
 }
 .agy-acp-btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+.agy-acp-readonly-value { display: inline-flex; align-items: center; gap: 8px; }
 .agy-acp-btn[data-variant="primary"] { border: 0; background: var(--dsw-alias-button-info-fill); color: var(--dsw-alias-label-on-color, #ffffff); }
 .agy-acp-btn[data-variant="secondary"] { border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
 .agy-acp-btn[data-variant="danger"] {
@@ -124,7 +126,7 @@ export const settingsPanelCss = `
 .agy-acp-banner-error { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 11%, transparent); color: var(--dsw-alias-state-error-primary); }
 .agy-acp-settings-empty { margin: 0; font-size: 12.5px; color: var(--dsw-alias-label-tertiary); }
 @media (max-width: 560px) {
-  .agy-acp-settings { padding: 16px; }
+  .agy-acp-settings { padding-block: 8px; }
   .agy-acp-settings-card-head { flex-wrap: wrap; }
   .agy-acp-settings-actions { flex-wrap: wrap; }
   .agy-acp-settings-row, .agy-acp-general-row { flex-direction: column; align-items: flex-start; gap: 10px; }

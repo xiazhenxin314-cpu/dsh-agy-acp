@@ -1,16 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { AgyWorkbenchSnapshot } from '../../../shared/contracts.js'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { GeminiAuroraIcon } from '../brand-marks/BrandIcons.js'
 import type { EngineSnapshot, EngineStore } from '../engine-toggle/store.js'
 import { AgentTreeView, type WorkbenchTranslate } from './AgentTreeView.js'
 import {
   buildAgentNodes,
-  fetchWorkbenchSnapshot,
   formatMessageTemplate,
   getWorkbenchCounts,
-  workbenchSnapshotsEqual,
   type WorkbenchAgentNode,
 } from './api.js'
+import { useWorkbenchFeed } from './feed.js'
 import { JobsDrawer } from './JobsDrawer.js'
 import { SwarmBoardView, SwarmMembersView } from './SwarmBoardView.js'
 import { TasksGraphView, type TasksViewMode } from './TasksGraphView.js'
@@ -25,8 +23,6 @@ export interface WorkbenchPanelProps {
   readonly bindRefresh?: (refresh: () => void) => () => void
   readonly t: WorkbenchTranslate
 }
-
-const POLL_INTERVAL_MS = 3000
 
 export function isSwarmPluginEnabled(snap: EngineSnapshot): boolean {
   const extended = snap as EngineSnapshot & { readonly swarmPluginEnabled?: boolean }
@@ -48,75 +44,23 @@ export function WorkbenchPanel({
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('topology')
   const [viewMode, setViewMode] = useState<TasksViewMode>('graph')
   const [folded, setFolded] = useState(true)
-  const [snapshot, setSnapshot] = useState<AgyWorkbenchSnapshot | undefined>(undefined)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [selectedNode, setSelectedNode] = useState<WorkbenchAgentNode | null>(null)
-  const publishedRef = useRef<AgyWorkbenchSnapshot | undefined>(undefined)
+  // One snapshot owner shared with the header launcher (single poll per session).
+  const { snapshot, loading, error, refresh } = useWorkbenchFeed(
+    sessionId,
+    visible && swarmEnabled && Boolean(sessionId),
+    swarmEnabled && Boolean(sessionId),
+  )
 
   useEffect(() => {
-    publishedRef.current = undefined
-    setSnapshot(undefined)
-    setError(null)
     setSelectedNode(null)
     setActiveTab('topology')
   }, [sessionId])
 
-  const loadSnapshot = useCallback(
-    async (signal?: AbortSignal) => {
-      if (!sessionId || !swarmEnabled) return
-      setLoading(publishedRef.current === undefined)
-      try {
-        const next = await fetchWorkbenchSnapshot(sessionId, signal)
-        if (signal?.aborted) return
-        setError(null)
-        if (!workbenchSnapshotsEqual(publishedRef.current, next)) {
-          publishedRef.current = next
-          setSnapshot(next)
-        }
-      } catch (err) {
-        if (signal?.aborted) return
-        setError(err instanceof Error ? err.message : t('workbench.errorLoad'))
-      } finally {
-        if (!signal?.aborted) {
-          setLoading(false)
-        }
-      }
-    },
-    [sessionId, swarmEnabled, t],
-  )
-
   useEffect(() => {
     if (!bindRefresh) return undefined
-    return bindRefresh(() => {
-      void loadSnapshot()
-    })
-  }, [bindRefresh, loadSnapshot])
-
-  useEffect(() => {
-    if (!visible || !swarmEnabled || !sessionId) return undefined
-    let aborted = false
-    let activeController: AbortController | null = null
-
-    const tick = async () => {
-      if (aborted) return
-      activeController?.abort()
-      const controller = new AbortController()
-      activeController = controller
-      await loadSnapshot(controller.signal)
-    }
-
-    void tick()
-    const timer = window.setInterval(() => {
-      void tick()
-    }, POLL_INTERVAL_MS)
-
-    return () => {
-      aborted = true
-      window.clearInterval(timer)
-      activeController?.abort()
-    }
-  }, [loadSnapshot, sessionId, swarmEnabled, visible])
+    return bindRefresh(() => { refresh() })
+  }, [bindRefresh, refresh])
 
   const counts = useMemo(() => getWorkbenchCounts(snapshot), [snapshot])
   const latestSelectedNode = useMemo(() => {
@@ -174,6 +118,7 @@ export function WorkbenchPanel({
     return (
       <div className="agy-wb-root">
         <TranscriptDrawer
+          sessionId={sessionId}
           node={latestSelectedNode}
           visible={visible}
           onBack={() => setSelectedNode(null)}
@@ -218,7 +163,7 @@ export function WorkbenchPanel({
           <button
             type="button"
             className="agy-wb-icon-btn"
-            onClick={() => void loadSnapshot()}
+            onClick={() => refresh()}
             disabled={loading}
             title={t('workbench.refresh')}
             aria-label={t('workbench.refresh')}
@@ -273,7 +218,7 @@ export function WorkbenchPanel({
           <button
             type="button"
             className="agy-wb-retry-btn"
-            onClick={() => void loadSnapshot()}
+            onClick={() => refresh()}
           >
             {t('workbench.refresh')}
           </button>
@@ -320,6 +265,7 @@ export function WorkbenchPanel({
 
       {snapshot && !isCompletelyIdle && (
         <JobsDrawer
+          sessionId={sessionId}
           snapshot={snapshot}
           agentCount={counts.total}
           onSelectNode={setSelectedNode}

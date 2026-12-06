@@ -1,109 +1,180 @@
-/** Bridges ACP slash commands, `/plan`, `/goal`, `/learn`, and `~/.dsh/skills` isolation. */
+/**
+ * Bridges AGY slash commands (`/plan`, `/goal`, `/permission`) onto agent-scoped
+ * command runtimes. Engine family and mode admission are owned elsewhere:
+ * `AcpSessionStore.stateOf` decides family, and the host admits user messages.
+ */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import { ACP_SESSION_MODES, AGY_PROVIDER_ID, type AcpSessionMode } from '../../shared/constants.js'
-import type { AgyAvailableCommand } from '../../shared/contracts.js'
-import { familyOfProvider } from '../../shared/family.js'
-import { getAcpSessionMode, getActiveAcpLink, getLatestAcpCommands, type AcpAgentLink } from '../acp/agent-link.js'
-import type { AgyProcessPool } from '../acp/process-pool.js'
-import type { AcpSessionStore } from '../acp/session-store.js'
-import { clearSessionTurboAutoApprove, setSessionTurboAutoApprove } from '../approval/permission-bridge.js'
-import type { AgyAcpPluginConfig } from '../config.js'
-import type { AgyRuntimeProjectionState } from '../gate/projection.js'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type { AcpSessionMode } from '../../shared/constants.js'
 import { getOptionalService } from '../service-lookup.js'
+import {
+  ENGINE_HINT_TYPES,
+  appendPlanModeEvent,
+  applyAcpSessionMode,
+  clearSessionCommandState,
+  getSessionDesiredAcpMode,
+  isAgentOnAgy,
+  resolveActiveLinkAndSession,
+  type AcpCommandBridgeDeps,
+  type CommandDefinitionLike,
+  type CommandInvocationLike,
+  type CommandRuntimeLike,
+  type ModeApplyOutcome,
+} from './command-helpers.js'
+import { installAgySkillCatalogIsolation } from './skill-catalog.js'
+export {
+  clearSessionCommandState,
+  getSessionDesiredAcpMode,
+  mapAgyCommandsToSkillEntries,
+  setSessionDesiredAcpMode,
+  type AcpCommandBridgeDeps,
+} from './command-helpers.js'
 
-import { DSH_COMMAND_GROUP_NAMES, appendPlanModeEvent, clearSessionCommandState, getSessionDesiredAcpMode, isAgentOnAgy, mapAgyCommandsToSkillEntries, resolveActiveLinkAndSession, setSessionDesiredAcpMode, type AcpCommandBridgeDeps, type CommandDefinitionLike, type CommandInvocationLike, type CommandRuntimeLike, type SessionSkillCatalogLike, type SkillListEntry } from './command-helpers.js'
-export { clearSessionCommandState, getSessionDesiredAcpMode, mapAgyCommandsToSkillEntries, setSessionDesiredAcpMode, type AcpCommandBridgeDeps } from './command-helpers.js'
+/** Result of one agent-scoped command registration batch. */
+export interface ScopedRegistration {
+  readonly ok: boolean
+  readonly disposers: Array<() => void>
+}
 
 export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void {
-  const { ctx, config, pool, sessionStore, getRuntimeProjectionHandle, observedAgySessions } = deps
+  const { ctx, config, pool, sessionStore, observedAgySessions } = deps
   const mountedByAgent = new Map<string, () => void>()
   const agentLookup = new Map<string, Agent>()
   const disposers: Array<() => void> = []
 
-  const syncAgentCommands = (agent: Agent, providerOverride?: string): void => {
-    const wantsAgy = providerOverride !== undefined
-      ? familyOfProvider(providerOverride) === 'agy-acp'
-      : isAgentOnAgy(agent, getRuntimeProjectionHandle())
-    const existingDispose = mountedByAgent.get(agent.id)
+  const unmountCommands = (agentId: string): void => {
+    const off = mountedByAgent.get(agentId)
+    if (!off) return
+    mountedByAgent.delete(agentId)
+    try {
+      off()
+    } catch {
+      // ignore
+    }
+  }
 
-    if (!wantsAgy) {
-      if (existingDispose) {
-        mountedByAgent.delete(agent.id)
-        try {
-          existingDispose()
-        } catch {
-          // ignore
-        }
-      }
+  const syncAgentCommands = (agent: Agent): void => {
+    if (!isAgentOnAgy(agent, sessionStore)) {
+      unmountCommands(agent.id)
       return
     }
+    if (mountedByAgent.has(agent.id)) return
+    const mount = mountAgentCommands(agent)
+    if (mount) mountedByAgent.set(agent.id, mount)
+  }
 
-    if (existingDispose) return
-
+  const mountAgentCommands = (agent: Agent): (() => void) | undefined => {
     // Inject `commands` on `agent.ctx` so registrations belong to this agent's ScopedLayer!
     const injectFn = (agent.ctx as {
       inject?: (deps: string[], fn: (scopedCtx: Context) => void) => { dispose?: () => void }
     }).inject
     if (typeof injectFn === 'function') {
+      let registration: ScopedRegistration | undefined
       const scope = injectFn.call(agent.ctx, ['commands'], (cmdCtx: Context) => {
         const commands = getOptionalService<CommandRuntimeLike>(cmdCtx, 'commands')
         if (!commands || typeof commands.register !== 'function') return
-        registerScopedCommands(cmdCtx, commands, agent)
+        registration = registerScopedCommands(cmdCtx, commands)
       })
-      const cleanup = (): void => {
+      if (!registration?.ok) {
+        try {
+          scope?.dispose?.()
+        } catch {
+          // ignore
+        }
+        ctx.logger.warn(`dsh-agy-acp: AGY commands were not mounted for ${agent.id}; the next engine hint retries`)
+        return undefined
+      }
+      return () => {
         try {
           scope?.dispose?.()
         } catch {
           // ignore
         }
       }
-      mountedByAgent.set(agent.id, cleanup)
-    } else {
-      const commands = getOptionalService<CommandRuntimeLike>(agent.ctx, 'commands')
-      if (!commands || typeof commands.register !== 'function') return
-      const unregs = registerScopedCommands(agent.ctx, commands, agent)
-      mountedByAgent.set(agent.id, () => {
-        for (const u of unregs.reverse()) {
-          try {
-            u()
-          } catch {
-            // ignore
-          }
+    }
+    const commands = getOptionalService<CommandRuntimeLike>(agent.ctx, 'commands')
+    if (!commands || typeof commands.register !== 'function') return undefined
+    const { ok, disposers } = registerScopedCommands(agent.ctx, commands)
+    if (!ok) {
+      ctx.logger.warn(`dsh-agy-acp: AGY commands were not mounted for ${agent.id}; the next engine hint retries`)
+      return undefined
+    }
+    return () => {
+      for (const off of [...disposers].reverse()) {
+        try {
+          off()
+        } catch {
+          // ignore
         }
-      })
+      }
     }
   }
 
-  const applyModeAndTurbo = async (
+  const applyMode = async (
     agent: Agent,
     mode: AcpSessionMode,
     turbo: boolean | undefined,
     signal?: AbortSignal,
-  ): Promise<void> => {
-    setSessionDesiredAcpMode(agent.id, mode)
-    if (turbo !== undefined) {
-      setSessionTurboAutoApprove(agent.id, turbo)
+    announcePlanMode = true,
+  ): Promise<ModeApplyOutcome> => {
+    const outcome = await applyAcpSessionMode({
+      pool,
+      sessionStore,
+      agent,
+      mode,
+      ...(turbo === undefined ? {} : { turbo }),
+      ...(signal === undefined ? {} : { signal }),
+      log: (message: string) => ctx.logger.warn(message),
+    })
+    if (announcePlanMode) {
+      appendPlanModeEvent(agent, mode === 'plan' && outcome.status !== 'rejected' && outcome.status !== 'family-changed')
     }
-    appendPlanModeEvent(agent, mode === 'plan')
+    return outcome
+  }
 
-    const { link, acpSessionId } = await resolveActiveLinkAndSession(pool, sessionStore, agent.id, signal)
-    if (link && acpSessionId) {
-      await link.setSessionMode(acpSessionId, mode, signal).catch((err) => {
-        ctx.logger.warn(`dsh-agy-acp: setSessionMode(${mode}) failed for ${agent.id}:`, err)
-      })
+  /** Success wording must never claim a mode Antigravity did not acknowledge. */
+  const describeMode = (
+    outcome: ModeApplyOutcome,
+    applied: string,
+    deferred: string,
+  ): { kind: 'success' | 'error'; text: string } => {
+    if (outcome.status === 'rejected') {
+      return {
+        kind: 'error',
+        text: `Antigravity did not confirm the mode change (${outcome.error ?? 'rejected'}); nothing was applied.`,
+      }
+    }
+    if (outcome.status === 'family-changed') {
+      return { kind: 'error', text: 'This session is not bound to the Antigravity engine.' }
+    }
+    return outcome.status === 'confirmed'
+      ? { kind: 'success', text: applied }
+      : { kind: 'success', text: `${deferred} It applies when the Antigravity session opens.` }
+  }
+
+  /** Delivery is host-owned: AGY sessions must never be driven through followup/steer. */
+  const admitUserMessage = async (
+    agent: Agent,
+    message: UserMessage,
+    signal: AbortSignal,
+  ): Promise<string | undefined> => {
+    try {
+      await deps.admitAcpMessage(agent, message, signal)
+      return undefined
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
     }
   }
 
   const registerScopedCommands = (
     cmdCtx: Context,
     commands: CommandRuntimeLike,
-    targetAgent: Agent,
-  ): Array<() => void> => {
+  ): ScopedRegistration => {
     const regDisposers: Array<() => void> = []
+    let ok = true
 
     const registerOne = (def: CommandDefinitionLike): void => {
       try {
@@ -111,11 +182,13 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
         regDisposers.push(off)
         cmdCtx.effect?.(() => off, `dsh-agy-acp: command /${def.name}`)
       } catch (err) {
-        ctx.logger.warn(`dsh-agy-acp: failed to register scoped /${def.name}:`, err)
+        ok = false
+        ctx.logger.warn(`dsh-agy-acp: failed to register scoped /${def.name}: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
 
-    // 1. Shadow /plan -> sync ACP session mode ('plan' / 'default') + DSH `plan/mode` event
+    // 1. Shadow /plan -> ACP session mode ('plan' / 'default') + DSH `plan/mode` event.
+    //    A forwarded task is admitted by the host, never queued through agent.followup.
     registerOne({
       definitionId: brandString('@deepseek-ai/dsh-plan-mode'),
       name: 'plan',
@@ -128,34 +201,49 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
           return { kind: 'error', text: 'Attachments cannot accompany /plan off.' }
         }
         if (lower === 'off') {
-          await applyModeAndTurbo(agent, 'default', undefined, signal)
-          return { kind: 'success', text: 'Antigravity Plan mode off (default mode).' }
+          const outcome = await applyMode(agent, 'default', undefined, signal)
+          return describeMode(
+            outcome,
+            'Antigravity Plan mode off (default mode).',
+            'Antigravity Plan mode off requested.',
+          )
         }
 
-        await applyModeAndTurbo(agent, 'plan', undefined, signal)
+        const outcome = await applyMode(agent, 'plan', undefined, signal)
+        if (outcome.status === 'rejected' || outcome.status === 'family-changed') {
+          // A refused mode never carries the task: nothing was applied.
+          return describeMode(outcome, '', '')
+        }
         if ((trimmed !== '' && lower !== 'on') || attachments.length > 0) {
-          agent.followup(createUserMessage({
+          const failure = await admitUserMessage(agent, createUserMessage({
             content: [
               ...(attachments as never[]),
               ...(trimmed === '' || lower === 'on' ? [] : [{ type: 'text' as const, text: trimmed }]),
             ],
             source: { kind: 'user' },
-          }))
+          }), signal)
+          if (failure) {
+            return { kind: 'error', text: `Antigravity did not accept the plan request: ${failure}` }
+          }
         }
-        return {
-          kind: 'success',
-          text: 'Antigravity Plan mode on (read-only planning). Use /plan off to leave.',
-        }
+        return describeMode(
+          outcome,
+          'Antigravity Plan mode on (read-only planning). Use /plan off to leave.',
+          'Antigravity Plan mode requested.',
+        )
       },
     })
 
-    // 2. Shadow /goal -> direct pass-through to Antigravity native /goal (bypasses DSH goal-round-driver)
+    // 2. Shadow /goal -> host admission of the native Antigravity /goal line
     registerOne({
       definitionId: brandString('@deepseek-ai/dsh-command-goal'),
       name: 'goal',
       description: 'Forward /goal directly to Antigravity native goal runner',
       input: { hint: '<objective>', attachments: true },
-      handler: ({ agent, rawInput, attachments }) => {
+      handler: async ({ agent, rawInput, attachments, signal }) => {
+        if (!isAgentOnAgy(agent, sessionStore)) {
+          return { kind: 'error', text: 'This session is not bound to the Antigravity engine.' }
+        }
         const trimmed = rawInput.trim()
         if (!trimmed && attachments.length === 0) {
           return {
@@ -164,13 +252,16 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
           }
         }
         const promptLine = trimmed ? `/goal ${trimmed}` : '/goal'
-        agent.followup(createUserMessage({
+        const failure = await admitUserMessage(agent, createUserMessage({
           content: [
             ...(attachments as never[]),
             { type: 'text', text: promptLine },
           ],
           source: { kind: 'user' },
-        }))
+        }), signal)
+        if (failure) {
+          return { kind: 'error', text: `Antigravity did not accept the goal request: ${failure}` }
+        }
         return {
           kind: 'success',
           text: `Forwarded to Antigravity native ${promptLine}`,
@@ -187,9 +278,11 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
       handler: async ({ agent, rawInput, signal }) => {
         const arg = rawInput.trim().toLowerCase()
         if (!arg) {
-          const mode = getSessionDesiredAcpMode(agent.id, agent, config)
-          const saved = sessionStore.get(agent.id)
-          const liveMode = saved?.acpSessionId ? getAcpSessionMode(saved.acpSessionId) : mode
+          // Report the owning link's acknowledged mode, never a process-global one.
+          const { link, acpSessionId } = await resolveActiveLinkAndSession(pool, sessionStore, agent.id)
+          const liveMode = link && acpSessionId
+            ? link.getSessionMode(acpSessionId)
+            : getSessionDesiredAcpMode(agent.id, agent, config)
           return {
             kind: 'success',
             text: `Antigravity permission mode: ${liveMode} (available: default, accept-edits, plan, turbo)`,
@@ -210,11 +303,12 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
               // ignore if projection not ready
             }
           }
-          await applyModeAndTurbo(agent, 'accept-edits', true, signal)
-          return {
-            kind: 'success',
-            text: 'Antigravity Turbo mode enabled (accept-edits + auto-approve; system denylist still enforced).',
-          }
+          const outcome = await applyMode(agent, 'accept-edits', true, signal)
+          return describeMode(
+            outcome,
+            'Antigravity Turbo mode enabled (accept-edits + auto-approve; system denylist still enforced).',
+            'Antigravity Turbo mode requested (accept-edits + auto-approve).',
+          )
         }
 
         if (arg === 'default' || arg === 'workspace-write') {
@@ -225,11 +319,12 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
               // ignore
             }
           }
-          await applyModeAndTurbo(agent, 'default', false, signal)
-          return {
-            kind: 'success',
-            text: 'Antigravity permission set to default (ask on approval).',
-          }
+          const outcome = await applyMode(agent, 'default', false, signal)
+          return describeMode(
+            outcome,
+            'Antigravity permission set to default (ask on approval).',
+            'Antigravity permission requested: default (ask on approval).',
+          )
         }
 
         if (arg === 'accept-edits') {
@@ -240,19 +335,21 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
               // ignore
             }
           }
-          await applyModeAndTurbo(agent, 'accept-edits', false, signal)
-          return {
-            kind: 'success',
-            text: 'Antigravity permission set to accept-edits (edits auto-approved; commands ask).',
-          }
+          const outcome = await applyMode(agent, 'accept-edits', false, signal)
+          return describeMode(
+            outcome,
+            'Antigravity permission set to accept-edits (edits auto-approved; commands ask).',
+            'Antigravity permission requested: accept-edits.',
+          )
         }
 
         if (arg === 'plan' || arg === 'read-only') {
-          await applyModeAndTurbo(agent, 'plan', false, signal)
-          return {
-            kind: 'success',
-            text: 'Antigravity permission set to plan (read-only planning).',
-          }
+          const outcome = await applyMode(agent, 'plan', false, signal)
+          return describeMode(
+            outcome,
+            'Antigravity permission set to plan (read-only planning).',
+            'Antigravity permission requested: plan.',
+          )
         }
 
         if (presetsSvc?.names?.includes(arg) && typeof presetsSvc.resolve === 'function') {
@@ -260,15 +357,15 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
             const spec = presetsSvc.resolve(arg)
             presetsSvc.set?.(agent.session, arg)
             if (spec.sandbox === 'danger-full-access' && spec.approval === 'never') {
-              await applyModeAndTurbo(agent, 'accept-edits', true, signal)
-              return { kind: 'success', text: `Antigravity permission preset "${arg}" (turbo auto-approve)` }
+              const outcome = await applyMode(agent, 'accept-edits', true, signal)
+              return describeMode(outcome, `Antigravity permission preset "${arg}" (turbo auto-approve)`, `Antigravity permission preset "${arg}" requested (turbo auto-approve)`)
             }
             if (spec.sandbox === 'read-only') {
-              await applyModeAndTurbo(agent, 'plan', false, signal)
-              return { kind: 'success', text: `Antigravity permission preset "${arg}" (plan mode)` }
+              const outcome = await applyMode(agent, 'plan', false, signal)
+              return describeMode(outcome, `Antigravity permission preset "${arg}" (plan mode)`, `Antigravity permission preset "${arg}" requested (plan mode)`)
             }
-            await applyModeAndTurbo(agent, 'default', false, signal)
-            return { kind: 'success', text: `Antigravity permission preset "${arg}" (default ask)` }
+            const outcome = await applyMode(agent, 'default', false, signal)
+            return describeMode(outcome, `Antigravity permission preset "${arg}" (default ask)`, `Antigravity permission preset "${arg}" requested (default ask)`)
           } catch (err) {
             return { kind: 'error', text: err instanceof Error ? err.message : String(err) }
           }
@@ -281,24 +378,30 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
       },
     })
 
-    return regDisposers
+    return { ok, disposers: regDisposers }
   }
 
-  // Sync DSH Composer permission dropdown changes (`permissionPresets.set` / `sandbox/mode` / `approval/policy`)
+  // An engine-family hint is the mount/unmount trigger; the durable store still decides the family.
+  // A Composer permission change is applied through the same acknowledged-mode path as /permission.
   disposers.push(
     ctx.on('session/event', (session, event) => {
       const evtType: string = event.type
-      if (evtType === 'model/selection') {
-        const agent = agentLookup.get(session.id)
-        if (agent) {
-          const sel = event.data as { provider?: string } | undefined
-          syncAgentCommands(agent, sel?.provider)
+      const agent = agentLookup.get(session.id)
+      if (ENGINE_HINT_TYPES.has(evtType)) {
+        if (!agent) return
+        syncAgentCommands(agent)
+        if (!isAgentOnAgy(agent, sessionStore)) {
+          // A family change (including a rollback) leaves no stale mode intent or Turbo behind.
+          clearSessionCommandState(agent.id)
         }
         return
       }
+      if (evtType === 'model/selection') {
+        if (agent) syncAgentCommands(agent)
+        return
+      }
       if (evtType === 'permission/preset' || evtType === 'sandbox/mode' || evtType === 'approval/policy') {
-        const agent = agentLookup.get(session.id)
-        if (!agent || !isAgentOnAgy(agent, getRuntimeProjectionHandle())) return
+        if (!agent || !isAgentOnAgy(agent, sessionStore)) return
 
         const snapshotEvents = (session as { snapshotEvents?: () => readonly { type?: string; data?: Record<string, unknown> }[] }).snapshotEvents
         if (typeof snapshotEvents !== 'function') return
@@ -311,30 +414,13 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
           else if (evt.type === 'permission/preset') preset = evt.data?.preset
         }
 
+        // plan/mode is owned by the plan-mode command path, so these syncs stay silent.
         if (sandbox === 'danger-full-access' && approval === 'never') {
-          setSessionTurboAutoApprove(agent.id, true)
-          setSessionDesiredAcpMode(agent.id, 'accept-edits')
-          const saved = sessionStore.get(agent.id)
-          const link = getActiveAcpLink()
-          if (saved?.acpSessionId && link) {
-            void link.setSessionMode(saved.acpSessionId, 'accept-edits').catch(() => {})
-          }
+          void applyMode(agent, 'accept-edits', true, undefined, false)
         } else if (sandbox === 'read-only') {
-          setSessionTurboAutoApprove(agent.id, false)
-          setSessionDesiredAcpMode(agent.id, 'plan')
-          const saved = sessionStore.get(agent.id)
-          const link = getActiveAcpLink()
-          if (saved?.acpSessionId && link) {
-            void link.setSessionMode(saved.acpSessionId, 'plan').catch(() => {})
-          }
+          void applyMode(agent, 'plan', false, undefined, false)
         } else if (sandbox === 'workspace-write' || preset === 'workspace-write') {
-          setSessionTurboAutoApprove(agent.id, false)
-          setSessionDesiredAcpMode(agent.id, 'default')
-          const saved = sessionStore.get(agent.id)
-          const link = getActiveAcpLink()
-          if (saved?.acpSessionId && link) {
-            void link.setSessionMode(saved.acpSessionId, 'default').catch(() => {})
-          }
+          void applyMode(agent, 'default', false, undefined, false)
         }
       }
     }),
@@ -351,15 +437,7 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
   disposers.push(
     ctx.on('agent/disposed', ({ agent }) => {
       agentLookup.delete(agent.id)
-      const off = mountedByAgent.get(agent.id)
-      if (off) {
-        mountedByAgent.delete(agent.id)
-        try {
-          off()
-        } catch {
-          // ignore
-        }
-      }
+      unmountCommands(agent.id)
       clearSessionCommandState(agent.id)
     }),
   )
@@ -370,100 +448,8 @@ export function installAcpCommandBridge(deps: AcpCommandBridgeDeps): () => void 
     syncAgentCommands(existing)
   }
 
-  // Wrap `ctx.sessionSkillCatalog.list` (same pattern as rpc-gate wrapping `sessionController.selectModel`)
-  // so `agy-acp` sessions (live, cold-loaded, or blank with agy default) see ONLY AGY native commands/skills.
-  const isAgySessionId = async (sessionId: string): Promise<boolean> => {
-    const live = agentLookup.get(sessionId)
-      ?? getOptionalService<{ get?(id: unknown): Agent | undefined }>(ctx, 'agents')?.get?.(sessionId)
-    if (live) {
-      const sel = live.model.current()
-      if (sel) return familyOfProvider(sel.provider) === 'agy-acp'
-      const proj = getRuntimeProjectionHandle()?.stateOf(live.session)
-      if (proj?.family !== null && proj?.family !== undefined) return proj.family === 'agy-acp'
-    }
-
-    if (sessionStore.get(sessionId) !== undefined || observedAgySessions.has(sessionId)) {
-      return true
-    }
-
-    const sessionQuery = getOptionalService<{
-      observeSession?: (id: string) => Promise<{
-        projections?: { values?: Record<string, unknown> }
-        [Symbol.dispose]?: () => void
-      }>
-    }>(ctx, 'sessionQuery')
-    if (sessionQuery && typeof sessionQuery.observeSession === 'function') {
-      try {
-        const obs = await sessionQuery.observeSession(sessionId)
-        try {
-          const values = obs.projections?.values
-          const rt = values?.agyAcpRuntime as { family?: unknown } | undefined
-          if (rt?.family === 'agy-acp') return true
-          if (rt?.family === 'dsh') return false
-        } finally {
-          obs[Symbol.dispose]?.()
-        }
-      } catch {
-        // ignore if session not found; delegate to original
-      }
-    }
-
-    // Blank session with no model selection yet -> consult agentDefaultModel
-    const defaultsSvc = getOptionalService<{
-      currentSelection?(): { provider?: string } | undefined
-    }>(ctx, 'agentDefaultModel')
-    const defProvider = defaultsSvc?.currentSelection?.()?.provider
-    if (defProvider) {
-      return familyOfProvider(defProvider) === 'agy-acp'
-    }
-    return false
-  }
-
-  const injectSkillCatalog = (ctx as {
-    inject?: (deps: string[], fn: (c: Context) => void) => { dispose?: () => void }
-  }).inject
-  if (typeof injectSkillCatalog === 'function') {
-    const skillScope = injectSkillCatalog.call(ctx, ['sessionSkillCatalog'], (scopedCtx: Context) => {
-      const catalog = getOptionalService<SessionSkillCatalogLike>(scopedCtx, 'sessionSkillCatalog')
-      if (!catalog || typeof catalog.list !== 'function') return
-
-      const originalList = catalog.list
-      const wrappedList = async function (
-        this: unknown,
-        request: { readonly sessionId: string },
-        signal: AbortSignal,
-      ): Promise<{ readonly skills: readonly SkillListEntry[] }> {
-        const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : ''
-        if (sessionId && await isAgySessionId(sessionId)) {
-          const acpSessionId = sessionStore.get(sessionId)?.acpSessionId
-          let commands = getLatestAcpCommands(acpSessionId)
-          if (commands.length === 0) {
-            try {
-              const info = await pool.probeBinary()
-              if (info.installed) {
-                await pool.discoverModels(process.cwd(), signal)
-                commands = getLatestAcpCommands(acpSessionId)
-              }
-            } catch {
-              // Return empty AGY skills rather than leaking ~/.dsh/skills.
-            }
-          }
-          return { skills: mapAgyCommandsToSkillEntries(commands) }
-        }
-        return originalList.call(this, request, signal)
-      }
-
-      catalog.list = wrappedList as typeof catalog.list
-      scopedCtx.effect(() => () => {
-        if (catalog.list === wrappedList) {
-          catalog.list = originalList
-        }
-      }, 'dsh-agy-acp: sessionSkillCatalog wrapper')
-    })
-    if (skillScope?.dispose) {
-      disposers.push(() => void skillScope.dispose?.())
-    }
-  }
+  const disposeCatalogIsolation = installAgySkillCatalogIsolation({ ctx, pool, sessionStore, observedAgySessions })
+  if (disposeCatalogIsolation) disposers.push(disposeCatalogIsolation)
 
   return () => {
     for (const d of disposers.splice(0).reverse()) {

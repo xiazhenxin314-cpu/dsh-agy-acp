@@ -1,12 +1,30 @@
 /** Security-hardened Antigravity brain directory reader (`~/.gemini/antigravity/brain/`). */
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
-import { basename, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
-import { API_WORKBENCH_ARTIFACT_PATH } from '../../shared/constants.js'
-import type { AgyArtifactRef, AgySubagentItem, AgySwarmBoardMessage, AgySwarmMemberSnapshot, AgySwarmPlanSnapshot, AgySwarmPlanTask, AgyTranscriptEntry, AgyWorkbenchSnapshot } from '../../shared/contracts.js'
+import { basename, extname, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path'
+import type { AgyArtifactRef, AgySubagentItem, AgyTranscriptEntry, AgyWorkbenchSnapshot } from '../../shared/contracts.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
 import type { ExtendedAcpToolMeta, MergedAcpToolState } from '../acp/tool-mapper.js'
 
-import { IMAGE_EXTENSIONS, MAX_ARTIFACT_BYTES, MAX_BOARD_FILE_BYTES, MAX_BOARD_MESSAGES, MAX_TRANSCRIPT_ENTRIES, MAX_TRANSCRIPT_TAIL_BYTES, MIME_BY_EXT, defaultBrainRoots, extractConvIdFromTextOrRecord, extractMentions, isValidConvId, oneLine, parseJsonLines, parsePlanJson, readTailText, safeReadJson, summarizeTranscriptFile, scanConvDirArtifacts, toArtifactUrl } from './brain-parsers.js'
+import {
+  MAX_ARTIFACT_BYTES,
+  MAX_CONV_ARTIFACTS,
+  MAX_TRANSCRIPT_ENTRIES,
+  MAX_TRANSCRIPT_TAIL_BYTES,
+  MIME_BY_EXT,
+  REJECTED_ARTIFACT_EXTENSIONS,
+  chargeSnapshotScan,
+  createSnapshotReadBudget,
+  defaultBrainRoots,
+  extractConvIdFromTextOrRecord,
+  isValidConvId,
+  oneLine,
+  parseJsonLines,
+  readConversationJson,
+  readConversationTail,
+  scanConvDirArtifacts,
+  toArtifactUrl,
+} from './brain-parsers.js'
+import { type BrainConversationContext, openBrainConversation, readConversationBytes } from './brain-path.js'
+import { readSwarmSnapshot } from './brain-snapshot.js'
 export { isValidConvId }
 
 export class AgyBrainReader {
@@ -18,6 +36,46 @@ export class AgyBrainReader {
     brainRoots?: readonly string[],
   ) {
     this.roots = brainRoots && brainRoots.length > 0 ? brainRoots : defaultBrainRoots()
+  }
+
+  /**
+   * Route authorization seam: a DSH session owns the conversation mapped by its
+   * injected AcpSessionStore record, conversations produced by that session's own
+   * live tool updates, or members of its coordinator's canonical swarm roster.
+   * Disk observation alone never grants ownership.
+   */
+  ownsConversation(sessionId: string, convId: string): boolean {
+    const dshSessionId = sessionId.trim()
+    const targetConvId = convId.trim()
+    if (!dshSessionId || !targetConvId || !isValidConvId(targetConvId)) return false
+    const rootConvId = this.sessionRootConversationId(dshSessionId)
+    if (!rootConvId || !isValidConvId(rootConvId)) return false
+    if (rootConvId === targetConvId) return true
+    if (this.childConversationIds(dshSessionId).has(targetConvId)) return true
+    const coordinator = this.conversationContext(rootConvId)
+    return coordinator ? this.rosterConversationIds(coordinator).has(targetConvId) : false
+  }
+
+  private childConversationIds(dshSessionId: string): Set<string> {
+    const out = new Set<string>()
+    for (const item of this.liveSubagents.get(dshSessionId)?.values() ?? []) {
+      if (item.conversationId && isValidConvId(item.conversationId)) out.add(item.conversationId)
+    }
+    return out
+  }
+
+  private rosterConversationIds(coordinator: BrainConversationContext): Set<string> {
+    const out = new Set<string>()
+    const roster = readConversationJson(coordinator, '.system_generated/swarm/members.json')
+    if (!roster || typeof roster !== 'object' || Array.isArray(roster)) return out
+    const members = (roster as { members?: unknown }).members
+    if (!members || typeof members !== 'object' || Array.isArray(members)) return out
+    for (const value of Object.values(members as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue
+      const id = (value as { conversation_id?: unknown }).conversation_id
+      if (typeof id === 'string' && isValidConvId(id)) out.add(id)
+    }
+    return out
   }
 
   clearSession(dshSessionId: string): void {
@@ -62,7 +120,7 @@ export class AgyBrainReader {
       ?? extractConvIdFromTextOrRecord(input.meta.outputText)
       ?? null
 
-    const artifacts = this.buildArtifactRefs(input.meta, conversationId ?? input.acpSessionId)
+    const artifacts = this.buildArtifactRefs(input.meta)
 
     let sessionMap = this.liveSubagents.get(input.dshSessionId)
     if (!sessionMap) {
@@ -98,7 +156,7 @@ export class AgyBrainReader {
     sessionMap.set(input.state.acpToolCallId, item)
   }
 
-  private buildArtifactRefs(meta: ExtendedAcpToolMeta, fallbackConvId: string): AgyArtifactRef[] {
+  private buildArtifactRefs(meta: ExtendedAcpToolMeta): AgyArtifactRef[] {
     const out: AgyArtifactRef[] = []
     const seen = new Set<string>()
     let idx = 0
@@ -132,9 +190,6 @@ export class AgyBrainReader {
       })
     }
 
-    if (out.length === 0 && isValidConvId(fallbackConvId)) {
-      // No explicit artifacts attached; leave empty unless disk scan is performed in transcript/workbench.
-    }
     return out
   }
 
@@ -161,129 +216,49 @@ export class AgyBrainReader {
     return null
   }
 
-  private findConvDir(convId: string): string | null {
+  /**
+   * Canonical, link-free conversation context. Every parser (members, plan, board,
+   * transcript, artifacts) for one conversation open shares the value returned here.
+   */
+  private conversationContext(convId: string): BrainConversationContext | null {
     if (!isValidConvId(convId)) return null
-    const segments = convId.split('/')
-    for (const root of this.roots) {
-      const resolvedRoot = resolvePath(root)
-      const candidate = resolvePath(resolvedRoot, ...segments)
-      const rootPrefix = resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep
-      if (!candidate.startsWith(rootPrefix)) continue
-      try {
-        if (existsSync(candidate) && statSync(candidate).isDirectory()) {
-          return candidate
-        }
-      } catch {
-        // continue checking other roots
-      }
-    }
-    return null
+    return openBrainConversation(this.roots, convId)
   }
 
-  private scanConversationArtifacts(convId: string): AgyArtifactRef[] {
-    return scanConvDirArtifacts(this.findConvDir(convId), convId)
+  private sessionRootConversationId(dshSessionId: string): string | null {
+    const acpSessionId = this.sessionStore?.get(dshSessionId)?.acpSessionId?.trim()
+    return acpSessionId ? acpSessionId : null
+  }
+
+  private scanConversationArtifacts(ctx: BrainConversationContext | null): AgyArtifactRef[] {
+    return scanConvDirArtifacts(ctx)
   }
 
   getWorkbenchSnapshot(dshSessionId: string): AgyWorkbenchSnapshot {
     const acpSessionId = this.sessionStore?.get(dshSessionId)?.acpSessionId ?? null
-    const convDir = acpSessionId ? this.findConvDir(acpSessionId) : null
-    const swarmDir = convDir ? join(convDir, '.system_generated', 'swarm') : null
-
-    let swarmTitle: string | null = null
-    let plan: AgySwarmPlanSnapshot | null = null
-    const members: AgySwarmMemberSnapshot[] = []
-    const board: AgySwarmBoardMessage[] = []
-
-    if (swarmDir && existsSync(swarmDir)) {
-      const membersRaw = safeReadJson(join(swarmDir, 'members.json'))
-      if (membersRaw && typeof membersRaw === 'object' && !Array.isArray(membersRaw)) {
-        const roster = membersRaw as { title?: unknown; members?: unknown }
-        if (typeof roster.title === 'string' && roster.title.trim()) {
-          swarmTitle = roster.title.trim()
-        }
-        if (roster.members && typeof roster.members === 'object' && !Array.isArray(roster.members)) {
-          for (const [name, val] of Object.entries(roster.members as Record<string, unknown>)) {
-            if (!val || typeof val !== 'object') continue
-            const m = val as Record<string, unknown>
-            const memberConvId = typeof m.conversation_id === 'string' && isValidConvId(m.conversation_id)
-              ? m.conversation_id
-              : null
-            const memberConvDir = memberConvId ? this.findConvDir(memberConvId) : null
-            const trPath = memberConvDir ? join(memberConvDir, '.system_generated', 'logs', 'transcript.jsonl') : null
-            const tr = trPath ? summarizeTranscriptFile(trPath) : null
-            const wakeMode = typeof m.wake_mode === 'string' ? m.wake_mode : null
-            const killed = Boolean(m.killed)
-
-            let state: AgySwarmMemberSnapshot['state'] = 'unknown'
-            if (killed) state = 'killed'
-            else if (tr?.idle === true) state = 'waiting'
-            else if (tr?.idle === false) state = 'working'
-            else if (wakeMode === 'mentions' || wakeMode === 'anything') state = 'waiting'
-            else if (wakeMode) state = 'working'
-
-            members.push({
-              name,
-              conversationId: memberConvId,
-              model: typeof m.model === 'string' && m.model.trim() ? m.model.trim() : null,
-              role: typeof m.role === 'string' && m.role.trim() ? m.role.trim() : null,
-              state,
-              wakeMode,
-              waitSince: typeof m.wait_since === 'number' ? m.wait_since : null,
-              lastReadSeq: typeof m.last_read_seq === 'number' ? m.last_read_seq : null,
-              ...(tr ? { stepCount: tr.steps } : {}),
-              ...(tr?.lastActivity ? { lastActivity: tr.lastActivity } : {}),
-              ...(tr?.error ? { error: tr.error } : {}),
-              ...(tr?.mtimeMs ? { updatedAt: Math.round(tr.mtimeMs) } : {}),
-            })
-          }
-          members.sort((a, b) => (a.role === 'coordinator' ? 0 : 1) - (b.role === 'coordinator' ? 0 : 1) || a.name.localeCompare(b.name))
-        }
-      }
-
-      const planPath = join(swarmDir, 'plan.json')
-      const planRaw = safeReadJson(planPath)
-      if (planRaw) {
-        let mtime = 0
-        try {
-          mtime = statSync(planPath).mtimeMs
-        } catch {
-          // ignore
-        }
-        plan = parsePlanJson(planRaw, mtime)
-      }
-
-      const boardTail = readTailText(join(swarmDir, 'board.jsonl'), MAX_BOARD_FILE_BYTES)
-      if (boardTail) {
-        const rows = parseJsonLines(boardTail.text)
-        const sliced = rows.slice(-MAX_BOARD_MESSAGES)
-        for (const row of sliced) {
-          const seq = typeof row.seq === 'number' ? row.seq : Number(row.seq ?? 0)
-          const agent = typeof row.agent === 'string' ? row.agent : 'unknown'
-          const text = typeof row.text === 'string' ? row.text : ''
-          const time = typeof row.time === 'string' || typeof row.time === 'number' ? row.time : ''
-          const mentions = extractMentions(text)
-          board.push({
-            seq: Number.isFinite(seq) ? seq : 0,
-            agent,
-            text,
-            time,
-            ...(mentions.length > 0 ? { mentions } : {}),
-          })
-        }
-      }
-    }
+    // One checked context per conversation open; every parser below reuses it.
+    const coordinator = acpSessionId ? this.conversationContext(acpSessionId) : null
+    // One snapshot allowance with two byte pools: the plan and the board draw on the
+    // board pool, while member transcripts and live-subagent scans draw on the member
+    // pool. readSwarmSnapshot re-arms the wall clock when the member pass begins, so a
+    // slow plan or board read never spends the members' 200 ms.
+    const budget = createSnapshotReadBudget()
+    const swarm = readSwarmSnapshot(coordinator, budget, convId => this.conversationContext(convId))
+    let degraded = swarm.degraded
 
     const subagentList = [...(this.liveSubagents.get(dshSessionId)?.values() ?? [])].map((sub) => {
-      if (sub.conversationId && (!sub.artifacts || sub.artifacts.length === 0)) {
-        const diskArtifacts = this.scanConversationArtifacts(sub.conversationId)
-        if (diskArtifacts.length > 0) {
-          return { ...sub, artifacts: diskArtifacts }
-        }
+      // A snapshot inspects at most MAX_LIVE_SUBAGENT_SCANS live conversations and
+      // charges each scan to the member pool and the member pass's clock.
+      if (!sub.conversationId || (sub.artifacts && sub.artifacts.length > 0)) return sub
+      if (!chargeSnapshotScan(budget)) {
+        degraded = true
+        return sub
       }
-      return sub
+      const diskArtifacts = this.scanConversationArtifacts(this.conversationContext(sub.conversationId))
+      return diskArtifacts.length > 0 ? { ...sub, artifacts: diskArtifacts } : sub
     })
 
-    const hasSwarm = members.length > 0 || board.length > 0 || plan !== null
+    const hasSwarm = swarm.members.length > 0 || swarm.board.length > 0 || swarm.plan !== null
     const hasSubagents = subagentList.length > 0
     const mode: AgyWorkbenchSnapshot['mode'] = hasSwarm && hasSubagents
       ? 'mixed'
@@ -298,26 +273,27 @@ export class AgyBrainReader {
       acpSessionId,
       coordinatorConversationId: hasSwarm ? acpSessionId : null,
       mode,
-      swarmTitle,
-      plan,
-      members,
-      board,
+      swarmTitle: swarm.swarmTitle,
+      plan: swarm.plan,
+      members: swarm.members,
+      board: swarm.board,
       subagents: subagentList,
       updatedAt: Date.now(),
+      ...(swarm.omittedMembers > 0 ? { omittedMembers: swarm.omittedMembers } : {}),
+      ...(degraded ? { degraded: true } : {}),
     }
   }
 
   getTranscript(convId: string, maxEntries = MAX_TRANSCRIPT_ENTRIES): AgyTranscriptEntry[] {
-    const convDir = this.findConvDir(convId)
-    if (!convDir) return []
+    const ctx = this.conversationContext(convId)
+    if (!ctx) return []
 
-    const trPath = join(convDir, '.system_generated', 'logs', 'transcript.jsonl')
-    const tail = readTailText(trPath, MAX_TRANSCRIPT_TAIL_BYTES)
+    const tail = readConversationTail(ctx, '.system_generated/logs/transcript.jsonl', MAX_TRANSCRIPT_TAIL_BYTES)
     if (!tail) return []
 
     const rows = parseJsonLines(tail.text)
     const entries: AgyTranscriptEntry[] = []
-    const diskArtifacts = this.scanConversationArtifacts(convId)
+    const diskArtifacts = this.scanConversationArtifacts(ctx).slice(0, MAX_CONV_ARTIFACTS)
 
     let index = 0
     for (const step of rows) {
@@ -417,49 +393,19 @@ export class AgyBrainReader {
     relFile: string,
   ): { readonly buffer: Buffer; readonly mimeType: string; readonly filename: string } | 'forbidden' | null {
     if (!isValidConvId(convId) || !relFile) return 'forbidden'
-    if (
-      isAbsolute(relFile)
-      || relFile.includes('..')
-      || relFile.includes('\0')
-      || relFile.includes('\\')
-      || relFile.includes('%')
-    ) {
-      return 'forbidden'
-    }
+    if (isAbsolute(relFile) || relFile.includes('..') || relFile.includes('\0') || relFile.includes('\\') || relFile.includes('%')) return 'forbidden'
 
-    const convDir = this.findConvDir(convId)
-    if (!convDir) return null
+    const ctx = this.conversationContext(convId)
+    if (!ctx) return null
 
-    const resolvedConvDir = resolvePath(convDir)
-    const targetPath = resolvePath(resolvedConvDir, relFile)
-    const convPrefix = resolvedConvDir.endsWith(sep) ? resolvedConvDir : resolvedConvDir + sep
-    if (!targetPath.startsWith(convPrefix)) {
-      return 'forbidden'
-    }
+    const ext = extname(relFile).toLowerCase()
+    if (REJECTED_ARTIFACT_EXTENSIONS.has(ext)) return 'forbidden'
+    const mimeType = MIME_BY_EXT[ext]
+    if (!mimeType) return 'forbidden'
 
-    try {
-      const realConv = realpathSync(resolvedConvDir)
-      const realConvPrefix = realConv.endsWith(sep) ? realConv : realConv + sep
-      const realTarget = realpathSync(targetPath)
-      if (!realTarget.startsWith(realConvPrefix)) {
-        return 'forbidden'
-      }
-      const st = statSync(realTarget)
-      if (!st.isFile() || st.size > MAX_ARTIFACT_BYTES) {
-        return null
-      }
-      const ext = extname(realTarget).toLowerCase()
-      const mimeType = MIME_BY_EXT[ext]
-      if (!mimeType) {
-        return 'forbidden'
-      }
-      return {
-        buffer: readFileSync(realTarget),
-        mimeType,
-        filename: basename(realTarget),
-      }
-    } catch {
-      return null
-    }
+    const read = readConversationBytes(ctx, relFile, MAX_ARTIFACT_BYTES)
+    if (read.kind === 'forbidden') return 'forbidden'
+    if (read.kind === 'missing') return null
+    return { buffer: read.buffer, mimeType, filename: basename(relFile) }
   }
 }

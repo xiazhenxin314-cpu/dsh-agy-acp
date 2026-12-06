@@ -23,6 +23,7 @@ import {
   type SetSessionConfigOptionResponse,
 } from '@agentclientprotocol/sdk'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { Readable, Writable } from 'node:stream'
 import {
   ACP_SESSION_MODES,
@@ -75,18 +76,30 @@ export class AcpAgentLink {
   private readonly connection: ClientConnection
   private initResponse: InitializeResponse | undefined
   private tierState: AgyTierInfo | undefined
+  /**
+   * Identity of the spawned process behind this link. An ACP session id only
+   * addresses sessions of the process that created it, so a saved id may be
+   * reused only while this value is unchanged.
+   */
+  readonly identity: string
   private catalogState: AcpCatalogState = {
     models: [],
     modelOptionId: null,
     thoughtOptionId: null,
     modeOptionId: null,
   }
+  /** Set by the child's own `exit` event; `exitCode`/`killed` cannot report death by signal. */
+  private exited = false
+  private readonly closeGraceMs: number
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly onCatalogUpdate?: (catalog: AcpCatalogState) => void,
     private readonly onClosed?: (error?: unknown) => void,
+    options?: { readonly identity?: string; readonly closeGraceMs?: number },
   ) {
+    this.identity = options?.identity ?? randomUUID()
+    this.closeGraceMs = options?.closeGraceMs ?? 1500
     activeLinks.add(this)
     const writable = Writable.toWeb(child.stdin) as WritableStream<Uint8Array>
     const readable = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>
@@ -123,6 +136,7 @@ export class AcpAgentLink {
       },
     )
     child.once('exit', () => {
+      this.exited = true
       activeLinks.delete(this)
       this.onClosed?.()
     })
@@ -142,6 +156,19 @@ export class AcpAgentLink {
 
   get capabilities(): InitializeResponse['agentCapabilities'] | undefined {
     return this.initResponse?.agentCapabilities
+  }
+
+  /** The agent advertises `session/load` for a session id it created earlier. */
+  get supportsLoadSession(): boolean {
+    return this.initResponse?.agentCapabilities?.loadSession === true
+  }
+
+  /** The agent advertises `session/close`, so a superseded session can be released. */
+  get supportsCloseSession(): boolean {
+    const capabilities = this.initResponse?.agentCapabilities as
+      | { sessionCapabilities?: { close?: unknown } | null }
+      | undefined
+    return Boolean(capabilities?.sessionCapabilities?.close)
   }
 
   getSessionCommands(acpSessionId: string): readonly AgyAvailableCommand[] {
@@ -334,6 +361,28 @@ export class AcpAgentLink {
     return res
   }
 
+  /**
+   * Release one session on this link when the agent advertises `session/close`.
+   * Sessions whose id the agent no longer holds (or an agent without the
+   * capability) are left alone, so a failure here never breaks a turn.
+   * @param acpSessionId - session created or loaded on this link.
+   * @param signal - cancellation for the close request.
+   * @returns whether the agent was asked to close it.
+   */
+  async closeSession(acpSessionId: string, signal?: AbortSignal): Promise<boolean> {
+    if (this.closed || !this.supportsCloseSession) return false
+    await this.connection.agent.request(
+      AGENT_METHODS.session_close,
+      { sessionId: acpSessionId },
+      { cancellationSignal: signal },
+    )
+    this.sessionHandlers.delete(acpSessionId)
+    this.sessionCommands.delete(acpSessionId)
+    this.sessionModes.delete(acpSessionId)
+    this.sessionAvailableModes.delete(acpSessionId)
+    return true
+  }
+
   async setSessionMode(
     acpSessionId: string,
     mode: AcpSessionMode,
@@ -399,18 +448,19 @@ export class AcpAgentLink {
     activeLinks.delete(this)
     this.sessionHandlers.clear()
     this.connection.close()
-    if (this.child.exitCode === null && !this.child.killed) {
-      this.child.kill('SIGTERM')
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          if (this.child.exitCode === null) this.child.kill('SIGKILL')
-          resolve()
-        }, 1500)
-        this.child.once('exit', () => {
-          clearTimeout(timer)
-          resolve()
-        })
+    if (this.exited) return
+    // `exitCode`/`killed` cannot report death by signal, so exit is tracked by the child's own event.
+    const waitExit = (ms: number): Promise<void> => new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms)
+      this.child.once('exit', () => {
+        clearTimeout(timer)
+        resolve()
       })
-    }
+    })
+    this.child.kill('SIGTERM')
+    await waitExit(this.closeGraceMs)
+    if (this.exited) return
+    this.child.kill('SIGKILL')
+    await waitExit(1000)
   }
 }

@@ -13,12 +13,15 @@ import type { AgyArtifactRef, AgyWorkbenchSnapshot } from '../../../shared/contr
 import {
   buildAgentNodes,
   buildWorkbenchArtifactUrl,
+  formatMessageTemplate,
   isImageArtifact,
   type WorkbenchAgentNode,
+  type WorkbenchStatusTone,
 } from './api.js'
 import type { WorkbenchTranslate } from './AgentTreeView.js'
 
 export interface JobsDrawerProps {
+  readonly sessionId: string
   readonly snapshot: AgyWorkbenchSnapshot
   readonly agentCount: number
   readonly onSelectNode: (node: WorkbenchAgentNode) => void
@@ -31,7 +34,7 @@ interface DrawerItem {
   readonly label: string
   readonly owner: string
   readonly running: boolean
-  readonly statusTone: 'running' | 'waiting' | 'done' | 'failed' | 'stopped'
+  readonly statusTone: WorkbenchStatusTone
   readonly detail?: string
   readonly node?: WorkbenchAgentNode
   readonly artifact?: AgyArtifactRef
@@ -42,6 +45,7 @@ const AUTO_COLLAPSE_THRESHOLD = 8
 const MAX_PREVIEW_FINISHED = 4
 
 export function JobsDrawer({
+  sessionId,
   snapshot,
   agentCount,
   onSelectNode,
@@ -77,7 +81,7 @@ export function JobsDrawer({
           statusTone: 'done',
           detail: art.path || art.uri || undefined,
           artifact: art,
-          artifactUrl: buildWorkbenchArtifactUrl(node.conversationId, art),
+          artifactUrl: buildWorkbenchArtifactUrl(sessionId, node.conversationId, art),
         })
       }
     }
@@ -97,6 +101,7 @@ export function JobsDrawer({
 
   const runningItems = items.filter((i) => i.running)
   const finishedItems = items.filter((i) => !i.running)
+  const drawerTitle = t('workbench.jobsDrawerTitle')
   const isOpen = manualOpen !== null ? manualOpen : agentCount < AUTO_COLLAPSE_THRESHOLD
   const visibleFinished = showAllFinished
     ? finishedItems
@@ -111,13 +116,13 @@ export function JobsDrawer({
         aria-expanded={isOpen}
       >
         <span className="agy-jobs-title">
-          {t('workbench.jobsDrawerTitle') !== 'workbench.jobsDrawerTitle'
-            ? t('workbench.jobsDrawerTitle')
-            : 'Background Tasks & Outputs'}
+          {drawerTitle === 'workbench.jobsDrawerTitle' ? 'Background Tasks & Outputs' : drawerTitle}
         </span>
         <span className="agy-jobs-counts">
           {runningItems.length > 0 && (
-            <span className="agy-jobs-live-pill">{runningItems.length} live</span>
+            <span className="agy-jobs-live-pill">
+              {formatMessageTemplate(t('workbench.jobsLive'), { count: runningItems.length })}
+            </span>
           )}
           <span className="agy-jobs-total">{items.length}</span>
           <span className="agy-jobs-chevron" aria-hidden="true">{isOpen ? '▾' : '▴'}</span>
@@ -152,7 +157,7 @@ export function JobsDrawer({
                 }
               }}
             >
-              <span className="agy-wb-dot" data-tone="done" aria-hidden="true" />
+              <span className="agy-wb-dot" data-tone={item.statusTone} aria-hidden="true" />
               <span className="agy-jobs-row-label">{item.label}</span>
               <span className="agy-jobs-row-owner">{item.owner}</span>
             </button>
@@ -165,8 +170,8 @@ export function JobsDrawer({
               onClick={() => setShowAllFinished((v) => !v)}
             >
               {showAllFinished
-                ? 'Show less'
-                : `See all (${finishedItems.length})`}
+                ? t('workbench.jobsShowLess')
+                : formatMessageTemplate(t('workbench.jobsSeeAll'), { count: finishedItems.length })}
             </button>
           )}
         </div>
@@ -180,7 +185,7 @@ export function JobsDrawer({
               type="button"
               className="agy-tg-ctrl-btn"
               onClick={() => setSelectedArtifact(null)}
-              aria-label="Close"
+              aria-label={t('workbench.closeLightbox')}
             >
               ✕
             </button>
@@ -201,7 +206,7 @@ export function JobsDrawer({
                   rel="noreferrer"
                   className="agy-jobs-popover-link"
                 >
-                  Open artifact
+                  {t('workbench.jobsOpenArtifact')}
                 </a>
               )}
             </div>

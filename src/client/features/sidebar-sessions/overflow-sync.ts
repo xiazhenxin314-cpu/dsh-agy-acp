@@ -7,15 +7,17 @@
  *   into a single scheduled pass.
  * - Builds one `Set<string>` from a single `querySelectorAll('[data-row-key^="session:"]')`
  *   scan per pass instead of O(N) individual `document.querySelector` calls.
- * - Prefers observing the sidebar container rather than `document.body`.
+ * - Observes only the renderer's `[data-slot="sidebar"]` anchor, and installs no
+ *   observer at all while that anchor is absent: there is no document-wide fallback.
  *
  * @module client/features/sidebar-sessions/overflow-sync
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
-import { PLUGIN_ID } from '../../../shared/constants.js'
+import { AGY_PROVIDER_ID, PLUGIN_ID } from '../../../shared/constants.js'
 import type { EngineStore } from '../engine-toggle/store.js'
+import { sessionEngineFamily } from '../engine-toggle/view.js'
 
 const OVERFLOW_STYLE_ID = `${PLUGIN_ID}/sidebar-overflow.css`
 const SESSION_KEY_PREFIX = 'session:'
@@ -60,8 +62,9 @@ function shouldHideOverflow(
   for (const id of sessionIds) {
     const row = byId[id]
     if (!row || row.blank || archived.has(id)) continue
-    const isAgySession = engine.agySessionIds.has(String(id))
-      || (engine.sessionId === id && engine.runtime?.locked === true && engine.runtime.family === 'agy-acp')
+    // Same authoritative view the row badge renders, so a row can never be
+    // filtered by one source while its icon shows the other.
+    const isAgySession = sessionEngineFamily(engine, String(id)) === AGY_PROVIDER_ID
     if ((isAgyMode && isAgySession) || (!isAgyMode && !isAgySession)) {
       matchingIds.push(id)
     }
@@ -74,11 +77,10 @@ function shouldHideOverflow(
   return matchingIds.every(isSessionRenderedFallback)
 }
 
+/** The renderer emits `[data-slot="sidebar"]` for the sidebar slot itself. */
 function resolveSidebarObserveRoot(): Element | null {
   if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null
-  return document.querySelector('[data-sidebar], [data-slot="sidebar.session.list"], aside')
-    ?? document.body
-    ?? null
+  return document.querySelector('[data-slot="sidebar"]')
 }
 
 function mutationsTouchSidebarRows(records: readonly MutationRecord[]): boolean {
@@ -130,9 +132,23 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
       const canQueryDom = typeof document.querySelector === 'function' || typeof document.querySelectorAll === 'function'
       let disposed = false
       let scheduled: ReturnType<typeof setTimeout> | undefined
+      let observer: MutationObserver | undefined
+      /** Attach to the sidebar anchor once it exists; never observe a wider fallback. */
+      const ensureObserver = () => {
+        if (observer !== undefined || typeof MutationObserver !== 'function') return
+        const root = resolveSidebarObserveRoot()
+        if (!root) return
+        observer = new MutationObserver((records) => {
+          if (mutationsTouchSidebarRows(records)) scheduleCoalesced()
+        })
+        observer.observe(root, { childList: true, subtree: true })
+      }
 
       const sync = () => {
         if (disposed) return
+        // The sidebar anchor may mount after this effect runs; retry here instead
+        // of falling back to a document-wide observer.
+        ensureObserver()
         const snap = engine.getSnapshot()
         if (snap.status?.filterSidebarByEngine === false) {
           if (style.textContent !== '') style.textContent = ''
@@ -182,16 +198,6 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
       const unsubWs = workspaces.list?.subscribe?.(onStoreChange)
       const unsubSess = sessions.list?.subscribe?.(onStoreChange)
 
-      let observer: MutationObserver | undefined
-      const observeRoot = resolveSidebarObserveRoot()
-      if (typeof MutationObserver === 'function' && observeRoot) {
-        observer = new MutationObserver((records) => {
-          if (mutationsTouchSidebarRows(records)) {
-            scheduleCoalesced()
-          }
-        })
-        observer.observe(observeRoot, { childList: true, subtree: true })
-      }
       sync()
 
       return () => {

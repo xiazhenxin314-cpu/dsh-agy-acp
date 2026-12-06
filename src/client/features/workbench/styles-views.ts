@@ -293,6 +293,20 @@ export const WORKBENCH_VIEWS_STYLES = `
   white-space: nowrap;
 }
 
+/* The drawer body owns the scrollport: .agy-wb-root/.agy-wb-body clip their
+   overflow, so without this rule transcript content is unreachable. */
+.agy-wb-transcript-body,
+.agy-wb-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 12px;
+}
+
 .agy-wb-entry-list {
   display: flex;
   flex-direction: column;

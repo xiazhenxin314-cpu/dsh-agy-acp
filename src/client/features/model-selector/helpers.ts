@@ -3,7 +3,7 @@
  *
  * @module client/features/model-selector/helpers
  */
-import type { AgyAdvertisedModel, AgyRuntimeProjectionView, ModelRouteRef } from '../../../shared/contracts.js'
+import type { AgyAdvertisedModel } from '../../../shared/contracts.js'
 
 export function formatContextBadge(tokens: number): string {
   if (tokens >= 1_000_000) {
@@ -20,21 +20,18 @@ export function resolveNextEffort(model: AgyAdvertisedModel, currentEffortId?: s
   return model.efforts[0]?.id
 }
 
+/** Resolve the advertised model + thinking effort of one engine view. */
 export function resolveActiveModelAndEffort(
   models: readonly AgyAdvertisedModel[],
-  runtime: AgyRuntimeProjectionView | undefined,
-  defaultSel: ModelRouteRef | null | undefined,
+  modelId: string | undefined,
+  reasoningEffort: string | undefined,
 ) {
-  const activeModelId = runtime?.lockedModel ?? defaultSel?.model ?? models[0]?.id
-  const activeModel = models.find(m => m.id === activeModelId) ?? models[0]
+  const activeModel = models.find(m => m.id === modelId) ?? models[0]
   const efforts = activeModel?.efforts ?? []
-  const candidateEffort = runtime?.reasoningEffort
-    ?? (defaultSel && (!activeModel || defaultSel.model === activeModel.id) ? defaultSel.reasoningEffort : undefined)
-    ?? activeModel?.defaultEffort
-  const activeEffort = efforts.find(e => e.id === candidateEffort)
+  const activeEffort = efforts.find(e => e.id === reasoningEffort)
     ?? efforts.find(e => e.id === activeModel?.defaultEffort)
     ?? efforts[0]
-  return { activeModelId, activeModel, efforts, activeEffort }
+  return { activeModel, efforts, activeEffort }
 }
 
 export function computePopoverCoords(trigger: HTMLElement): { left: number; top?: number; bottom?: number } {

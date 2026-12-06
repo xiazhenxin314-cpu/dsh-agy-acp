@@ -20,11 +20,14 @@ export interface EngineSnapshot {
   sessionId?: SessionId
   runtime?: AgyRuntimeProjectionView
   family: RuntimeFamily
-  optimisticSessionId?: SessionId
+  /** Unconfirmed engine request shown above the projection until it agrees. */
+  optimistic?: OptimisticSessionView
   status?: AgyStatusResponse
   statusFailed?: boolean
   switching: boolean
   error?: EngineError
+  /** Which control owns the current error, so only one of them reports it. */
+  errorSource?: 'switch' | 'model'
   sessionCordis?: { readonly sessionId: SessionId; readonly enabled: boolean }
   cordisSaving: boolean
   cordisError: boolean
@@ -43,6 +46,14 @@ export interface OptimisticSessionEngine {
   readonly model?: string
   readonly reasoningEffort?: string
   readonly baseProjectionRef?: unknown
+}
+
+/** The public, reference-free form of an optimistic overlay. */
+export interface OptimisticSessionView {
+  readonly sessionId: SessionId
+  readonly family: RuntimeFamily
+  readonly model?: string
+  readonly reasoningEffort?: string
 }
 
 export function statusFlags(status?: AgyStatusResponse) {
@@ -249,15 +260,29 @@ export function applyOptimisticRuntime(
   }
 }
 
+/** Authoritative outcome of one `/session-engine` POST. */
+export interface SessionEngineReply {
+  readonly ok: boolean
+  readonly status: number
+  readonly model?: string
+  readonly reasoningEffort?: string
+}
+
+interface SessionEngineReplyBody {
+  readonly model?: unknown
+  readonly reasoningEffort?: unknown
+}
+
 export async function postSessionEngine(
   signal: AbortSignal,
   payload: {
     readonly sessionId: SessionId
     readonly engine: RuntimeFamily
+    readonly provider?: string
     readonly model?: string
     readonly reasoningEffort?: string
   },
-): Promise<boolean> {
+): Promise<SessionEngineReply> {
   const response = await fetch(API_SESSION_ENGINE_PATH, {
     method: 'POST',
     credentials: 'same-origin',
@@ -266,11 +291,20 @@ export async function postSessionEngine(
     body: JSON.stringify({
       sessionId: payload.sessionId,
       engine: payload.engine,
+      ...(payload.provider ? { provider: payload.provider } : {}),
       ...(payload.model ? { model: payload.model } : {}),
       ...(payload.reasoningEffort ? { reasoningEffort: payload.reasoningEffort } : {}),
     }),
   })
-  return response.ok
+  if (!response.ok) return { ok: false, status: response.status }
+  // The host answers the committed selection; never assume the request values.
+  const body = await response.json().catch(() => undefined) as SessionEngineReplyBody | undefined
+  return {
+    ok: true,
+    status: response.status,
+    ...(typeof body?.model === 'string' && body.model ? { model: body.model } : {}),
+    ...(typeof body?.reasoningEffort === 'string' && body.reasoningEffort ? { reasoningEffort: body.reasoningEffort } : {}),
+  }
 }
 
 export async function fetchStatusPayload(signal: AbortSignal): Promise<AgyStatusResponse> {
@@ -358,7 +392,6 @@ export function buildSessionSyncPatch(params: {
   dirProvider: string | undefined
   optimistic: OptimisticSessionEngine | undefined
   prevSessionId: SessionId | undefined
-  prevAgySessionIds: ReadonlySet<string>
   prevCordisSaving: boolean
   lastProjectedCordis: boolean | undefined
 }) {
@@ -370,12 +403,14 @@ export function buildSessionSyncPatch(params: {
     params.optimistic,
   )
   const runtime = resolved.runtime
+  // The overlay describes the optimistic session passed in, and store.ts drops
+  // it as soon as the binding changes: no cross-session overlay is implied.
+  const pending = params.optimistic && !resolved.clearOptimistic ? params.optimistic : undefined
   const nextPatch: {
     sessionId: SessionId
     runtime: AgyRuntimeProjectionView | undefined
     family: RuntimeFamily
-    optimisticSessionId: SessionId | undefined
-    agySessionIds?: ReadonlySet<string>
+    optimistic: OptimisticSessionView | undefined
     sessionCordis?: { readonly sessionId: SessionId; readonly enabled: boolean }
     cordisSaving?: boolean
     cordisError?: boolean
@@ -383,14 +418,14 @@ export function buildSessionSyncPatch(params: {
     sessionId: params.sessionId,
     runtime,
     family: resolved.family,
-    optimisticSessionId: !resolved.clearOptimistic && params.optimistic?.sessionId === params.sessionId
-      ? params.sessionId
+    optimistic: pending
+      ? {
+          sessionId: pending.sessionId,
+          family: pending.family,
+          ...(pending.model ? { model: pending.model } : {}),
+          ...(pending.reasoningEffort ? { reasoningEffort: pending.reasoningEffort } : {}),
+        }
       : undefined,
-  }
-  if (runtime?.locked && runtime.family === AGY_PROVIDER_ID && !params.prevAgySessionIds.has(String(params.sessionId))) {
-    const updatedIds = new Set<string>(params.prevAgySessionIds)
-    updatedIds.add(String(params.sessionId))
-    nextPatch.agySessionIds = updatedIds
   }
   if (params.prevSessionId !== params.sessionId) {
     nextPatch.sessionCordis = undefined

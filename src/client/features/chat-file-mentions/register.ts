@@ -31,7 +31,7 @@ export interface MarkdownFileMentionsLike {
 }
 
 export interface ChatFileMentionsOwner {
-  readonly openFile: (path: string, options?: { readonly line?: number }) => void
+  readonly openFile: (path: string) => void
 }
 
 export interface ChatFileMentionsService {
@@ -110,7 +110,12 @@ export function parseAssistantFileMention(
   if (/^file:\/\//i.test(candidate)) {
     try {
       const url = new URL(candidate)
-      candidate = decodeURIComponent(url.pathname)
+      const pathname = decodeURIComponent(url.pathname)
+      // file://server/share/a.ts is a UNC path: its authority is part of the
+      // path, so it must stay //server/share/a.ts rather than /share/a.ts.
+      candidate = url.hostname && url.hostname.toLowerCase() !== 'localhost'
+        ? `//${url.hostname}${pathname}`
+        : pathname
       if (/^\/[A-Za-z]:\//.test(candidate)) {
         candidate = candidate.slice(1)
       }
@@ -121,7 +126,7 @@ export function parseAssistantFileMention(
 
   const winWs = isWindowsWorkspace(cwd)
   const isAbsPosix = candidate.startsWith('/') && (winWs || !candidate.includes('\\'))
-  const isAbsWin = winWs && (/^[A-Za-z]:[\\/]/.test(candidate) || /^\\\\[^\\/]+[\\/][^\\/]+[\\/]/.test(candidate))
+  const isAbsWin = /^[A-Za-z]:[\\/]/.test(candidate) || /^\\\\[^\\/]+[\\/][^\\/]+[\\/]/.test(candidate)
 
   const basename = candidate.split(/[\\/]/).pop() ?? ''
   const looksLikeFile = KNOWN_EXTENSION_RE.test(basename) || KNOWN_BASENAMES.has(basename)
@@ -172,13 +177,19 @@ export function createAgyFileMentionsResolver(
       if (existing !== undefined) return existing
       if (!isActive()) return undefined
       const parsed = parseAssistantFileMention(value, cwd)
-      if (!parsed) return undefined
+      // The plugin adds prose-file resolution only where the stock resolver
+      // declined; otherwise its (non-)resolution stays authoritative.
+      if (!parsed) return existing
       const contextMenuProps = triggerPropsOf(getFileTriggerProps, parsed.path)
       return {
         open: () => {
           if (!isActive()) return
           if (parsed.line !== undefined) {
-            owner.openFile(parsed.path, { line: parsed.line })
+            // TurnTailOwnerProps types openFile(path), but ChatView.requestOpenFile
+            // (ui-chat/src/client/chat/ChatView.tsx:151-154) forwards an optional
+            // OpenFileOptions at runtime; narrow to that one extra argument here.
+            const openAtLine = owner.openFile as (path: string, options: { readonly line: number }) => void
+            openAtLine(parsed.path, { line: parsed.line })
           } else {
             owner.openFile(parsed.path)
           }

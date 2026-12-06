@@ -5,10 +5,14 @@
  * @module client/features/model-selector/styles
  */
 export const modelSelectorCss = `
+/*
+ * Stock composer model menu [data-model-menu]: never offer the other engine's
+ * model rows. The /model slash popup is a separate surface that CSS cannot
+ * govern, so nothing is registered for it: the Host refuses DSH selectModel on
+ * AGY sessions (session/model-unavailable) and the AGY picker is the only model
+ * entry this plugin offers.
+ */
 html[data-agy-engine="agy-acp"] [data-model-menu] [role="menuitemradio"]:has([data-provider-id]:not([data-provider-id="agy-acp"])) {
-  display: none !important;
-}
-html[data-agy-engine="agy-acp"] [data-model-menu] [data-menu-group]:has([data-provider-id]):not(:has([data-provider-id="agy-acp"])) {
   display: none !important;
 }
 html[data-agy-engine="agy-acp"] [data-model-menu] [data-slot="conversation.input.model.options"] {
@@ -18,17 +22,28 @@ html[data-agy-engine="agy-acp"] [data-model-menu] [data-slot="conversation.input
 html:not([data-agy-engine="agy-acp"]) [data-model-menu] [role="menuitemradio"]:has([data-provider-id="agy-acp"]) {
   display: none !important;
 }
-html:not([data-agy-engine="agy-acp"]) [data-model-menu] [data-menu-group]:has([data-provider-id="agy-acp"]):not(:has([data-provider-id]:not([data-provider-id="agy-acp"]))) {
+
+/*
+ * Hide the stock DSH model seat while this session runs Antigravity.
+ * The two selectors stay split on purpose: a browser without :has() discards a
+ * whole selector list, so the plain rule must survive on its own and keep the
+ * seat hidden on those engines.
+ */
+html[data-agy-engine="agy-acp"] [data-slot="conversation.input.model"] {
   display: none !important;
 }
-
-/* Hide stock DSH ModelSelect when active session is Antigravity */
-html[data-agy-engine="agy-acp"] [data-slot="conversation.input.model"],
 [data-slot="conversation.input.right"]:has([data-agy-model-picker]) ~ [data-slot="conversation.input.model"] {
   display: none !important;
 }
 
+/*
+ * DSH paints its own overlays (stat dialog, context meter, approval panel) at a
+ * literal 1100 with no shared z-index token, so the popover declares the same
+ * layer here. It is portaled to the document body, which paints after those
+ * nodes, so equal stacking still resolves in the picker's favour.
+ */
 .agy-acp-model-picker {
+  --agy-acp-popover-z: 1100;
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -113,7 +128,7 @@ html[data-agy-engine="agy-acp"] [data-slot="conversation.input.model"],
 
 .agy-acp-model-popover {
   position: fixed;
-  z-index: 1100;
+  z-index: var(--agy-acp-popover-z, 1100);
   box-sizing: border-box;
   width: min(320px, calc(100vw - 24px));
   max-height: min(400px, calc(100dvh - 80px));

@@ -3,7 +3,7 @@
  *
  * @module client/features/telemetry/TelemetryPopover
  */
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { API_PREFIX } from '../../../shared/constants.js'
@@ -30,7 +30,8 @@ interface LiveTelemetryEntry {
   subscribers: Set<() => void>
   inFlight: Promise<void> | undefined
   timer: ReturnType<typeof setInterval> | undefined
-  activeRunners: number
+  /** Components whose session is currently running; distinct from the subscriber count. */
+  pollOwners: number
   abort: AbortController | undefined
 }
 
@@ -44,7 +45,7 @@ function getOrCreateEntry(sessionId: string): LiveTelemetryEntry {
       subscribers: new Set(),
       inFlight: undefined,
       timer: undefined,
-      activeRunners: 0,
+      pollOwners: 0,
       abort: undefined,
     }
     liveCache.set(sessionId, entry)
@@ -52,9 +53,30 @@ function getOrCreateEntry(sessionId: string): LiveTelemetryEntry {
   return entry
 }
 
+function stopPolling(entry: LiveTelemetryEntry): void {
+  if (entry.timer !== undefined) {
+    clearInterval(entry.timer)
+    entry.timer = undefined
+  }
+  entry.abort?.abort()
+  entry.abort = undefined
+}
+
+/**
+ * Drop a cache entry only once nothing observes it any more (the final
+ * unmount of a session, not a render-time re-subscription).
+ */
+function releaseEntry(key: string): void {
+  const entry = liveCache.get(key)
+  if (!entry) return
+  if (entry.subscribers.size > 0 || entry.pollOwners > 0) return
+  stopPolling(entry)
+  liveCache.delete(key)
+}
+
 async function fetchLiveTelemetry(sessionId: string): Promise<void> {
   const entry = liveCache.get(sessionId)
-  if (!entry || entry.subscribers.size === 0) return
+  if (!entry || (entry.subscribers.size === 0 && entry.pollOwners === 0)) return
   if (entry.inFlight) return entry.inFlight
   if (typeof fetch !== 'function') return
 
@@ -92,59 +114,56 @@ export function useAgyTelemetry(
   enabled: boolean,
 ): AgyTelemetryProjectionView | undefined {
   const key = enabled && sessionId ? String(sessionId) : ''
-  const live = useSyncExternalStore(
-    (listener) => {
-      if (!key) return () => {}
-      const entry = getOrCreateEntry(key)
-      entry.subscribers.add(listener)
-      return () => {
-        entry.subscribers.delete(listener)
-        if (entry.subscribers.size === 0) {
-          if (entry.timer !== undefined) {
-            clearInterval(entry.timer)
-            entry.timer = undefined
-          }
-          entry.abort?.abort()
-          liveCache.delete(key)
-        }
-      }
-    },
+
+  // Keyed, stable callbacks: React re-subscribes only when the session
+  // changes, not on every render. An inline pair used to tear the cache entry
+  // (and its polling) down on each render.
+  const subscribe = useCallback((listener: () => void) => {
+    if (!key) return () => {}
+    const entry = getOrCreateEntry(key)
+    entry.subscribers.add(listener)
+    return () => {
+      entry.subscribers.delete(listener)
+      releaseEntry(key)
+    }
+  }, [key])
+
+  const getSnapshot = useCallback(
     () => (key ? liveCache.get(key)?.snapshot : undefined),
+    [key],
   )
 
-  const prevRunning = useRef(running)
-  const needsInitialFetch = projected === undefined
+  const live = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 
+  // Initial read for this mount (also covers sessions whose projection has
+  // not published a telemetry view yet).
   useEffect(() => {
-    if (!key) return
+    if (!key) return undefined
+    void fetchLiveTelemetry(key)
+    return () => releaseEntry(key)
+  }, [key])
+
+  // Polling lifetime is owned by the running flag, refcounted so several dock
+  // consumers share one interval and a render storm cannot stop it.
+  useEffect(() => {
+    if (!key || !running) return undefined
     const entry = getOrCreateEntry(key)
-    if (needsInitialFetch || running) {
-      void fetchLiveTelemetry(key)
-    }
-    if (running) {
-      entry.activeRunners += 1
-      if (entry.timer === undefined) {
-        entry.timer = setInterval(() => {
-          void fetchLiveTelemetry(key)
-        }, LIVE_POLL_INTERVAL_MS)
-      }
+    entry.pollOwners += 1
+    if (entry.timer === undefined) {
+      entry.timer = setInterval(() => { void fetchLiveTelemetry(key) }, LIVE_POLL_INTERVAL_MS)
     }
     return () => {
-      if (running) {
-        entry.activeRunners = Math.max(0, entry.activeRunners - 1)
-        if (entry.activeRunners === 0 && entry.timer !== undefined) {
-          clearInterval(entry.timer)
-          entry.timer = undefined
-        }
-      }
+      entry.pollOwners = Math.max(0, entry.pollOwners - 1)
+      if (entry.pollOwners === 0) stopPolling(entry)
+      releaseEntry(key)
     }
-  }, [key, running, needsInitialFetch])
+  }, [key, running])
 
+  // One final read when the turn settles so the terminal snapshot is exact.
+  const prevRunning = useRef(running)
   useEffect(() => {
     if (!key) return
-    if (prevRunning.current && !running) {
-      void fetchLiveTelemetry(key)
-    }
+    if (prevRunning.current && !running) void fetchLiveTelemetry(key)
     prevRunning.current = running
   }, [key, running])
 
@@ -322,4 +341,3 @@ export function PopoverPill({
     </span>
   )
 }
-

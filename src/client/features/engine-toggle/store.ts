@@ -6,10 +6,12 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { AGY_PROJECTION_KEY, AGY_PROVIDER_ID, API_SESSION_ENGINE_PATH } from '../../../shared/constants.js'
 export { API_SESSION_ENGINE_PATH }
 import type {
-  AgyAuthStatus, AgyConfigSnapshot, AgyRuntimeProjectionView, AgyStatusResponse, UpdateAgyConfigRequest,
+  AgyAuthStatus, AgyConfigSnapshot, AgyRuntimeProjectionView, AgyStatusResponse, ModelRouteRef,
+  UpdateAgyConfigRequest,
 } from '../../../shared/contracts.js'
 import type { RuntimeFamily } from '../../../shared/family.js'
 import { createState } from '../../state.js'
+import { createMutationQueue } from './mutation-queue.js'
 import { mainSessionId, mainSessionRetention, type projectedFamily } from './session.js'
 import {
   buildSessionSyncPatch,
@@ -29,7 +31,9 @@ import {
   type EngineSnapshot,
   type ExtendedStatusFields,
   type OptimisticSessionEngine,
+  type SessionEngineReply,
 } from './store-helpers.js'
+import { engineSessionView } from './view.js'
 export type { EngineSnapshot }
 
 export function createEngineStore(ctx: Context) {
@@ -54,7 +58,10 @@ export function createEngineStore(ctx: Context) {
   let rebindDirectory: (() => void) | undefined
   let rawProjectionSnapshot: unknown
   let optimisticSession: OptimisticSessionEngine | undefined
-  let modelSelectSeq = 0
+  // One POST at a time per session: switchEngine and selectAgyModel share it.
+  const mutations = createMutationQueue()
+  // One in-flight switch per session: a second click is a no-op, never a mirrored POST.
+  const switchesInFlight = new Set<SessionId>()
   let committedStatus: AgyStatusResponse | undefined
   let inFlightConfigPatch: Partial<AgyConfigSnapshot> & ExtendedStatusFields = {}
   let pendingConfigPatch: Partial<AgyConfigSnapshot> & ExtendedStatusFields = {}
@@ -62,10 +69,7 @@ export function createEngineStore(ctx: Context) {
   let configFlush: Promise<void> | undefined
   const patch = (next: Partial<EngineSnapshot>) => {
     const prev = state.getSnapshot()
-    let changed = false
-    for (const key of Object.keys(next) as Array<keyof EngineSnapshot>) {
-      if (!Object.is(prev[key], next[key])) { changed = true; break }
-    }
+    const changed = Object.keys(next).some((key) => !Object.is(prev[key as keyof EngineSnapshot], next[key as keyof EngineSnapshot]))
     if (changed) state.set({ ...prev, ...next })
   }
   const applyOptimisticConfigStatus = (base: AgyStatusResponse): AgyStatusResponse => {
@@ -112,11 +116,12 @@ export function createEngineStore(ctx: Context) {
     try {
       const status = await fetchStatusPayload(lifetime.signal)
       if (!lifetime.signal.aborted) {
-        const mergedIds = new Set<string>(state.getSnapshot().agySessionIds)
-        for (const id of status.agySessionIds ?? []) mergedIds.add(id)
+        // Every status snapshot is the whole durable truth: sessions that were
+        // deleted or reclassified must leave the set, so replace instead of merge.
+        const agySessionIds = new Set<string>(status.agySessionIds ?? [])
         committedStatus = status
         const resolvedStatus = applyOptimisticConfigStatus(status)
-        patch({ status: resolvedStatus, statusFailed: false, agySessionIds: mergedIds, ...statusFlags(resolvedStatus) })
+        patch({ status: resolvedStatus, statusFailed: false, agySessionIds, ...statusFlags(resolvedStatus) })
       }
       return status
     } catch {
@@ -248,7 +253,7 @@ export function createEngineStore(ctx: Context) {
         if (!next) {
           rawProjectionSnapshot = undefined
           optimisticSession = undefined
-          patch({ sessionId: undefined, runtime: undefined, family: 'dsh', optimisticSessionId: undefined, sessionCordis: undefined, cordisSaving: false, cordisError: false })
+          patch({ sessionId: undefined, runtime: undefined, family: 'dsh', optimistic: undefined, sessionCordis: undefined, cordisSaving: false, cordisError: false })
           return
         }
         const projection = next.session.projections.faceOf(AGY_PROJECTION_KEY)
@@ -279,7 +284,6 @@ export function createEngineStore(ctx: Context) {
             dirProvider: currentDir?.store?.getSnapshot?.().current?.provider,
             optimistic: optimisticSession,
             prevSessionId: prev.sessionId,
-            prevAgySessionIds: prev.agySessionIds,
             prevCordisSaving: prev.cordisSaving,
             lastProjectedCordis,
           })
@@ -292,7 +296,7 @@ export function createEngineStore(ctx: Context) {
         const offProjection = projection.subscribe(sync)
         const offModel = model.subscribe(sync)
         unwatch = () => { offProjection(); offModel(); clearDir() }
-        if (!state.getSnapshot().switching) patch({ error: undefined })
+        if (!state.getSnapshot().switching) patch({ error: undefined, errorSource: undefined })
         sync()
       }
       rebindDirectory = () => { syncCurrent?.() }
@@ -304,7 +308,7 @@ export function createEngineStore(ctx: Context) {
         clearDir()
         rebindDirectory = undefined
         sessions = undefined
-        patch({ sessionId: undefined, runtime: undefined, family: 'dsh', sessionCordis: undefined, cordisSaving: false, cordisError: false })
+        patch({ sessionId: undefined, runtime: undefined, family: 'dsh', optimistic: undefined, sessionCordis: undefined, cordisSaving: false, cordisError: false })
       }
     }, 'agy-acp: main Session projection')
   })
@@ -324,6 +328,52 @@ export function createEngineStore(ctx: Context) {
       return () => { workspace = undefined }
     }, 'agy-acp: Workspace navigation')
   })
+  type OverlaySnapshot = { readonly committed: AgyStatusResponse | undefined; readonly optimistic: OptimisticSessionEngine | undefined; readonly status: AgyStatusResponse | undefined }
+
+  /** Show the requested engine at once and remember everything a rollback needs. */
+  function beginOverlay(
+    sessionId: SessionId, family: RuntimeFamily, model?: string, reasoningEffort?: string,
+  ): OverlaySnapshot {
+    const snap = state.getSnapshot()
+    const previous = { committed: committedStatus, optimistic: optimisticSession, status: snap.status }
+    setOptimisticEngine(sessionId, family, model, reasoningEffort)
+    patch({ switching: true, error: undefined, errorSource: undefined })
+    return previous
+  }
+
+  /** Restore the pre-request view exactly once; the single error is the only new state. */
+  function rollbackOverlay(previous: OverlaySnapshot, source: 'switch' | 'model') {
+    committedStatus = previous.committed
+    optimisticSession = previous.optimistic
+    const restored = previous.committed ? applyOptimisticConfigStatus(previous.committed) : previous.status
+    patch({
+      ...(restored ? { status: restored, ...statusFlags(restored) } : {}),
+      error: 'engine.switchFailed',
+      errorSource: source,
+    })
+    rebindDirectory?.()
+  }
+
+  /** Persist the host-confirmed selection so the view never trusts the request. */
+  function commitSelection(family: RuntimeFamily, reply: SessionEngineReply, requested: ModelRouteRef) {
+    const model = reply.model ?? requested.model
+    const reasoningEffort = reply.reasoningEffort ?? requested.reasoningEffort
+    if (family === AGY_PROVIDER_ID) {
+      applyStatusMutation(base => withDefaultAgySelection(base, model, reasoningEffort)!)
+      return
+    }
+    applyStatusMutation(base => ({
+      ...base,
+      defaultDshSelection: { provider: requested.provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) },
+    }))
+  }
+
+  function switchEngine(sessionId: SessionId) {
+    // A double click must not queue a mirrored switch behind the first one.
+    if (switchesInFlight.has(sessionId)) return Promise.resolve()
+    switchesInFlight.add(sessionId)
+    return mutations.run(sessionId, () => performSwitch(sessionId)).finally(() => { switchesInFlight.delete(sessionId) })
+  }
   function setOptimisticEngine(sessionId: SessionId, family: RuntimeFamily, model?: string, reasoningEffort?: string) {
     optimisticSession = {
       sessionId,
@@ -335,93 +385,101 @@ export function createEngineStore(ctx: Context) {
     rebindDirectory?.()
   }
 
-  async function switchEngine(sessionId: SessionId) {
+  async function performSwitch(sessionId: SessionId): Promise<void> {
     const snap = state.getSnapshot()
-    const { runtime, status } = snap
     if (snap.switching || snap.sessionId !== sessionId || lifetime.signal.aborted) return
-    if (!runtime || !sessions) { patch({ error: 'engine.unavailable' }); return }
-    patch({ switching: true, error: undefined })
+    const { runtime } = snap
+    if (!runtime || !sessions) { patch({ error: 'engine.unavailable', errorSource: 'switch' }); return }
+    const service = sessions
+    const currentDir = safeDirectoryFor(models, sessionId)
+    const [latestStatus] = await Promise.all([
+      refreshStatus(),
+      snap.family === AGY_PROVIDER_ID && currentDir?.store?.getSnapshot?.().groups?.length === 0 && typeof currentDir.load === 'function'
+        ? currentDir.load().catch(() => undefined)
+        : Promise.resolve(undefined),
+    ])
+    if (lifetime.signal.aborted || sessions !== service) return
+    const current = state.getSnapshot()
+    if (mainSessionId(service.list.getSnapshot()) !== sessionId
+      || current.family !== snap.family || current.runtime?.locked !== runtime.locked) {
+      patch({ error: 'engine.navigationChanged', errorSource: 'switch' })
+      return
+    }
+    const targetEngine: RuntimeFamily = snap.family === AGY_PROVIDER_ID ? 'dsh' : AGY_PROVIDER_ID
+    const selection = selectionFor(latestStatus ?? current.status, snap.family, currentDir?.store?.getSnapshot?.().groups)
+    if (!selection) { patch({ error: 'engine.noModel', errorSource: 'switch' }); return }
+    let target = sessionId
+    if (runtime.locked) {
+      // A workspace that vanishes mid-switch is a failed switch, never a silent no-op.
+      const nav = await resolveLockedTargetSession(workspace, service, sessionId, lifetime.signal)
+        .catch(() => undefined)
+      if (!nav) {
+        if (!lifetime.signal.aborted) patch({ error: 'engine.switchFailed', errorSource: 'switch' })
+        return
+      }
+      if (sessions !== service) return
+      if (!nav.ok) { if (nav.error) patch({ error: nav.error, errorSource: 'switch' }); return }
+      target = nav.target
+    }
+    // An AGY overlay carries model + effort; a DSH overlay carries the family only,
+    // because the native projection keeps no locked model to confirm it against.
+    const agy = targetEngine === AGY_PROVIDER_ID
+    // Captured first: publishing the overlay is inside the guard, so a synchronous throw there still rolls back.
+    let previous: OverlaySnapshot = { committed: committedStatus, optimistic: optimisticSession, status: state.getSnapshot().status }
     try {
-      const service = sessions
-      const currentDir = safeDirectoryFor(models, sessionId)
-      const [latestStatus] = await Promise.all([
-        refreshStatus(),
-        snap.family === AGY_PROVIDER_ID && currentDir?.store?.getSnapshot?.().groups?.length === 0 && typeof currentDir.load === 'function'
-          ? currentDir.load().catch(() => undefined)
-          : Promise.resolve(undefined),
-      ])
-      if (lifetime.signal.aborted || sessions !== service) return
-      const current = state.getSnapshot()
-      if (mainSessionId(service.list.getSnapshot()) !== sessionId
-        || current.family !== snap.family || current.runtime?.locked !== runtime.locked) {
-        patch({ error: 'engine.navigationChanged' })
-        return
-      }
-      const targetEngine: RuntimeFamily = snap.family === AGY_PROVIDER_ID ? 'dsh' : AGY_PROVIDER_ID
-      const selection = selectionFor(latestStatus ?? current.status ?? status, snap.family, currentDir?.store?.getSnapshot?.().groups)
-      if (targetEngine === AGY_PROVIDER_ID && !selection) { patch({ error: 'engine.noModel' }); return }
-      let target = sessionId
-      if (runtime.locked) {
-        const nav = await resolveLockedTargetSession(workspace, service, sessionId, lifetime.signal)
-        if (sessions !== service) return
-        if (!nav.ok) { if (nav.error) patch({ error: nav.error }); return }
-        target = nav.target
-      }
-      const payload = targetEngine === AGY_PROVIDER_ID
-        ? { sessionId: target, engine: targetEngine, model: selection!.model, ...(selection!.reasoningEffort ? { reasoningEffort: selection!.reasoningEffort } : {}) }
-        : { sessionId: target, engine: targetEngine }
-      const ok = await postSessionEngine(lifetime.signal, payload)
-      if (!ok || lifetime.signal.aborted) {
-        if (!lifetime.signal.aborted) patch({ error: 'engine.switchFailed' })
-        return
-      }
-      if (targetEngine === AGY_PROVIDER_ID) {
-        applyStatusMutation(base => withDefaultAgySelection(base, selection!.model, selection!.reasoningEffort)!)
-        setOptimisticEngine(target, AGY_PROVIDER_ID, selection!.model, selection!.reasoningEffort)
-        return
-      }
-      setOptimisticEngine(target, 'dsh')
-      if (selection) {
-        if (!models) { patch({ error: 'engine.unavailable' }); return }
-        const result = await models.directoryFor(target).select(selection)
-        if (!result.ok && !lifetime.signal.aborted) patch({ error: 'engine.switchFailed' })
-      }
+      previous = beginOverlay(target, targetEngine,
+        agy ? selection.model : undefined, agy ? selection.reasoningEffort : undefined)
+      // One atomic host transition: provider + model + effort travel together and
+      // the DSH leg never runs a second directory.select afterwards.
+      const reply = await postSessionEngine(lifetime.signal, {
+        sessionId: target, engine: targetEngine, provider: selection.provider, model: selection.model,
+        ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+      })
+      if (lifetime.signal.aborted) return
+      if (!reply.ok) { rollbackOverlay(previous, 'switch'); return }
+      commitSelection(targetEngine, reply, selection)
+      void refreshStatus()
     } catch {
-      if (!lifetime.signal.aborted) patch({ error: 'engine.switchFailed' })
+      if (!lifetime.signal.aborted) rollbackOverlay(previous, 'switch')
     } finally {
       if (!lifetime.signal.aborted) patch({ switching: false })
     }
   }
 
-  async function selectAgyModel(sessionId: SessionId, model: string, reasoningEffort?: string): Promise<boolean> {
+  function selectAgyModel(sessionId: SessionId, model: string, reasoningEffort?: string) {
+    return mutations.run(sessionId, () => performSelectAgyModel(sessionId, model, reasoningEffort))
+  }
+
+  async function performSelectAgyModel(
+    sessionId: SessionId, model: string, reasoningEffort?: string,
+  ): Promise<boolean> {
     const trimmedModel = model.trim()
     const trimmedEffort = typeof reasoningEffort === 'string' && reasoningEffort.trim() ? reasoningEffort.trim() : undefined
     const snap = state.getSnapshot()
-    if (!trimmedModel || lifetime.signal.aborted) return false
+    if (!trimmedModel || lifetime.signal.aborted || snap.switching) return false
     if (snap.sessionId === sessionId && snap.runtime?.locked && snap.runtime.strictSingleModelLock) return false
-    const seq = ++modelSelectSeq
-    const prevCommitted = committedStatus
-    const prevStatus = snap.status
-    const prevOptimistic = optimisticSession
-    applyStatusMutation(base => withDefaultAgySelection(base, trimmedModel, trimmedEffort)!, { error: undefined })
-    if (snap.sessionId === sessionId) setOptimisticEngine(sessionId, AGY_PROVIDER_ID, trimmedModel, trimmedEffort)
+    const requested: ModelRouteRef = { provider: AGY_PROVIDER_ID, model: trimmedModel,
+      ...(trimmedEffort ? { reasoningEffort: trimmedEffort } : {}) }
+    // Captured first: publishing the overlay is inside the guard, so a synchronous throw there still rolls back.
+    let previous: OverlaySnapshot = { committed: committedStatus, optimistic: optimisticSession, status: snap.status }
     try {
-      const ok = await postSessionEngine(lifetime.signal, {
-        sessionId, engine: AGY_PROVIDER_ID, model: trimmedModel,
-        ...(trimmedEffort ? { reasoningEffort: trimmedEffort } : {}),
-      })
-      if (!ok) throw new Error('session-engine rejected')
-      if (!committedStatus && !lifetime.signal.aborted) void refreshStatus()
+      // The picker must agree with the overlay immediately, before the POST lands.
+      previous = beginOverlay(sessionId, AGY_PROVIDER_ID, trimmedModel, trimmedEffort)
+      applyStatusMutation(
+        base => withDefaultAgySelection(base, trimmedModel, trimmedEffort)!,
+        { error: undefined, errorSource: undefined },
+      )
+      const reply = await postSessionEngine(lifetime.signal, { sessionId, engine: AGY_PROVIDER_ID, ...requested })
+      if (lifetime.signal.aborted) return false
+      if (!reply.ok) { rollbackOverlay(previous, 'model'); return false }
+      commitSelection(AGY_PROVIDER_ID, reply, requested)
+      void refreshStatus()
       return true
     } catch {
-      if (!lifetime.signal.aborted && seq === modelSelectSeq) {
-        committedStatus = prevCommitted
-        const restored = prevCommitted ? applyOptimisticConfigStatus(prevCommitted) : prevStatus
-        optimisticSession = prevOptimistic
-        patch({ status: restored, ...(restored ? statusFlags(restored) : {}), error: 'engine.switchFailed' })
-        rebindDirectory?.()
-      }
+      if (!lifetime.signal.aborted) rollbackOverlay(previous, 'model')
       return false
+    } finally {
+      if (!lifetime.signal.aborted) patch({ switching: false })
     }
   }
 
@@ -431,6 +489,7 @@ export function createEngineStore(ctx: Context) {
 
   return {
     getSnapshot: state.getSnapshot, subscribe: state.subscribe,
+    viewOf: (sessionId?: SessionId) => engineSessionView(state.getSnapshot(), sessionId),
     refreshStatus, patchAuthStatus, patchThemeConfig, fetchSessionCordis, updateSessionCordis, updateConfig, switchEngine, selectAgyModel,
   }
 }

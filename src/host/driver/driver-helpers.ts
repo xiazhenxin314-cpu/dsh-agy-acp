@@ -1,154 +1,55 @@
-/** Attachment conversion, compaction context, ACP session open/reuse, and model/mode sync helpers. */
+/** Compaction context, ACP session open/reuse, model/mode sync, and sync-watermark helpers. */
 import type { ContentBlock as AcpContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock as DshContentBlock, RequestMessage } from '@deepseek-ai/dsh-llm'
 import { buildAcpPromptForTurn } from '../adapter/compaction-guard.js'
 import type { AcpAgentLink } from '../acp/agent-link.js'
-import type { AcpSessionStore } from '../acp/session-store.js'
+import type { AcpSessionRecord, AcpSessionStore } from '../acp/session-store.js'
 import { getSessionDesiredAcpMode } from '../commands/acp-command-bridge.js'
 import type { AgyAcpPluginConfig } from '../config.js'
-import type { AgyRuntimeProjectionState } from '../gate/projection.js'
-import type { FamilyDefaultTracker } from '../gate/rpc-gate.js'
+import type { EngineState } from '../gate/engine-state.js'
+import type { FamilyDefaultTracker } from '../gate/family-defaults.js'
 import type { McpBridge } from '../mcp/mcp-bridge.js'
 import { getOptionalService } from '../service-lookup.js'
-
-interface AttachmentsLike {
-  admitPromptContent?(content: readonly unknown[]): Promise<DshContentBlock[]>
-  readImage?(ref: unknown, signal?: AbortSignal): Promise<{ ref?: { mediaType?: string }; data: Uint8Array }>
-  fileHostPath?(ref: unknown): string | undefined
-}
-
-interface FileUploadsLike {
-  resolve?(agent: Agent, receiptId: unknown): Record<string, unknown> | undefined
-}
 
 export interface PreparedUserPrompt {
   readonly userMessageContent: DshContentBlock[]
   readonly latestAcpBlocks: AcpContentBlock[]
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
+/** The slice of the `workingDirectory` service this plugin needs. */
+interface WorkingDirectoryLike {
+  get(session: unknown): string | undefined
 }
 
-async function resolveImageToAcpBlock(
-  rec: Record<string, unknown>,
-  attachments: AttachmentsLike | undefined,
-  signal?: AbortSignal,
-): Promise<AcpContentBlock> {
-  const inlineData = typeof rec.data === 'string' && rec.data.length > 0 ? rec.data : undefined
-  const inlineMime = typeof rec.mediaType === 'string'
-    ? rec.mediaType
-    : typeof rec.mimeType === 'string' ? rec.mimeType : undefined
-  if (inlineData && inlineMime) {
-    return { type: 'image', data: inlineData, mimeType: inlineMime }
-  }
-
-  const att = asRecord(rec.attachment)
-  if (att && typeof attachments?.readImage === 'function') {
+/**
+ * The directory an ACP turn must be opened in.
+ *
+ * Live value first: `workingDirectory.get(session)` is the committed directory
+ * after every Host move, while the Session header only records the directory the
+ * Session was created with. The header `cwd` is therefore the single fallback —
+ * a Session with no recorded directory cannot be opened over ACP, which requires
+ * an absolute `cwd`, so that case throws instead of guessing.
+ * @param ctx - host or agent context; the service is optional in minimal profiles.
+ * @param agent - agent whose Session is about to run an ACP turn.
+ * @returns the directory to pass to `session/new` and `session/load`.
+ */
+export function resolveLiveCwd(ctx: Context, agent: Agent): string {
+  const service = getOptionalService<WorkingDirectoryLike>(ctx, 'workingDirectory')
+    ?? getOptionalService<WorkingDirectoryLike>((agent as unknown as { ctx?: unknown }).ctx, 'workingDirectory')
+  if (service && typeof service.get === 'function') {
     try {
-      const stored = await attachments.readImage(att, signal)
-      if (stored?.data && stored.data.byteLength > 0) {
-        const mimeType =
-          (typeof stored.ref?.mediaType === 'string' && stored.ref.mediaType)
-          || (typeof att.mediaType === 'string' && att.mediaType)
-          || 'image/png'
-        return { type: 'image', data: Buffer.from(stored.data).toString('base64'), mimeType }
-      }
+      const live = service.get(agent.session)
+      if (typeof live === 'string' && live.trim().length > 0) return live
     } catch {
-      // Fall back to text reference if attachment read fails.
+      // An unreadable projection falls through to the recorded header directory.
     }
   }
-
-  const label = (typeof att?.name === 'string' && att.name)
-    || (typeof att?.path === 'string' && att.path)
-    || (typeof att?.attachmentId === 'string' && att.attachmentId)
-    || 'attached'
-  return { type: 'text', text: `[image: ${label}]` }
-}
-
-function resolveFileToText(rec: Record<string, unknown>, attachments: AttachmentsLike | undefined): string {
-  const att = asRecord(rec.attachment)
-  if (att) {
-    let hostPath: string | undefined
-    if (typeof attachments?.fileHostPath === 'function') {
-      try {
-        hostPath = attachments.fileHostPath(att)
-      } catch {
-        hostPath = undefined
-      }
-    }
-    const path = hostPath || (typeof att.path === 'string' ? att.path : undefined)
-    const name = typeof att.name === 'string' && att.name ? att.name : 'file'
-    return path ? `[Attached file: ${name} (${path})]` : `[Attached file: ${name} (local)]`
-  }
-  return typeof rec.path === 'string' && rec.path.trim() ? `[file: ${rec.path}]` : '[file attached]'
-}
-
-export async function preparePromptContent(
-  ctx: Context,
-  agent: Agent,
-  rawContent: readonly unknown[],
-  signal?: AbortSignal,
-): Promise<PreparedUserPrompt> {
-  const fileUploads = getOptionalService<FileUploadsLike>(ctx, 'fileUploads')
-  const attachments = getOptionalService<AttachmentsLike>(ctx, 'attachments')
-  const resolvedParts: unknown[] = rawContent.map((part) => {
-    const rec = asRecord(part)
-    if (rec?.type === 'file' && rec.receiptId !== undefined && typeof fileUploads?.resolve === 'function') {
-      return fileUploads.resolve(agent, rec.receiptId) ?? part
-    }
-    return part
-  })
-
-  const latestAcpBlocks: AcpContentBlock[] = []
-  const fallbackUserBlocks: DshContentBlock[] = []
-  let canAdmitAll = typeof attachments?.admitPromptContent === 'function' && resolvedParts.length > 0
-
-  for (const part of resolvedParts) {
-    const rec = asRecord(part)
-    if (!rec) {
-      canAdmitAll = false
-      continue
-    }
-    if (rec.type === 'text' && typeof rec.text === 'string') {
-      if (rec.text.trim()) latestAcpBlocks.push({ type: 'text', text: rec.text })
-      fallbackUserBlocks.push({ type: 'text', text: rec.text })
-    } else if (rec.type === 'image') {
-      latestAcpBlocks.push(await resolveImageToAcpBlock(rec, attachments, signal))
-      fallbackUserBlocks.push(
-        asRecord(rec.attachment)
-          ? { type: 'image', attachment: rec.attachment as never }
-          : { type: 'text', text: `[image: ${typeof rec.name === 'string' && rec.name ? rec.name : 'attached'}]` },
-      )
-    } else if (rec.type === 'file') {
-      const fileText = resolveFileToText(rec, attachments)
-      latestAcpBlocks.push({ type: 'text', text: fileText })
-      if (asRecord(rec.attachment)) {
-        fallbackUserBlocks.push({ type: 'file', attachment: rec.attachment as never })
-      } else {
-        canAdmitAll = false
-        fallbackUserBlocks.push({ type: 'text', text: fileText })
-      }
-    } else {
-      canAdmitAll = false
-    }
-  }
-
-  let userMessageContent = fallbackUserBlocks
-  if (canAdmitAll && typeof attachments?.admitPromptContent === 'function') {
-    try {
-      const admitted = await attachments.admitPromptContent(resolvedParts)
-      if (Array.isArray(admitted) && admitted.length > 0) userMessageContent = admitted
-    } catch {
-      // Keep fallback blocks in minimal test doubles.
-    }
-  }
-  if (userMessageContent.length === 0) userMessageContent = [{ type: 'text', text: 'Continue.' }]
-  return { userMessageContent, latestAcpBlocks }
+  const header = (agent.session as unknown as { header?: { cwd?: unknown } }).header
+  const recorded = typeof header?.cwd === 'string' ? header.cwd.trim() : ''
+  if (recorded.length > 0) return recorded
+  throw new Error('dsh-agy-acp: the session has no recorded working directory; an ACP session cannot be opened.')
 }
 
 export function buildDriverPromptBlocks(
@@ -180,18 +81,12 @@ export function buildDriverPromptBlocks(
 }
 
 export function resolveTargetModelAndEffort(
-  runtime: AgyRuntimeProjectionState | undefined,
+  runtime: EngineState,
   defaultsTracker?: FamilyDefaultTracker,
 ): { modelId?: string; reasoningEffort?: string } {
-  const runtimeAny = runtime as (AgyRuntimeProjectionState & { readonly reasoningEffort?: string | null }) | undefined
   const agyDefault = defaultsTracker?.getAgyDefault()
-  const modelId = runtime?.lockedModel ?? runtime?.pendingModel ?? agyDefault?.model ?? undefined
-  const reasoningEffort =
-    runtime?.lockedReasoningEffort
-    ?? runtime?.pendingReasoningEffort
-    ?? runtimeAny?.reasoningEffort
-    ?? agyDefault?.reasoningEffort
-    ?? undefined
+  const modelId = runtime.model ?? agyDefault?.model
+  const reasoningEffort = runtime.model ? runtime.reasoningEffort : agyDefault?.reasoningEffort
   return { ...(modelId ? { modelId } : {}), ...(reasoningEffort ? { reasoningEffort } : {}) }
 }
 
@@ -229,6 +124,13 @@ export async function syncAcpSessionOptions(
   }
 }
 
+/** One ACP session selected for a turn. */
+export interface AcpSessionOpenResult {
+  readonly acpSessionId: string
+  /** True when a new ACP session was created, so the caller must seed full context. */
+  readonly isFreshAcpSession: boolean
+}
+
 export async function openOrReuseAcpSession(opts: {
   link: AcpAgentLink
   sessionId: string
@@ -240,26 +142,33 @@ export async function openOrReuseAcpSession(opts: {
   commitTenant: (tenantKey: string | undefined) => void
   mcpBridge: McpBridge
   signal: AbortSignal
-}): Promise<{ acpSessionId: string; isFreshAcpSession: boolean }> {
-  const caps = opts.link.capabilities as { loadSession?: unknown; sessionCapabilities?: { load?: unknown } } | undefined
-  const supportsLoad = Boolean(caps?.loadSession || caps?.sessionCapabilities?.load)
+  /** Host context, only used to warn about a failed reload. */
+  ctx?: Context
+}): Promise<AcpSessionOpenResult> {
+  const saved = opts.saved
+  const reusable = saved !== undefined
+    && typeof saved.linkIdentity === 'string'
+    && saved.linkIdentity === opts.link.identity
+    && opts.link.supportsLoadSession === true
+    && typeof opts.link.loadSession === 'function'
+    && saved.cwd === opts.cwd
+    && saved.lastSurfaceReplaceGeneration === opts.currentReplaceGen
 
-  if (opts.saved && opts.saved.cwd === opts.cwd && opts.saved.lastSurfaceReplaceGeneration === opts.currentReplaceGen) {
-    if (supportsLoad && typeof opts.link.loadSession === 'function') {
-      const { mcpServers, tenantKey } = await opts.prepareMcp()
-      try {
-        await opts.link.loadSession(opts.saved.acpSessionId, opts.cwd, {
-          ...(mcpServers ? { mcpServers } : {}),
-          ...(opts.systemPromptAppend ? { systemPromptAppend: opts.systemPromptAppend } : {}),
-          signal: opts.signal,
-        })
-        opts.commitTenant(tenantKey)
-        return { acpSessionId: opts.saved.acpSessionId, isFreshAcpSession: false }
-      } catch {
-        opts.mcpBridge.releaseTenant(tenantKey)
-      }
-    } else {
-      return { acpSessionId: opts.saved.acpSessionId, isFreshAcpSession: false }
+  if (saved !== undefined && reusable) {
+    const { mcpServers, tenantKey } = await opts.prepareMcp()
+    try {
+      await opts.link.loadSession(saved.acpSessionId, opts.cwd, {
+        ...(mcpServers ? { mcpServers } : {}),
+        ...(opts.systemPromptAppend ? { systemPromptAppend: opts.systemPromptAppend } : {}),
+        signal: opts.signal,
+      })
+      opts.commitTenant(tenantKey)
+      return { acpSessionId: saved.acpSessionId, isFreshAcpSession: false }
+    } catch (err) {
+      // The agent no longer holds the session (or refused to reload it): fall through
+      // to a fresh session instead of prompting an id this process cannot address.
+      opts.mcpBridge.releaseTenant(tenantKey)
+      opts.ctx?.logger?.warn?.(`dsh-agy-acp: session/load(${saved.acpSessionId}) failed; starting a new ACP session:`, err)
     }
   }
 
@@ -271,9 +180,102 @@ export async function openOrReuseAcpSession(opts: {
       signal: opts.signal,
     })
     opts.commitTenant(tenantKey)
+    await releaseSupersededAcpSession(opts, created.sessionId)
     return { acpSessionId: created.sessionId, isFreshAcpSession: true }
   } catch (err) {
     opts.mcpBridge.releaseTenant(tenantKey)
     throw err
   }
+}
+
+/**
+ * Release the replaced ACP session of THIS link when the agent advertises
+ * `session/close`, so a compaction rebuild does not strand the old one.
+ * Sessions of another process (a different link identity) are not ours to close, and a refused
+ * close is a warning: the turn already has its fresh session.
+ * @param opts - the open options that selected the fresh session.
+ * @param replacementId - the session id now in use.
+ */
+async function releaseSupersededAcpSession(
+  opts: { link: AcpAgentLink; saved: ReturnType<AcpSessionStore['get']>; ctx?: Context; signal: AbortSignal },
+  replacementId: string,
+): Promise<void> {
+  const saved = opts.saved
+  if (!saved || saved.acpSessionId === replacementId) return
+  if (saved.linkIdentity === undefined || saved.linkIdentity !== opts.link.identity) return
+  if (typeof opts.link.closeSession !== 'function' || opts.link.supportsCloseSession !== true) return
+  try {
+    await opts.link.closeSession(saved.acpSessionId)
+  } catch (err) {
+    opts.ctx?.logger?.warn?.(`dsh-agy-acp: session/close(${saved.acpSessionId}) failed:`, err)
+  }
+}
+
+/** The durable facts a turn already decided when it committed its sync watermark. */
+export interface AcpSyncWatermarkCommit {
+  readonly acpSessionId: string
+  readonly cwd: string
+  readonly lastSurfaceReplaceGeneration: number
+  readonly linkIdentity?: string
+  readonly modelId?: string
+  readonly reasoningEffort?: string
+}
+
+/**
+ * The watermark a turn that did not settle may leave behind.
+ *
+ * A fresh ACP session received none of this turn's context, so its next turn
+ * must resend everything (0); a reused session still holds exactly what its
+ * last settled turn committed, so its watermark is unchanged.
+ * @param saved - the record read before the turn opened its session.
+ * @param isFreshAcpSession - whether this turn created the ACP session.
+ * @returns the count to persist.
+ */
+export function unsettledWatermark(
+  saved: AcpSessionRecord | undefined, isFreshAcpSession: boolean,
+): number {
+  return isFreshAcpSession ? 0 : (saved?.syncedMessageCount ?? 0)
+}
+
+/**
+ * Commit the number of messages this ACP session has actually received.
+ *
+ * Prompt building only *reports* `nextSyncedCount`; persisting it before the
+ * prompt settles would tell the next turn those messages are already in AGY
+ * history when they never arrived, so the caller must call this after
+ * settlement (accepted prompt, no retry pending).
+ * The write runs inside the session's store lane, so a concurrent mapping-cache
+ * update cannot drop this watermark between its own read and write.
+ * @param sessionStore - store holding the DSH -> ACP mapping.
+ * @param sessionId - DSH session id (mapping key).
+ * @param previous - record read before the turn; its model/effort/link facts are kept when the commit omits them.
+ * @param nextSyncedCount - messages the ACP session now holds (from prompt building).
+ * @param commit - the ACP session identity and selection this turn used.
+ * @returns the record written, so a caller can keep its in-memory copy in step.
+ * @throws RangeError when the watermark is not a non-negative integer.
+ */
+export async function commitSyncWatermark(
+  sessionStore: Pick<AcpSessionStore, 'set' | 'serialize'>,
+  sessionId: string,
+  previous: AcpSessionRecord | undefined,
+  nextSyncedCount: number,
+  commit: AcpSyncWatermarkCommit,
+): Promise<AcpSessionRecord> {
+  if (!Number.isInteger(nextSyncedCount) || nextSyncedCount < 0) {
+    throw new RangeError(`dsh-agy-acp: invalid ACP sync watermark ${String(nextSyncedCount)} for session ${sessionId}`)
+  }
+  const model = commit.modelId ?? previous?.currentModel
+  const effort = commit.reasoningEffort ?? previous?.currentEffort
+  const linkIdentity = commit.linkIdentity ?? previous?.linkIdentity
+  const record: AcpSessionRecord = {
+    acpSessionId: commit.acpSessionId,
+    cwd: commit.cwd,
+    syncedMessageCount: nextSyncedCount,
+    lastSurfaceReplaceGeneration: commit.lastSurfaceReplaceGeneration,
+    ...(model ? { currentModel: model } : {}),
+    ...(effort ? { currentEffort: effort } : {}),
+    ...(linkIdentity !== undefined ? { linkIdentity } : {}),
+  }
+  await sessionStore.serialize(sessionId, () => sessionStore.set(sessionId, record))
+  return record
 }

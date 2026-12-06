@@ -2,6 +2,20 @@
 
 All notable changes to `@xiaoxia/dsh-agy-acp` are documented in this file.
 
+## [Unreleased] — v3 architecture remediation
+
+Remediates the audit findings in `审查报告/审查报告1205-1.md`; see `审查报告/修复报告1205-1.md` for the per-finding evidence. Live behaviour (real `agy acp`, running instances, browser) is not verified by this change.
+
+- **Removed** the v2 proxy loop and its gates: `adapter/llm-adapter.ts`, `adapter/auxiliary-stream.ts`, `adapter/pre-step-filter.ts`, `acp/turn-bridge.ts`, `tools/proxy-registry.ts`, `tools/proxy-definitions.ts`, `gate/rpc-gate.ts`, `gate/step-gate.ts`. `FamilyDefaultTracker` moved to `gate/family-defaults.ts`; shared prompt builders stay.
+- **Durable engine state**: the session engine family lives in a `storageDomain` row (`AcpSessionStore.saveEngine`/`stateOf`); the session event `agy-acp/engine` is only an ignorable UI hint written through the plugin-record API.
+- **Admission and turn ownership** (`driver/admission.ts`, `driver/agent-activity.ts`, `driver/session-controller.ts`): native prompt admission, `{ accepted: true }` receipts for prompt and cancel, one turn owner per session, AGY sessions refused at native model selection.
+- **Canonical V4 trajectory** (`driver/driver-recorder.ts`, `driver/stream-attempt.ts`): each ACP tool batch is advertised by an assistant message before `tool/call`, unreported calls settle as explicit failures, stream attempts follow the Agent lifecycle.
+- **ACP session identity and sync** (`driver/driver-helpers.ts`): live working directory, reuse only for the same link instance identity with `session/load`, sync watermark committed after the prompt settles.
+- **Boundaries**: plugin HTTP routes admit only the owner peer; workbench reads are confined to the configured brain root; bridged MCP tools run through `ctx.tools.execute`; a one-shot approval maps to exactly one `allow_once`.
+- **Lifecycle**: awaited teardown for link, pool, MCP bridge and driver; one cancellable login attempt with redacted output.
+- **Client**: one engine read model with a serialized mutation queue, sidebar snapshot replacement, stable telemetry subscriptions, one workbench snapshot owner.
+- **Checks**: `scripts/check-invariants.mjs` enforces file budgets and the safety rules above; `pnpm test` builds first; runtime peer dependencies are declared.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added & Changed — Themes Blueprint v1.2, Thunder Rainbow & Visual Calibration

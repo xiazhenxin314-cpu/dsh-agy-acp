@@ -22,12 +22,14 @@ import {
   readDocumentThemeActive,
   readDomInputPhase,
   readTextboxFocused,
+  resolveComposerAnchors,
   resolveCardWidthTier,
   subscribeDocumentThemeAttr,
   syncMarkerAttributes,
   type BlockServiceHandle,
   type BlockStoreLike,
   type CardWidthTier,
+  type ComposerAnchors,
   type SniffedInputFacts,
 } from './composer-dom-bridge.js'
 import {
@@ -46,6 +48,14 @@ import {
 } from './motion-policy.js'
 
 export type OverlaySlotProps = Partial<PropsRuntime<'conversation.input.overlay'>>
+
+interface ComposerBinding {
+  readonly cardEl: HTMLElement | null
+  readonly contentEl: HTMLElement | null
+  readonly textboxEl: HTMLElement | null
+  editingIntent: boolean
+  readonly cleanups: Array<() => void>
+}
 
 const SPARK_GLYPHS = [
   { glyph: '0', left: '8%', tone: 'a', dx: '-6px', delay: '0s', dur: '3.4s' },
@@ -133,18 +143,81 @@ function ComposerStateMarkerCore({
     const markerEl = markerRef.current
     if (!markerEl) return
 
-    const cardEl = markerEl.closest('[data-composer-card]') as HTMLElement | null
-    const contentEl = markerEl.closest('[data-conversation-content][data-content-phase]') as HTMLElement | null
-    const textboxEl = cardEl?.querySelector('[data-composer-input][role="textbox"]') as HTMLElement | null
-
-    let editingIntent = hasComposerEditingIntent(textboxEl)
     let mediaSnapshot = readMotionMediaSnapshot()
     let resizeObserver: ResizeObserver | undefined
+    let resizeObserverCard: HTMLElement | null = null
+    let binding: ComposerBinding | null = null
+    let applyUpdate: () => void = () => {}
+
+    const attributeObserver = typeof MutationObserver === 'function'
+      ? new MutationObserver(() => applyUpdate())
+      : undefined
+
+    const disposeBinding = () => {
+      resizeObserver?.disconnect()
+      resizeObserver = undefined
+      resizeObserverCard = null
+      attributeObserver?.disconnect()
+      for (const cleanup of binding?.cleanups ?? []) cleanup()
+      binding = null
+    }
+
+    const attachBinding = (anchors: ComposerAnchors) => {
+      const current: ComposerBinding = {
+        ...anchors,
+        editingIntent: hasComposerEditingIntent(anchors.textboxEl),
+        cleanups: [],
+      }
+      binding = current
+      const onFocusChange = () => applyUpdate()
+      if (anchors.cardEl) {
+        const card = anchors.cardEl
+        card.addEventListener('focusin', onFocusChange)
+        card.addEventListener('focusout', onFocusChange)
+        current.cleanups.push(() => {
+          card.removeEventListener('focusin', onFocusChange)
+          card.removeEventListener('focusout', onFocusChange)
+        })
+      }
+      if (anchors.textboxEl) {
+        const textbox = anchors.textboxEl
+        current.cleanups.push(bindComposerEditingIntent(textbox, active => {
+          current.editingIntent = active
+          applyUpdate()
+        }))
+      }
+      if (attributeObserver) {
+        if (anchors.contentEl) {
+          attributeObserver.observe(anchors.contentEl, { attributes: true, attributeFilter: ['data-content-phase', 'style', 'hidden'] })
+        }
+        if (anchors.cardEl) {
+          attributeObserver.observe(anchors.cardEl, { attributes: true, attributeFilter: ['aria-disabled', 'style', 'hidden'] })
+        }
+        if (anchors.textboxEl) {
+          attributeObserver.observe(anchors.textboxEl, { attributes: true, attributeFilter: ['data-composer-composing', 'data-phase', 'aria-disabled', 'aria-haspopup'] })
+        }
+        if (typeof document !== 'undefined' && document.documentElement) {
+          attributeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-agy-static'] })
+        }
+      }
+    }
+
+    const syncAnchors = () => {
+      const anchors = resolveComposerAnchors(markerEl)
+      if (binding
+        && binding.cardEl === anchors.cardEl
+        && binding.contentEl === anchors.contentEl
+        && binding.textboxEl === anchors.textboxEl) return
+      disposeBinding()
+      attachBinding(anchors)
+    }
 
     const gatherFacts = () => {
       const { sessionId: curSessionId, sniffed: curSniffed, composerBlock: curBlock } = latestPropsRef.current
+      const { cardEl, contentEl, textboxEl } = binding ?? { cardEl: null, contentEl: null, textboxEl: null }
       const phase = readComposerPhase(contentEl)
-      const visible = Boolean(cardEl)
+      const visible = cardEl !== null
+        && cardEl.isConnected !== false
         && phase !== 'settling'
         && !mediaSnapshot.documentHidden
         && isElementVisiblyMounted(cardEl)
@@ -171,11 +244,13 @@ function ComposerStateMarkerCore({
         hasAttachments: curSniffed.attachmentCount > 0,
         hasClaim: curSniffed.hasClaim,
         composing: textboxEl?.hasAttribute('data-composer-composing') ?? false,
-        editingIntent,
+        editingIntent: binding?.editingIntent ?? false,
         editorFocused: readTextboxFocused(textboxEl),
         sessionRunning: curSniffed.sessionRunning,
         hasError: Boolean(curSniffed.hasPromptError || curSniffed.hasOpenError || curSniffed.openState === 'error'),
-        isLocked: Boolean(curSniffed.sessionRemoved || curBlock !== undefined || workspaceTrigger || domDisabled),
+        // Pinned InputBar.ts treats the workspace trigger as an inert recovery surface,
+        // not a composer lock; blocks.ts reserves undefined for "no block".
+        isLocked: Boolean(curSniffed.sessionRemoved || curBlock !== undefined || domDisabled),
       }
       return {
         facts,
@@ -191,26 +266,34 @@ function ComposerStateMarkerCore({
     ) => {
       const { motionStatic, widthTier, workspaceTrigger } = preGathered ?? gatherFacts()
       const ringDisabled = motionStatic || nextSnapshot.state === 'hidden' || nextSnapshot.state === 'error-or-locked'
+      const cardEl = binding?.cardEl ?? null
       const measuredHeight = !ringDisabled && cardEl ? cardEl.offsetHeight : 0
 
       syncMarkerAttributes(markerEl, nextSnapshot, motionStatic, widthTier, workspaceTrigger)
-      if (ringDisabled) {
+      if (ringDisabled || !cardEl) {
         markerEl.style.removeProperty('--agy-card-ring-h')
         resizeObserver?.disconnect()
         resizeObserver = undefined
+        resizeObserverCard = null
       } else {
         if (measuredHeight > 0) markerEl.style.setProperty('--agy-card-ring-h', `${measuredHeight}px`)
-        if (cardEl && !resizeObserver && typeof ResizeObserver === 'function') {
+        if (resizeObserverCard !== cardEl) {
+          resizeObserver?.disconnect()
+          resizeObserver = undefined
+        }
+        if (!resizeObserver && typeof ResizeObserver === 'function') {
+          const observedCard = cardEl
+          resizeObserverCard = observedCard
           resizeObserver = new ResizeObserver(() => {
-            const nextHeight = cardEl.offsetHeight
-            const nextTier = resolveCardWidthTier(cardEl)
+            const nextHeight = observedCard.offsetHeight
+            const nextTier = resolveCardWidthTier(observedCard)
             if (nextHeight > 0) markerEl.style.setProperty('--agy-card-ring-h', `${nextHeight}px`)
             if (markerEl.getAttribute('data-agy-card-width') !== nextTier) {
               markerEl.setAttribute('data-agy-card-width', nextTier)
               setRenderState(prev => prev.widthTier === nextTier ? prev : { ...prev, widthTier: nextTier })
             }
           })
-          resizeObserver.observe(cardEl)
+          resizeObserver.observe(observedCard)
         }
       }
       setRenderState(prev => (
@@ -227,41 +310,38 @@ function ComposerStateMarkerCore({
       ))
     }
 
-    const machine = createComposerStateMachine(gatherFacts().facts, (nextSnapshot) => commitState(nextSnapshot))
-    const applyUpdate = () => {
+    syncAnchors()
+    const machine = createComposerStateMachine(gatherFacts().facts, nextSnapshot => commitState(nextSnapshot))
+    applyUpdate = () => {
+      syncAnchors()
       const gathered = gatherFacts()
       commitState(machine.update(gathered.facts), gathered)
     }
 
+    // The host may replace the composer card (or move the marker) without
+    // remounting this slot; re-resolve and rebind the observers when that happens.
+    const structureObserver = typeof MutationObserver === 'function'
+      && typeof document !== 'undefined'
+      && document.documentElement
+      ? new MutationObserver(() => {
+          const current = binding
+          const anchors = resolveComposerAnchors(markerEl)
+          if (!current && !anchors.cardEl && !anchors.textboxEl && !anchors.contentEl) return
+          if (current
+            && current.cardEl === anchors.cardEl
+            && current.contentEl === anchors.contentEl
+            && current.textboxEl === anchors.textboxEl) return
+          applyUpdate()
+        })
+      : undefined
+
     reconcileRef.current = applyUpdate
     applyUpdate()
+    if (structureObserver && typeof document !== 'undefined' && document.documentElement) {
+      structureObserver.observe(document.documentElement, { childList: true, subtree: true })
+    }
 
     const cleanups: Array<() => void> = []
-    if (textboxEl) {
-      cleanups.push(bindComposerEditingIntent(textboxEl, (active) => {
-        editingIntent = active
-        applyUpdate()
-      }))
-    }
-    if (cardEl) {
-      const onFocusChange = () => applyUpdate()
-      cardEl.addEventListener('focusin', onFocusChange)
-      cardEl.addEventListener('focusout', onFocusChange)
-      cleanups.push(() => {
-        cardEl.removeEventListener('focusin', onFocusChange)
-        cardEl.removeEventListener('focusout', onFocusChange)
-      })
-    }
-    if (typeof MutationObserver === 'function') {
-      const observer = new MutationObserver(() => applyUpdate())
-      if (contentEl) observer.observe(contentEl, { attributes: true, attributeFilter: ['data-content-phase', 'style', 'hidden'] })
-      if (cardEl) observer.observe(cardEl, { attributes: true, attributeFilter: ['aria-disabled', 'style', 'hidden'] })
-      if (textboxEl) observer.observe(textboxEl, { attributes: true, attributeFilter: ['data-composer-composing', 'data-phase', 'aria-disabled', 'aria-haspopup'] })
-      if (typeof document !== 'undefined' && document.documentElement) {
-        observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-agy-static'] })
-      }
-      cleanups.push(() => observer.disconnect())
-    }
     cleanups.push(observeMotionMedia((nextMedia) => {
       mediaSnapshot = nextMedia
       applyUpdate()
@@ -269,7 +349,8 @@ function ComposerStateMarkerCore({
 
     return () => {
       reconcileRef.current = null
-      resizeObserver?.disconnect()
+      structureObserver?.disconnect()
+      disposeBinding()
       for (const cleanup of cleanups) cleanup()
       machine.dispose()
     }

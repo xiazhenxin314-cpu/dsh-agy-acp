@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { appendPluginRecord, Session, SessionId } from '@deepseek-ai/dsh-session'
+import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import { AcpSessionStore, IncompatibleEngineHistory } from '../../lib/host/acp/session-store.js'
+import {
+  classifyEngineHistory,
+  ENGINE_RECORD,
+  publishEngineHint,
+} from '../../lib/host/gate/engine-state.js'
+
+/** A real DomainFacility store; warnings are captured for the degradation tests. */
+async function openStore(warnings: string[] = []): Promise<AcpSessionStore> {
+  const media = new Map<string, Record<string, Record<string, unknown>>>()
+  const unit = (name: string) => {
+    const tables = media.get(name) ?? Object.create(null) as Record<string, Record<string, unknown>>
+    media.set(name, tables)
+    return {
+      loadAll: async () => ({ tables: structuredClone(tables), global: null }),
+      putRecord: async (table: string, key: string, value: unknown) => {
+        (tables[table] ??= Object.create(null))[key] = structuredClone(value)
+      },
+      close: async () => {},
+    }
+  }
+  const storage = {
+    storage: { backend: { get: () => ({ kv: { open: async (spec: { name: string }) => unit(spec.name) } }) } },
+    emit() {},
+  }
+  const logger = { warn: (message: string) => warnings.push(message) }
+  const store = new AcpSessionStore({
+    storageDomain: new DomainFacility(storage as never, { backend: 'memory-fixture' }),
+    logger,
+  } as never)
+  await store.init()
+  return store
+}
+
+test('an engine hint is an ignorable V4 plugin record, not an ordinary event', () => {
+  const session = Session.create(SessionId('engine-test'))
+  publishEngineHint(session, { family: 'agy-acp', turnStarted: false, model: 'test-model' })
+  const [event] = session.snapshotEvents()
+  assert.equal(event?.type, 'plugin:agy-acp/engine')
+  assert.equal(event?.ignorable, true)
+  assert.deepEqual(classifyEngineHistory(session.snapshotEvents()), {
+    kind: 'compatible', state: { family: 'agy-acp', turnStarted: false, model: 'test-model' },
+  })
+})
+
+test('historical engine records are classified without changing the input', () => {
+  const data = Object.freeze({ engine: 'agy-acp', model: 'test-model' })
+  const old = Object.freeze({ type: 'agy-acp/engine', data })
+  assert.equal(classifyEngineHistory([old]).kind, 'incompatible-v4')
+  const migrated = Object.freeze({ ...old, type: 'plugin:agy-acp/engine', ignorable: true })
+  assert.equal(classifyEngineHistory([migrated, { type: 'turn/start', data: { turn: 1 } }]).state?.turnStarted, true)
+  assert.deepEqual(old, { type: 'agy-acp/engine', data })
+})
+
+test('real DSH DomainFacility reopens the authoritative row without a session hint', async () => {
+  const media = new Map<string, Record<string, Record<string, unknown>>>()
+  const unit = (name: string) => {
+    const tables = media.get(name) ?? Object.create(null) as Record<string, Record<string, unknown>>
+    media.set(name, tables)
+    return {
+      loadAll: async () => ({ tables: structuredClone(tables), global: null }),
+      putRecord: async (table: string, key: string, value: unknown) => {
+        (tables[table] ??= Object.create(null))[key] = structuredClone(value)
+      },
+      close: async () => {},
+    }
+  }
+  const ctx = { storage: { backend: { get: () => ({ kv: { open: async (spec: { name: string }) => unit(spec.name) } }) } }, emit() {} }
+  const facility = new DomainFacility(ctx as never, { backend: 'memory-fixture' })
+  const open = async () => {
+    const store = new AcpSessionStore({ storageDomain: facility } as never)
+    await store.init()
+    return store
+  }
+  const id = SessionId('engine-durable-test')
+  const first = await open()
+  const saved = { family: 'agy-acp', turnStarted: true, model: 'test-model' } as const
+  await first.saveEngine(Session.create(id), saved)
+  await first.close()
+  const reopened = await open()
+  try {
+    assert.deepEqual(reopened.stateOf(Session.create(id)), saved)
+    await assert.rejects(reopened.saveEngine(Session.create(id), { family: 'dsh', turnStarted: true }), /locked/)
+  } finally { await reopened.close() }
+})
+
+test('a durable engine row wins over a corrupt engine plugin record', async () => {
+  const store = await openStore()
+  try {
+    const id = SessionId('engine-row-over-hint')
+    await store.saveEngine(Session.create(id), { family: 'agy-acp', turnStarted: false })
+    const session = Session.create(id)
+    appendPluginRecord(session, ENGINE_RECORD, { family: 'unknown', turnStarted: 'nope' } as never)
+    assert.deepEqual(store.stateOf(session), { family: 'agy-acp', turnStarted: false })
+  } finally { await store.close() }
+})
+
+test('a corrupt ignorable hint with no row degrades to the DSH default with a warning', async () => {
+  const warnings: string[] = []
+  const store = await openStore(warnings)
+  try {
+    const session = Session.create(SessionId('engine-corrupt-hint'))
+    appendPluginRecord(session, ENGINE_RECORD, { family: 'unknown', turnStarted: 'nope' } as never)
+    assert.deepEqual(store.stateOf(session), { family: 'dsh', turnStarted: false })
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0] ?? '', /unreadable engine hint/)
+  } finally { await store.close() }
+})
+
+test('only the legacy required engine event still refuses the log', () => {
+  assert.equal(
+    classifyEngineHistory([{ type: 'agy-acp/engine', data: { engine: 'agy-acp' } }]).kind,
+    'incompatible-v4',
+  )
+  const warnings: string[] = []
+  const degraded = classifyEngineHistory(
+    [{ type: ENGINE_RECORD, data: { family: 'agy-acp', turnStarted: false } }],
+    (message) => warnings.push(message),
+  )
+  assert.equal(degraded.kind, 'compatible')
+  assert.equal(warnings.length, 1)
+})
+
+test('a session with no durable row but the legacy non-ignorable event refuses the log', async () => {
+  const store = await openStore()
+  try {
+    const session = Session.create(SessionId('engine-legacy-only'))
+    // The pre-V4 required event: no ignorable marker, so it is not a hint.
+    session.append('agy-acp/engine', { engine: 'agy-acp' } as never)
+    assert.throws(() => store.stateOf(session), IncompatibleEngineHistory)
+  } finally { await store.close() }
+})

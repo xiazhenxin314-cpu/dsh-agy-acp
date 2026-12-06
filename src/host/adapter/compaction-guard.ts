@@ -17,13 +17,22 @@ const DROPPED_DSH_SKILL_SOURCE_KINDS = new Set([
   'skill-invocation',
 ])
 
+/**
+ * Paragraphs a standalone ACP turn must not forward, matched on the text the
+ * contributing subsystem actually renders (the runtime snapshot joins section
+ * text, never context names). The `sandbox:policy` and `approval:policy`
+ * paragraphs state DSH-native enforcement, which does not govern the agent's own
+ * tools, and `app:web-surface` describes a GUI surface this turn cannot use, so
+ * forwarding them would claim policy the agent never had.
+ */
 const POLLUTING_RUNTIME_CONTEXT_MARKERS = [
   'Image tools current default provider',
-  'sandboxPolicy',
-  'approvalPolicy',
+  'Current DSH file policy: ',
+  'Approval prompts are enabled in this session',
+  'Approval prompts are disabled in this session',
   'dsh-image-gen',
   'Available plugin CLIs',
-  'webSurface',
+  'You are interacting with the user through the DeepSeek Harness Web GUI',
 ]
 
 const RUNTIME_CONTEXT_HEADER_PREFIX = 'Current runtime context.'
@@ -190,24 +199,3 @@ export function buildAcpPromptForTurn(
   }
 }
 
-/** Flatten all messages into a one-shot prompt for auxiliary calls (`session-title`, `compaction`). */
-export function buildAuxiliaryPrompt(options: {
-  system?: string
-  messages: readonly RequestMessage[]
-}): AcpContentBlock[] {
-  const parts: string[] = []
-  if (options.system) parts.push(`System:\n${options.system}`)
-  for (const m of options.messages) {
-    if (m.role === 'system') {
-      const txt = m.content.map((c) => ('text' in c ? c.text : '')).join('\n')
-      if (txt) parts.push(`System:\n${txt}`)
-    } else if (m.role === 'user') {
-      const txt = renderDshContentToText(m.content)
-      if (txt) parts.push(`User:\n${txt}`)
-    } else if (m.role === 'assistant') {
-      const txt = m.content.filter((c) => c.type === 'text').map((c) => (c.type === 'text' ? c.text : '')).join('\n')
-      if (txt) parts.push(`Assistant:\n${txt}`)
-    }
-  }
-  return [{ type: 'text', text: parts.join('\n\n') || 'Summarize concisely.' }]
-}
