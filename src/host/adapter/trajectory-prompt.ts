@@ -111,6 +111,8 @@ export interface AcpSystemPromptAssembly {
   readonly append: string
   /** Ordered forwarded system-prompt sections matching `append` verbatim. */
   readonly sections: readonly AssembledSection[]
+  /** Exact bridged Loopback MCP tool descriptors exposed for this session. */
+  readonly forwardedTools: readonly McpBridgeToolDescriptor[]
   /** Filtered runtime-context sections rendered for `<system-reminder>` snapshots. */
   readonly renderedContexts: readonly ContextSnapshotSection[]
   /** Runtime-context names whose text reaches the agent, in snapshot order. */
@@ -188,6 +190,7 @@ export async function assembleAcpSystemPrompt(
   return {
     append: renderPrompt(presented),
     sections,
+    forwardedTools,
     renderedContexts,
     forwardedContexts: renderedContexts.map((section) => section.name),
     sectionNames: sections.map((section) => section.name),

@@ -125,7 +125,11 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
           registerTenant: () => ({ tenantKey: 't1', url: 'http://127.0.0.1:1/mcp', headers: [] }),
         } as any,
         mcpCatalog: {
-          describeForAgent: () => [{ name: 'present', description: 'Present deliverable files' }],
+          describeForAgent: () => [{
+            name: 'present',
+            description: 'Present deliverable files',
+            inputSchema: { type: 'object', properties: { paths: { type: 'array' } }, required: ['paths'] },
+          }],
           getImageGenGuidance: () => null,
         } as any,
         config: {
@@ -159,6 +163,19 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
           capturedNewSessions[0]?.systemPromptAppend,
           sysMsg.content.map((b: any) => b.text).join('\n\n'),
         )
+
+        // Canonical request/header exposes real bridged mcp_dsh_* tool schemas for Trajectory Tools tab
+        const headerEvents = turn1Events.filter((e) => e.type === 'request/header')
+        assert.equal(headerEvents.length, 1, 'Turn 1 must record initial request/header')
+        const headerPayload = headerEvents[0]!.data as { header: any; reason: string }
+        assert.equal(headerPayload.reason, 'initial')
+        assert.equal(headerPayload.header.config.provider, 'agy-acp')
+        assert.equal(headerPayload.header.config.model, 'gemini-4-hydrogen')
+        assert.deepEqual(headerPayload.header.tools, [{
+          name: 'mcp_dsh_present',
+          description: 'Present deliverable files',
+          parameters: { type: 'object', properties: { paths: { type: 'array' } }, required: ['paths'] },
+        }])
 
         const userEvents = turn1Events.filter((e) => e.type === 'user/message')
         const kinds = userEvents.map((e) => (e.data as any).source?.kind)
@@ -197,6 +214,7 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
 
         const turn2Events = session.snapshotEvents()
         assert.equal(turn2Events.filter((e) => e.type === 'system/message').length, 1, 'unchanged system prompt is not duplicated on Turn 2')
+        assert.equal(turn2Events.filter((e) => e.type === 'request/header').length, 1, 'unchanged request/header is not duplicated on Turn 2')
         assert.deepEqual(
           turn2Events.filter((e) => e.type === 'user/message').map((e) => (e.data as any).source?.kind),
           ['user', 'agent-instructions', 'runtime-context', 'time-context', 'user'],

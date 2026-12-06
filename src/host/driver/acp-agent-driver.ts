@@ -249,6 +249,8 @@ export class AcpAgentDriver {
       userMessage: prepared.message,
       promptAssembly,
       forwardWorkspaceInstructions,
+      ...(targetSelection.modelId ? { modelId: targetSelection.modelId } : {}),
+      ...(targetSelection.reasoningEffort ? { reasoningEffort: targetSelection.reasoningEffort } : {}),
     })
 
     const recorder = createAcpTurnRecorder({

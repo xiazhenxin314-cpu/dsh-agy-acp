@@ -12,6 +12,7 @@ import type { PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SystemMessage, UserMessage } from '@deepseek-ai/dsh-llm'
+import type { EpochHeader, RequestHeaderReason } from '@deepseek-ai/dsh-session'
 import type { MergedAcpToolState } from '../acp/tool-mapper.js'
 import type { AgyBrainReader } from '../workbench/brain-reader.js'
 import type { AdvertisedToolCall } from './stream-attempt.js'
@@ -43,9 +44,10 @@ export interface AcpTurnRecorderOptions {
 /** Optional context for completeTurn: caller abort state and prompt dispatch time. */
 export interface AcpTurnCompletion { readonly aborted?: boolean; readonly startedAt?: number }
 
-/** Optional system prompt and `<system-reminder>` context messages committed with step 1. */
+/** Optional system prompt, request header (bridged MCP tool schemas), and `<system-reminder>` context messages committed with step 1. */
 export interface AcpTurnStartPreamble {
   readonly systemMessage?: SystemMessage
+  readonly requestHeader?: { readonly header: EpochHeader; readonly reason: RequestHeaderReason }
   readonly contextMessages?: readonly UserMessage[]
 }
 

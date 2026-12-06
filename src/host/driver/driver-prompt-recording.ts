@@ -7,18 +7,24 @@
  */
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   createMessage,
   createUserMessage,
   type ContextFormed,
   type ContextSnapshotSection,
+  type ReasoningEffortId,
   type SystemMessage,
   type SystemPromptSectionState,
   type TextBlock,
+  type ToolSchema,
   type UserMessage,
 } from '@deepseek-ai/dsh-llm'
+import type { EpochHeader, RequestHeaderReason } from '@deepseek-ai/dsh-session'
 import type { AssembledSection } from '@deepseek-ai/dsh-system-prompt'
+import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import type { AcpSystemPromptAssembly } from '../adapter/trajectory-prompt.js'
+import type { McpBridgeToolDescriptor } from '../mcp/mcp-bridge.js'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -41,8 +47,14 @@ const INSTRUCTION_FILENAMES = ['AGENTS.md', 'CLAUDE.md'] as const
 const CLEARED_RUNTIME_CONTEXT =
   '<system-reminder>\nCurrent runtime context: none. Earlier runtime-context snapshots no longer apply.\n</system-reminder>'
 
+export interface AcpRequestHeaderPayload {
+  readonly header: EpochHeader
+  readonly reason: RequestHeaderReason
+}
+
 export interface AcpTurnPreamble {
   readonly systemMessage?: SystemMessage
+  readonly requestHeader?: AcpRequestHeaderPayload
   readonly contextMessages: readonly UserMessage[]
 }
 
@@ -380,6 +392,61 @@ export function buildWorkspaceInstructionsMessage(
   })
 }
 
+function sanitizeToolParameters(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { type: 'object', properties: {} }
+  }
+  try {
+    return JSON.parse(JSON.stringify(raw)) as Record<string, unknown>
+  } catch {
+    return { type: 'object', properties: {} }
+  }
+}
+
+/** Build a canonical V4 `request/header` carrying the bridged `mcp_dsh_*` tool schemas when newly introduced or changed. */
+export function buildAcpRequestHeader(
+  session: unknown,
+  modelId: string | undefined,
+  reasoningEffort: string | undefined,
+  forwardedTools: readonly McpBridgeToolDescriptor[],
+): AcpRequestHeaderPayload | undefined {
+  const tools: ToolSchema[] = forwardedTools
+    .filter((d) => d && typeof d.name === 'string' && d.name.length > 0 && d.name !== 'run_code')
+    .map((d) => ({
+      name: `mcp_dsh_${d.name}`,
+      description: typeof d.description === 'string' ? d.description : '',
+      parameters: sanitizeToolParameters(d.inputSchema),
+    }))
+
+  const header: EpochHeader = {
+    config: {
+      provider: AGY_PROVIDER_ID,
+      model: modelId && modelId.trim().length > 0 ? modelId.trim() : AGY_PROVIDER_ID,
+      ...(reasoningEffort && reasoningEffort.trim().length > 0
+        ? { reasoningEffort: brandString<ReasoningEffortId>(reasoningEffort.trim()) }
+        : {}),
+    },
+    ...(tools.length > 0 ? { tools } : {}),
+  }
+
+  const s = session as SessionReadableLike | undefined
+  const events = typeof s?.snapshotEvents === 'function' ? s.snapshotEvents() : readSurfaceEvents(session)
+  let previousHeader: EpochHeader | undefined
+  for (const ev of events) {
+    if (ev.type !== 'request/header') continue
+    const candidate = (ev.data as { header?: EpochHeader } | undefined)?.header
+    if (candidate) previousHeader = candidate
+  }
+
+  if (previousHeader === undefined) {
+    return { header, reason: 'initial' }
+  }
+  if (JSON.stringify(previousHeader) === JSON.stringify(header)) {
+    return undefined
+  }
+  return { header, reason: 'change' }
+}
+
 export function buildAcpTurnPreamble(params: {
   readonly session: unknown
   readonly turn: number
@@ -387,9 +454,17 @@ export function buildAcpTurnPreamble(params: {
   readonly userMessage: UserMessage
   readonly promptAssembly: AcpSystemPromptAssembly
   readonly forwardWorkspaceInstructions: boolean
+  readonly modelId?: string
+  readonly reasoningEffort?: string
   readonly now?: number
 }): AcpTurnPreamble {
   const systemMessage = buildAcpSystemMessage(params.session, params.promptAssembly.sections)
+  const requestHeader = buildAcpRequestHeader(
+    params.session,
+    params.modelId,
+    params.reasoningEffort,
+    params.promptAssembly.forwardedTools,
+  )
   const contextMessages: UserMessage[] = []
 
   const workspaceMsg = buildWorkspaceInstructionsMessage(
@@ -407,6 +482,7 @@ export function buildAcpTurnPreamble(params: {
 
   return {
     ...(systemMessage ? { systemMessage } : {}),
+    ...(requestHeader ? { requestHeader } : {}),
     contextMessages,
   }
 }

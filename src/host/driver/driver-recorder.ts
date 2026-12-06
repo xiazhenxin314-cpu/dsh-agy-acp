@@ -481,6 +481,7 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
       if (preamble?.systemMessage) appendEvent('system/message', { turn, step, message: preamble.systemMessage }, 'append')
       appendEvent('user/message', message, 'append')
       for (const ctxMsg of preamble?.contextMessages ?? []) appendEvent('user/message', ctxMsg, 'append')
+      if (preamble?.requestHeader) appendEvent('request/header', preamble.requestHeader)
       startAttempt()
     } catch (error: unknown) {
       ended = true
