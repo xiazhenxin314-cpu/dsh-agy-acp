@@ -204,11 +204,10 @@ test('Module 3: workbench right sidebar degrades gracefully without sidebarRight
   t.after(minimalFixture.stop)
   load(minimalFixture.globals).apply(minimalFixture.context)
   await drain()
-  assert.equal([...minimalFixture.registrations].some(r => r.options.name === 'conversation.session.header.actions'), false)
+  assert.equal([...minimalFixture.registrations].some(r => r.options.name === 'sidebar.right.pane.tab'), false)
 
-  // 2. Mounted sidebarRight + sidebarRightTabs -> reactive tab registration, header launcher gate, and WorkbenchPanel rendering
+  // 2. Mounted sidebarRightTabs -> reactive tab registration and WorkbenchPanel rendering; the session header gets no launcher
   const tabDefs = new Map<string, unknown>()
-  const openedTabs: Array<{ kind: string; sessionId?: string }> = []
   const { services, sourceProjection, defaultModel } = createNavigation(true)
   sourceProjection.set({ locked: true, family: 'agy-acp', cordisEnabled: false })
   defaultModel.set({ next: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' } })
@@ -250,15 +249,6 @@ test('Module 3: workbench right sidebar degrades gracefully without sidebarRight
   const wbFixture = createFixture(
     {
       ...services,
-      sidebarRight: {
-        mounted: { getSnapshot: () => 'source' },
-        openTab(kind: string) {
-          openedTabs.push({ kind })
-        },
-        openTabIn(sessionId: string, kind: string) {
-          openedTabs.push({ kind, sessionId })
-        },
-      },
       sidebarRightTabs: {
         register(def: { id: string }) {
           tabDefs.set(def.id, def)
@@ -292,30 +282,10 @@ test('Module 3: workbench right sidebar degrades gracefully without sidebarRight
   await drain()
 
   assert.equal(tabDefs.has('agy-swarm-workbench'), true)
-  const launcherReg = [...wbFixture.registrations].find(r => r.options.name === 'conversation.session.header.actions')
+  // The right-sidebar tab body is the single Workbench entry: nothing is added to the session header.
+  assert.equal([...wbFixture.registrations].some(r => r.options.name === 'conversation.session.header.actions'), false)
   const tabBodyReg = [...wbFixture.registrations].find(r => r.options.name === 'sidebar.right.pane.tab')
-  assert.ok(launcherReg)
   assert.ok(tabBodyReg)
-
-  // Launcher visible on agy-acp, hidden on dsh
-  const agyLauncher = renderTree(() => launcherReg.render({
-    sessionId: 'source',
-    t: (k: string) => k,
-    useProjection: (key: string) => key === 'agyAcpRuntime' ? sourceProjection.getSnapshot() : { current: { provider: 'agy-acp', model: 'gemini-4' } },
-  }))
-  flushEffects()
-  await drain()
-  const btn = findElement(agyLauncher, el => el.type === 'button' && el.props.className === 'agy-wb-launcher')
-  assert.ok(btn)
-  ;(btn.props.onClick as () => void)()
-  assert.deepEqual(openedTabs, [{ kind: 'agy-swarm-workbench' }])
-
-  const dshLauncher = renderTree(() => launcherReg.render({
-    sessionId: 'source',
-    t: (k: string) => k,
-    useProjection: (key: string) => key === 'agyAcpRuntime' ? { locked: true, family: 'dsh' } : { current: { provider: 'deepseek', model: 'v4' } },
-  }))
-  assert.equal(findElement(dshLauncher, el => el.type === 'button'), undefined)
 
   // Tab body renders WorkbenchPanel -> fetches snapshot -> deduplicates 'conv-w1' into single node
   const renderTab = () => renderTree(() => tabBodyReg.render({

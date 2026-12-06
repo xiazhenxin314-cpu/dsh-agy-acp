@@ -376,42 +376,6 @@ export const WORKBENCH_LAYOUT_STYLES = `
   text-decoration: none;
 }
 
-.agy-wb-launcher,
-.agy-wb-launcher-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
-  background: transparent;
-  color: var(--dsw-alias-label-primary, inherit);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.agy-wb-launcher:hover,
-.agy-wb-launcher-btn:hover {
-  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.12));
-}
-
-.agy-wb-launcher-badge {
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 9.5px;
-  font-weight: 500;
-  line-height: 1;
-  color: var(--dsw-alias-state-business-primary, #4f8cff);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4f8cff) 16%, transparent);
-}
-
 html[data-agy-static="true"] .agy-tg-card,
 html[data-agy-static="true"] .agy-wb-dot {
   transition: none !important;

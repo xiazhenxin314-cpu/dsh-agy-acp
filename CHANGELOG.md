@@ -21,6 +21,7 @@ Remediates the audit findings in `审查报告/审查报告1205-1.md`; see `审�
 - **AGY effort clearing (CE-8)**: clearing `reasoningEffort` drops the cached `currentEffort` of the durable row, and `applied: live` is reported only when the live link identity matches.
 - **Session-controller hand-off**: an uninstalled driver instance passes `prompt`, `cancel`, and `selectModel` through to the host, so re-installing the plugin no longer leaves a wrapper that fails every later prompt with `Engine state is not ready`.
 - **Swarm workbench**: `AgyBrainReader` caches a snapshot until the swarm fingerprint changes (member transcripts and subagent directories included), depends only on the `SessionLookupLike`, `SwarmToolStateLike`, and `SwarmToolMetaLike` contracts, and may be supplied per turn through a getter; a truncated `plan.json` or `board.jsonl` reports `degraded` instead of failing (CE-7); `isWithinRoot` rejects an empty root and conversation entries carry the size of the resolving `lstat`.
+- **Removed** the session-header Workbench launcher (`conversation.session.header.actions`); the right-sidebar Workbench tab is the only entry.
 
 ## [0.1.0] - 2026-12-05
 

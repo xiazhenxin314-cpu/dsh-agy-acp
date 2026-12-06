@@ -45,7 +45,7 @@ export function WorkbenchPanel({
   const [viewMode, setViewMode] = useState<TasksViewMode>('graph')
   const [folded, setFolded] = useState(true)
   const [selectedNode, setSelectedNode] = useState<WorkbenchAgentNode | null>(null)
-  // One snapshot owner shared with the header launcher (single poll per session).
+  // One snapshot owner per session: a remount never starts a second poll.
   const { snapshot, loading, error, refresh } = useWorkbenchFeed(
     sessionId,
     visible && swarmEnabled && Boolean(sessionId),

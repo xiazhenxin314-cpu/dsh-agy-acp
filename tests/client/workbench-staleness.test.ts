@@ -317,52 +317,10 @@ test('panel shares one snapshot owner and never shows the previous session after
     releaseSecond?.(snapshot({ sessionId: 'sess-2', swarmTitle: 'BETA-SWARM' }))
     await flush()
     assert.match(dom.container.textContent ?? '', /BETA-SWARM/)
-  } finally {
-    net.restore()
-    dom.restore()
-  }
-})
-
-test('hidden launcher never reads the workbench; a visible one shares the poll', async () => {
-  const { WorkbenchHeaderLauncher } = loadClientModule<{ WorkbenchHeaderLauncher: (props: Record<string, unknown>) => React.ReactNode }>('src/client/features/workbench/WorkbenchLauncher.tsx')
-  const dom = installDom()
-  const net = stubFetch(() => snapshot({ subagents: [subagent()] }))
-  const engineSnapshot = {
-    family: 'agy-acp',
-    switching: false,
-    cordisSaving: false,
-    cordisError: false,
-    configSaving: false,
-    configError: false,
-    agySessionIds: new Set<string>(),
-    imageGenPluginEnabled: false,
-    telemetryPluginEnabled: true,
-    swarmPluginEnabled: true,
-    forwardWorkspaceInstructions: false,
-    status: { submodules: { swarmPluginEnabled: true } },
-  }
-  const engine = { subscribe: () => () => {}, getSnapshot: () => engineSnapshot }
-  const t = (key: string) => key
-  const propsFor = (family: 'dsh' | 'agy-acp') => ({
-    sessionId: 'sess-1',
-    t,
-    useProjection: (key: string) => key === 'agyAcpRuntime'
-      ? { locked: true, family }
-      : { next: { provider: family, model: 'm' } },
-  })
-  try {
-    dom.mount(React.createElement(WorkbenchHeaderLauncher, { props: propsFor('dsh'), engine, onOpen: () => {} }))
-    await flush()
-    assert.equal(net.calls.length, 0, 'a hidden launcher must not poll the host route')
-
-    dom.mount(React.createElement(WorkbenchHeaderLauncher, { props: propsFor('agy-acp'), engine, onOpen: () => {} }))
-    await flush()
-    assert.equal(net.calls.length, 1)
-    assert.match(dom.container.textContent ?? '', /1/, 'badge shows the active subagent count')
-  } finally {
-    net.restore()
-    dom.restore()
-  }
+} finally {
+  net.restore()
+  dom.restore()
+}
 })
 
 test('a superseded workbench response never overwrites the newer snapshot', async () => {

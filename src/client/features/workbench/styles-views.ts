@@ -1,4 +1,4 @@
-/** Workbench transcript drawer, swarm board, and launcher styles. */
+/** Workbench transcript drawer and swarm board styles. */
 export const WORKBENCH_VIEWS_STYLES = `
 .agy-wb-card-name {
   font-size: 12.5px;

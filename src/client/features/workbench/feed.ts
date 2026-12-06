@@ -1,10 +1,10 @@
 /**
- * One polling owner per session for the workbench snapshot.
- *
- * The right-sidebar panel and the header launcher both read this store, so a
- * session with both surfaces mounted issues a single `/workbench` poll instead
- * of two competing poll loops (the route reads brain state synchronously).
- * Consumers only demand polling while their surface is visible; the last
+* One polling owner per session for the workbench snapshot.
+*
+ * Every workbench surface of one session shares this store, so a remount or a
+ * second mounted panel issues a single `/workbench` poll instead of two
+ * competing poll loops (the route reads brain state synchronously).
+* Consumers only demand polling while their surface is visible; the last
  * subscriber unmount drops the entry.
  *
  * @module client/features/workbench/feed

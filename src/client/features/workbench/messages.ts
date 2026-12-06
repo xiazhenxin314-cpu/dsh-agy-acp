@@ -1,9 +1,6 @@
 export const WORKBENCH_MESSAGES_EN = {
   'workbench.tabTitle': 'Antigravity Workbench',
   'workbench.guideDesc': 'Inspect Antigravity subagents, Swarm plan, board messages, and transcripts.',
-  'workbench.launcherLabel': 'Open Antigravity Workbench',
-  'workbench.launcherShort': 'Workbench',
-  'workbench.launcherActive': 'Antigravity Workbench: {count} active',
   'workbench.tabTree': 'Tree & Overview',
   'workbench.tabBoard': 'Board',
   'workbench.tabMembers': 'Members',
@@ -75,9 +72,6 @@ export const WORKBENCH_MESSAGES_EN = {
 export const WORKBENCH_MESSAGES_ZH = {
   'workbench.tabTitle': 'Antigravity 任务台',
   'workbench.guideDesc': '查看 Antigravity 子代理树状进度、Swarm 协作公告板与子对话轨迹。',
-  'workbench.launcherLabel': '打开 Antigravity 任务台',
-  'workbench.launcherShort': '任务台',
-  'workbench.launcherActive': 'Antigravity 任务台：{count} 个运行中',
   'workbench.tabTree': '总览 / 树状图',
   'workbench.tabBoard': '公告板',
   'workbench.tabMembers': '成员与子代理',

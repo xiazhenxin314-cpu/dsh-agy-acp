@@ -1,21 +1,18 @@
 /**
- * Thin slot adapter for right-sidebar Swarm Workbench tab and header launcher.
- *
- * @module client/slots/sidebar-right/register
- */
+ * Thin slot adapter for the right-sidebar Swarm Workbench tab.
+*
+* @module client/slots/sidebar-right/register
+*/
 import type { ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import { PLUGIN_ID } from '../../../shared/constants.js'
 import type { EngineStore } from '../../features/engine-toggle/store.js'
 import type { WorkbenchTranslate } from '../../features/workbench/AgentTreeView.js'
 import { isSwarmPluginEnabled } from '../../features/workbench/WorkbenchPanel.js'
 import {
-  WorkbenchHeaderLauncher,
   WorkbenchTabBody,
   type ScopedSidebarRightContext,
-  type WorkbenchHeaderActionProps,
   type WorkbenchTabBodyProps,
-} from '../../features/workbench/WorkbenchLauncher.js'
+} from '../../features/workbench/WorkbenchTabBody.js'
 import { LOCALE_NS } from '../../messages.js'
 
 export const WORKBENCH_TAB_ID = 'agy-swarm-workbench'
@@ -26,16 +23,8 @@ export function registerWorkbenchRightSidebar(ctx: Context, engine: EngineStore)
     ? (ctx.locale.bind(LOCALE_NS) as unknown as WorkbenchTranslate)
     : ((key: string) => key)
 
-  ctx.inject(['sidebarRight', 'sidebarRightTabs'], scope => {
+  ctx.inject(['sidebarRightTabs'], scope => {
     const scopedCtx = scope as ScopedSidebarRightContext
-    const openWorkbench = (sessionId: WorkbenchHeaderActionProps['sessionId']) => {
-      const sr = scopedCtx.sidebarRight
-      if (sr.mounted.getSnapshot() !== sessionId && typeof sr.openTabIn === 'function') {
-        sr.openTabIn(sessionId, WORKBENCH_TAB_KIND)
-        return
-      }
-      sr.openTab(WORKBENCH_TAB_KIND)
-    }
 
     scopedCtx.effect(() => {
       let disposeTabType: (() => void) | undefined
@@ -65,9 +54,5 @@ export function registerWorkbenchRightSidebar(ctx: Context, engine: EngineStore)
     scopedCtx.effect(() => dynamicSlots.inject('sidebar.right.pane.tab', () => dynamicSlots.register<WorkbenchTabBodyProps>({
       name: 'sidebar.right.pane.tab', key: WORKBENCH_TAB_ID, locale: LOCALE_NS,
     }, (props) => <WorkbenchTabBody {...props} engine={engine} />)), 'agy-acp: workbench tab body')
-
-    scopedCtx.effect(() => scopedCtx.slots.inject('conversation.session.header.actions', () => scopedCtx.slots.register({
-      name: 'conversation.session.header.actions', id: `${PLUGIN_ID}/workbench-launcher`, order: 40, locale: LOCALE_NS,
-    }, (props: WorkbenchHeaderActionProps) => <WorkbenchHeaderLauncher props={props} engine={engine} onOpen={openWorkbench} />)), 'agy-acp: workbench header launcher')
   })
 }
