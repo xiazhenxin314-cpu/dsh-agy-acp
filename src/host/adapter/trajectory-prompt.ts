@@ -16,6 +16,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ContextSnapshotSection } from '@deepseek-ai/dsh-llm'
 import type { AssembleContext, AssembledContext, AssembledSection, PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { AGY_PROVIDER_ID } from '../../shared/constants.js'
@@ -108,6 +109,10 @@ function capturedFallbackSections(agentId: string, memoryEnabled: boolean): Asse
 export interface AcpSystemPromptAssembly {
   /** Exact text forwarded to the agent; empty when nothing is forwarded. */
   readonly append: string
+  /** Ordered forwarded system-prompt sections matching `append` verbatim. */
+  readonly sections: readonly AssembledSection[]
+  /** Filtered runtime-context sections rendered for `<system-reminder>` snapshots. */
+  readonly renderedContexts: readonly ContextSnapshotSection[]
   /** Runtime-context names whose text reaches the agent, in snapshot order. */
   readonly forwardedContexts: readonly string[]
   /** Forwarded prompt-section names, in send order. */
@@ -158,12 +163,17 @@ export async function assembleAcpSystemPrompt(
 
   const rawSections = assembly?.sections ?? capturedFallbackSections(agentId, memoryEnabled)
   const rawContexts = assembly?.contexts ?? []
-  const forwardedTools = mcpCatalog.describeForAgent(agent, agentId)
+  const forwardedTools = typeof mcpCatalog?.describeForAgent === 'function'
+    ? mcpCatalog.describeForAgent(agent, agentId)
+    : []
+  const imageGenGuidance = typeof mcpCatalog?.getImageGenGuidance === 'function'
+    ? mcpCatalog.getImageGenGuidance(agentId, forwardedTools)
+    : null
   const sections = filterAntigravityTrajectorySections(
     rawSections,
     forwardedTools,
     memoryEnabled,
-    mcpCatalog.getImageGenGuidance(agentId, forwardedTools),
+    imageGenGuidance,
   )
   const contexts = filterAntigravityRuntimeContexts(rawContexts, isImageGenPluginEnabled())
   const presented: PromptAssembly = {
@@ -174,9 +184,12 @@ export async function assembleAcpSystemPrompt(
     systemUpdates: () => [],
   }
 
+  const renderedContexts = renderContextSections(presented)
   return {
     append: renderPrompt(presented),
-    forwardedContexts: renderContextSections(presented).map((section) => section.name),
+    sections,
+    renderedContexts,
+    forwardedContexts: renderedContexts.map((section) => section.name),
     sectionNames: sections.map((section) => section.name),
   }
 }

@@ -45,7 +45,7 @@ test('acceptance follows durable admission, not ACP completion; Stop owns cancel
     const retrySignal = new AbortController().signal
     assert.deepEqual(await driver.admitPrompt(agent as never, req as never, retrySignal), { accepted: true })
     await assert.rejects(driver.admitPrompt(agent as never, { ...req, requestId: 'next' } as never, retrySignal), /not available/)
-    assert.equal(session.snapshotEvents().filter(event => event.type === 'user/message').length, 1)
+    assert.equal(session.snapshotEvents().filter(event => event.type === 'user/message' && event.data.source.kind === 'user').length, 1)
     assert.equal(driver.cancelSession(id), true)
     assert.equal(connectSignal.aborted, true)
     await agent.whenIdle()

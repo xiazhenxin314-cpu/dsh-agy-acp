@@ -2,7 +2,7 @@
 import type { ContentBlock as AcpContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { ContentBlock as DshContentBlock, RequestMessage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock as DshContentBlock, RequestMessage, UserMessage } from '@deepseek-ai/dsh-llm'
 import { buildAcpPromptForTurn } from '../adapter/compaction-guard.js'
 import type { AcpAgentLink } from '../acp/agent-link.js'
 import type { AcpSessionRecord, AcpSessionStore } from '../acp/session-store.js'
@@ -16,6 +16,7 @@ import { getOptionalService } from '../service-lookup.js'
 export interface PreparedUserPrompt {
   readonly userMessageContent: DshContentBlock[]
   readonly latestAcpBlocks: AcpContentBlock[]
+  readonly contextMessages?: readonly UserMessage[]
 }
 
 /** The slice of the `workingDirectory` service this plugin needs. */
@@ -52,6 +53,19 @@ export function resolveLiveCwd(ctx: Context, agent: Agent): string {
   throw new Error('dsh-agy-acp: the session has no recorded working directory; an ACP session cannot be opened.')
 }
 
+function extractContextMessageBlocks(messages: readonly UserMessage[] | undefined): AcpContentBlock[] {
+  if (!messages || messages.length === 0) return []
+  const out: AcpContentBlock[] = []
+  for (const msg of messages) {
+    for (const block of msg.content) {
+      if (block.type === 'text' && block.text.length > 0) {
+        out.push({ type: 'text', text: block.text })
+      }
+    }
+  }
+  return out
+}
+
 export function buildDriverPromptBlocks(
   agent: Agent,
   prepared: PreparedUserPrompt,
@@ -60,23 +74,35 @@ export function buildDriverPromptBlocks(
   forwardWorkspaceInstructions: boolean,
 ): { blocks: AcpContentBlock[]; nextSyncedCount: number } {
   const sessionLike = agent.session as unknown as { deriveMessages?: () => readonly RequestMessage[] }
+  const contextBlocks = extractContextMessageBlocks(prepared.contextMessages)
   if (typeof sessionLike.deriveMessages === 'function') {
     const derived = sessionLike.deriveMessages()
     const { blocks, nextSyncedCount } = buildAcpPromptForTurn(derived, prevSyncedCount, isFreshAcpSession, {
       forwardWorkspaceInstructions,
     })
     if (prepared.latestAcpBlocks.length > 0) {
-      const syncPrefix = isFreshAcpSession && derived.length > 1 && blocks[0]?.type === 'text'
-        && blocks[0].text.startsWith('<session_context_sync>')
-        ? [blocks[0]]
-        : []
-      return { blocks: [...syncPrefix, ...prepared.latestAcpBlocks], nextSyncedCount }
+      const currentTurnMessages = 1 + (prepared.contextMessages?.length ?? 0)
+      const priorDerived = derived.slice(0, Math.max(0, derived.length - currentTurnMessages))
+      let syncPrefix: AcpContentBlock[] = []
+      if (isFreshAcpSession && priorDerived.length > 0) {
+        const probe = buildAcpPromptForTurn(
+          [...priorDerived, { role: 'user', content: [{ type: 'text', text: '__current__' }] } as RequestMessage],
+          0,
+          true,
+          { forwardWorkspaceInstructions },
+        )
+        if (probe.blocks[0]?.type === 'text' && probe.blocks[0].text.startsWith('<session_context_sync>')) {
+          syncPrefix = [probe.blocks[0]]
+        }
+      }
+      return { blocks: [...syncPrefix, ...prepared.latestAcpBlocks, ...contextBlocks], nextSyncedCount }
     }
     return { blocks, nextSyncedCount }
   }
+  const base = prepared.latestAcpBlocks.length > 0 ? prepared.latestAcpBlocks : [{ type: 'text' as const, text: 'Continue.' }]
   return {
-    blocks: prepared.latestAcpBlocks.length > 0 ? prepared.latestAcpBlocks : [{ type: 'text', text: 'Continue.' }],
-    nextSyncedCount: prevSyncedCount + 1,
+    blocks: [...base, ...contextBlocks],
+    nextSyncedCount: prevSyncedCount + 1 + (prepared.contextMessages?.length ?? 0),
   }
 }
 

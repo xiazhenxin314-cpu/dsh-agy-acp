@@ -41,6 +41,7 @@ import {
   unsettledWatermark,
   type AcpSessionOpenResult,
 } from './driver-helpers.js'
+import { buildAcpTurnPreamble } from './driver-prompt-recording.js'
 import { createAcpTurnRecorder, type SessionAppendLike } from './driver-stream.js'
 
 export interface AcpAgentDriverDeps {
@@ -237,6 +238,19 @@ export class AcpAgentDriver {
     let opened: AcpSessionOpenResult | undefined
     let linkIdentity: string | undefined
     let saved: ReturnType<AcpSessionStore['get']>
+    const forwardWorkspaceInstructions = this.deps.config.forwardWorkspaceInstructions?.get?.() ?? true
+    const promptAssembly: AcpSystemPromptAssembly = await assembleAcpSystemPrompt(
+      this.deps.ctx, agent, signal, this.deps.mcpCatalog, this.deps.config,
+    )
+    const turnPreamble = buildAcpTurnPreamble({
+      session: agent.session,
+      turn: turnNumber,
+      cwd,
+      userMessage: prepared.message,
+      promptAssembly,
+      forwardWorkspaceInstructions,
+    })
+
     const recorder = createAcpTurnRecorder({
       ctx: this.deps.ctx,
       agent,
@@ -249,7 +263,7 @@ export class AcpAgentDriver {
       brainReader: this.deps.brainReader,
       getAcpSessionId: () => acpSessionId,
     })
-    recorder.startTurn(prepared.message)
+    recorder.startTurn(prepared.message, turnPreamble)
     onAccepted()
 
     const startedAt = Date.now()
@@ -259,7 +273,6 @@ export class AcpAgentDriver {
       const link = await this.deps.pool.ensureLink(signal)
       linkIdentity = link.identity
       saved = this.deps.sessionStore.get(sessionId)
-      const promptAssembly: AcpSystemPromptAssembly = await assembleAcpSystemPrompt(this.deps.ctx, agent, signal, this.deps.mcpCatalog, this.deps.config)
       opened = await openOrReuseAcpSession({
         link,
         sessionId,
@@ -292,10 +305,14 @@ export class AcpAgentDriver {
 
       const { blocks: acpPrompt, nextSyncedCount } = buildDriverPromptBlocks(
         agent,
-        { userMessageContent: [...prepared.message.content], latestAcpBlocks: prepared.latestAcpBlocks },
+        {
+          userMessageContent: [...prepared.message.content],
+          latestAcpBlocks: prepared.latestAcpBlocks,
+          contextMessages: turnPreamble.contextMessages,
+        },
         opened.isFreshAcpSession,
         opened.isFreshAcpSession ? 0 : (saved?.syncedMessageCount ?? 0),
-        this.deps.config.forwardWorkspaceInstructions?.get?.() ?? true,
+        forwardWorkspaceInstructions,
       )
 
       recordForwardedPrompt(this.deps.ctx, agent.session, {

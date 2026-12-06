@@ -11,7 +11,7 @@
 import type { PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type { SystemMessage, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { MergedAcpToolState } from '../acp/tool-mapper.js'
 import type { AgyBrainReader } from '../workbench/brain-reader.js'
 import type { AdvertisedToolCall } from './stream-attempt.js'
@@ -43,12 +43,18 @@ export interface AcpTurnRecorderOptions {
 /** Optional context for completeTurn: caller abort state and prompt dispatch time. */
 export interface AcpTurnCompletion { readonly aborted?: boolean; readonly startedAt?: number }
 
+/** Optional system prompt and `<system-reminder>` context messages committed with step 1. */
+export interface AcpTurnStartPreamble {
+  readonly systemMessage?: SystemMessage
+  readonly contextMessages?: readonly UserMessage[]
+}
+
 /** The one cohesive recorder surface the ACP driver drives. */
 export interface AcpTurnRecorder {
   /** Current DSH step number (diagnostics). */
   readonly step: number
-  /** Append turn/start, step/start, then the prepared user message in canonical order. */
-  startTurn(message: UserMessage): void
+  /** Append turn/start, step/start, optional system/message, user/message, and context reminders. */
+  startTurn(message: UserMessage, preamble?: AcpTurnStartPreamble): void
   /** Route one ACP session update into native V4 session events. */
   handleUpdate(update: SessionUpdate): void
   /** Close the turn after `prompt()` resolved, mapping its stop reason. */

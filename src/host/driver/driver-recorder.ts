@@ -56,6 +56,7 @@ import {
   type AcpTurnCompletion,
   type AcpTurnRecorder,
   type AcpTurnRecorderOptions,
+  type AcpTurnStartPreamble,
   type SessionAppendLike,
 } from './driver-recorder-types.js'
 import { AcpStreamAttempt } from './stream-attempt.js'
@@ -469,7 +470,7 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     closeStep,
   })
 
-  const startTurn = (message: UserMessage): void => {
+  const startTurn = (message: UserMessage, preamble?: AcpTurnStartPreamble): void => {
     if (started || ended) return
     started = true
     turnStartedAt = Date.now()
@@ -477,11 +478,11 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
       appendEvent('turn/start', { turn })
       turnCommitted = true
       openStep()
+      if (preamble?.systemMessage) appendEvent('system/message', { turn, step, message: preamble.systemMessage }, 'append')
       appendEvent('user/message', message, 'append')
+      for (const ctxMsg of preamble?.contextMessages ?? []) appendEvent('user/message', ctxMsg, 'append')
       startAttempt()
     } catch (error: unknown) {
-      // A turn that never committed durably is nothing to close or remember; one that
-      // did follows the same valid-close-or-leave-open rule as every other failure path.
       ended = true
       const failure = appendFailure
       if (failure === undefined) throw error
@@ -490,11 +491,5 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     }
   }
 
-  return {
-    get step(): number { return step },
-    startTurn,
-    handleUpdate,
-    completeTurn,
-    failTurn,
-  }
+  return { get step() { return step }, startTurn, handleUpdate, completeTurn, failTurn }
 }
