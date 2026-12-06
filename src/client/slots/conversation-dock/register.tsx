@@ -1,25 +1,26 @@
 /**
  * Thin slot adapter for `conversation.composer.dock`.
  *
+ * Activity (`activity`) and token usage (`usage`) pills are owned directly by
+ * native DSH (`sessionStats` and `tokenUsage` projections fed by our V4 events);
+ * this plugin registers only the exact ACP `usage_update` context occupancy ring.
+ *
  * @module client/slots/conversation-dock/register
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { PLUGIN_ID } from '../../../shared/constants.js'
 import type { EngineStore } from '../../features/engine-toggle/store.js'
-import { createDockSlotComponents } from '../../features/telemetry/DockSlotViews.js'
+import { AgyContextDock } from '../../features/telemetry/DockSlotViews.js'
 import { LOCALE_NS } from '../../messages.js'
 
 export function registerConversationDockSlot(ctx: Context, engine: EngineStore): void {
-  const { AgyOrNativeActivity, AgyOrNativeUsage, AgyContextDock } = createDockSlotComponents(ctx)
-
   ctx.effect(() => {
-    let disposeInjects: Array<() => void> = []
+    let disposeDock: (() => void) | undefined
     let mounted = false
 
-    const disposeSlots = () => {
-      for (const dispose of disposeInjects.splice(0).reverse()) {
-        try { dispose() } catch { /* ignore disposal failures */ }
-      }
+    const disposeSlot = () => {
+      try { disposeDock?.() } catch { /* ignore disposal failures */ }
+      disposeDock = undefined
       mounted = false
     }
 
@@ -29,22 +30,18 @@ export function registerConversationDockSlot(ctx: Context, engine: EngineStore):
         mounted = true
         const dDock = ctx.slots.inject('conversation.composer.dock', function* () {
           if (!engine.getSnapshot().telemetryPluginEnabled) return
-          for (const entry of [
-            { id: 'activity', order: 0, priority: -1, comp: AgyOrNativeActivity },
-            { id: 'usage', order: 1, priority: -1, comp: AgyOrNativeUsage },
-            { id: `${PLUGIN_ID}/context`, order: 2, priority: 0, comp: AgyContextDock },
-          ] as const) {
-            try {
-              yield ctx.slots.register({ name: 'conversation.composer.dock', id: entry.id, order: entry.order, priority: entry.priority, locale: LOCALE_NS }, entry.comp)
-            } catch (error) {
-              ctx.get?.('logger')?.warn?.(`agy-acp: telemetry dock slot ${entry.id} skipped: ${String(error)}`)
-            }
+          try {
+            yield ctx.slots.register(
+              { name: 'conversation.composer.dock', id: `${PLUGIN_ID}/context`, order: 2, priority: 0, locale: LOCALE_NS },
+              AgyContextDock,
+            )
+          } catch (error) {
+            ctx.get?.('logger')?.warn?.(`agy-acp: telemetry context dock skipped: ${String(error)}`)
           }
         })
-        if (typeof dDock === 'function') disposeInjects.push(dDock)
-
+        if (typeof dDock === 'function') disposeDock = dDock
       } else if (!enabled && mounted) {
-        disposeSlots()
+        disposeSlot()
       }
     }
 
@@ -52,7 +49,7 @@ export function registerConversationDockSlot(ctx: Context, engine: EngineStore):
     sync()
     return () => {
       unsubscribe()
-      disposeSlots()
+      disposeSlot()
     }
-  }, 'agy-acp: telemetry dock slots')
+  }, 'agy-acp: telemetry context dock slot')
 }

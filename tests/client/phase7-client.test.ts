@@ -116,7 +116,7 @@ function makeSubmoduleStatus(overrides: Record<string, unknown> = {}) {
   }
 }
 
-test('composer telemetry is optional and never registers a duplicate turn-tail badge', async t => {
+test('composer telemetry registers only the exact ACP context ring and leaves native activity/usage/turnTail untouched', async t => {
   const { load, renderTree } = createStatefulHarness()
 
   // 1. telemetryPluginEnabled = false -> ZERO telemetry slots registered
@@ -127,7 +127,7 @@ test('composer telemetry is optional and never registers a duplicate turn-tail b
   assert.equal([...offFixture.registrations].some(r => r.options.name === 'conversation.composer.dock'), false)
   assert.equal([...offFixture.registrations].some(r => r.options.name === 'conversation.chat.turnTail'), false)
 
-  // 2. telemetryPluginEnabled = true -> registers activity, usage and context only
+  // 2. telemetryPluginEnabled = true -> registers ONLY context ring, leaving native DSH activity & usage intact
   const { list, services, sourceProjection, defaultModel } = createNavigation(true)
   sourceProjection.set({ locked: true, family: 'agy-acp', cordisEnabled: false })
   defaultModel.set({ next: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' } })
@@ -150,38 +150,22 @@ test('composer telemetry is optional and never registers a duplicate turn-tail b
     lastUpdatedAt: Date.now(),
   }
 
-  let nativeActivityCalls = 0
   const onFixture = createFixture(
     services,
     makeSubmoduleStatus({ telemetryPluginEnabled: true }),
   )
   t.after(onFixture.stop)
-  // Simulate native DSH composer dock entries for non-agy-acp delegation
-  ;(onFixture.context.slots as any).entries = (key: string) => {
-    if (key !== 'conversation.composer.dock') return []
-    return [{
-      options: { id: 'activity', priority: 0 },
-      component: () => {
-        nativeActivityCalls += 1
-        return { type: 'span', props: { className: 'native-activity', children: 'native-act' } }
-      },
-    }]
-  }
 
   load(onFixture.globals).apply(onFixture.context)
   await drain()
 
   const dockRegs = [...onFixture.registrations].filter(r => r.options.name === 'conversation.composer.dock')
-  assert.deepEqual(dockRegs.map(r => r.options.id), ['activity', 'usage', '@xiaoxia/dsh-agy-acp/context'])
+  assert.deepEqual(dockRegs.map(r => r.options.id), ['@xiaoxia/dsh-agy-acp/context'])
   assert.equal([...onFixture.registrations].some(r => r.options.name === 'conversation.chat.turnTail'), false)
 
   const agyProps = {
     sessionId: 'source',
     t: (k: string, params?: Record<string, unknown>) => {
-      if (k === 'telemetry.cacheHitLabel') return `${params?.percent}% cached`
-      if (k === 'telemetry.tpsValue') return `${params?.tps} tok/s`
-      if (k === 'telemetry.tokenCount') return `${params?.count} tokens`
-      if (k === 'telemetry.counts') return `${params?.turns}t/${params?.steps}s`
       if (k === 'telemetry.contextShort') return `${params?.percent}%`
       return k
     },
@@ -194,22 +178,11 @@ test('composer telemetry is optional and never registers a duplicate turn-tail b
     },
   }
 
-  const activityEl = dockRegs[0]!.render(agyProps)
-  const activityTree = renderTree(() => activityEl)
-  assert.match(collectText(activityTree), /250 tok\/s/)
-
-  // 9995 / 10000 MUST NOT round up to fake 100%!
-  const usageTree = renderTree(() => dockRegs[1]!.render(agyProps))
-  const usageText = collectText(usageTree)
-  assert.match(usageText, /10\.5K tokens/)
-  assert.match(usageText, /99\.95% cached/)
-  assert.equal(usageText.includes('100% cached'), false)
-
-  // Context ring from real usage_update
-  const ctxTree = renderTree(() => dockRegs[2]!.render(agyProps))
+  // Context ring from real ACP usage_update on AGY session
+  const ctxTree = renderTree(() => dockRegs[0]!.render(agyProps))
   assert.match(collectText(ctxTree), /20%/)
 
-  // Non-agy-acp session delegates back to native activity entry
+  // Non-agy-acp session renders nothing so native DSH ContextMeter stays sole owner
   const dshTree = renderTree(() => dockRegs[0]!.render({
     ...agyProps,
     useProjection: (key: string) => {
@@ -218,8 +191,7 @@ test('composer telemetry is optional and never registers a duplicate turn-tail b
       return undefined
     },
   }))
-  assert.equal(nativeActivityCalls, 1)
-  assert.match(collectText(dshTree), /native-act/)
+  assert.equal(dshTree, null)
   void list
 })
 

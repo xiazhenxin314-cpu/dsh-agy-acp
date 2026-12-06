@@ -326,7 +326,7 @@ html[data-agy-engine="agy-acp"] [data-slot="conversation.input.model"] {
   z-index: 1;
   padding: 4px 7px 2px;
   border-radius: var(--dsw-radius-md, 8px);
-  background: var(--dsw-alias-menu-group-header-fill, transparent);
+  background: transparent;
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
   line-height: 16px;

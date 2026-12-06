@@ -8,22 +8,10 @@ import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/clien
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { API_PREFIX } from '../../../shared/constants.js'
 import type { AgyTelemetryProjectionView } from '../../../shared/contracts.js'
-import type { AgyTranslate } from '../../messages.js'
-import {
-  billedInputTokens,
-  computeContextOccupancy,
-  formatCacheHitPercent,
-  formatCompactTokens,
-  formatDuration,
-  formatExactTokens,
-  formatTokensPerSecond,
-  pickTelemetry,
-} from './format.js'
+import { pickTelemetry } from './format.js'
 
 const LIVE_POLL_INTERVAL_MS = 1_500
 const HOVER_CLOSE_DELAY_MS = 120
-const CONTEXT_RING_RADIUS = 5.5
-const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS
 
 interface LiveTelemetryEntry {
   snapshot: AgyTelemetryProjectionView | undefined
@@ -168,26 +156,6 @@ export function useAgyTelemetry(
   }, [key, running])
 
   return pickTelemetry(projected, live)
-}
-
-export function GaugeIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M2.8 11.5A6 6 0 1 1 13.2 11.5" />
-      <path d="M8 8.5L10.9 5.6" />
-      <circle cx="8" cy="8.8" r="1" fill="currentColor" stroke="none" />
-    </svg>
-  )
-}
-
-export function DatabaseIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <ellipse cx="8" cy="3.8" rx="4.8" ry="1.8" />
-      <path d="M3.2 3.8v4.2c0 1 2.15 1.8 4.8 1.8s4.8-.8 4.8-1.8V3.8" />
-      <path d="M3.2 8v4.2c0 1 2.15 1.8 4.8 1.8s4.8-.8 4.8-1.8V8" />
-    </svg>
-  )
 }
 
 export interface PopoverCoordinates {
