@@ -135,8 +135,6 @@ export function HeroAsciiStarfield({
       })
     }
 
-    resize()
-
     const tilePx = atlas.tilePx
     const tileCss = atlas.tileCss
     const halfTile = tileCss * 0.5
@@ -215,6 +213,9 @@ export function HeroAsciiStarfield({
       hostEl.addEventListener('pointerleave', onPointerLeave, { passive: true })
     }
 
+    // The first sizing must run after `tick` exists: `resize()` may call
+    // `startLoop()`, and a hoisted early call would hit the temporal dead zone.
+    resize()
     startLoop()
 
     return () => {
