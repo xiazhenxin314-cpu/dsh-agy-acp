@@ -50,4 +50,12 @@
 - 最终私有 Chrome 验收 PASS：0-GPU 起点 0 Canvas，恢复 GPU 后 4 Canvas；宿主文本/DOM 变异后文案回到目标值，页内任务心跳继续；关闭动效后 Canvas=0，400ms 稳定窗口应用 rAF 计数 109→109（增量 0），任务心跳 79→83。
 - 看门狗只管理一次性私有 Chrome 进程组，不触碰共享 Playwright 或在线实例。初期脚本/引导遮罩校准失败没有记成产品通过；以最终构建的 PASS 结果为准。
 - 分步提交：`1da2efb fix(hero)`、`435d79a fix(engine)`；审查与验收记录单独提交，避免混入功能补丁。
+
+## 实际部署记录（2026-12-07 15:08–15:22）
+- 主仓从 `ad774d5` 快进合入 `011f33d`；`verify:plugin` 0 错误，`build` 重建 host 与 client（`lib/client.js` 352.88 kB），`verify` 144 源文件 0 错误。
+- 3182：按用户要求完整卸载 AGY（依赖已清零）；认证访问两个插件接口均返回 404，说明宿主已卸载、无需重启；未改动任何会话日志与数据，未重启该实例。node_modules 中留有历史 `link:` 孤儿软链，不参与加载。
+- 3181：备份 profile 后安装同一产物；`/api/agy-acp/status` 与主题接口均为 200，8 个 AGY 模型。
+- 3181 实测：新建会话切 AGY，POST 200 且 1500ms 后开关仍保持开启；再点新会话复用同一 AGY 空白会话并保持 AGY；0-GPU 开→关切换 `data-agy-static` true/false，Canvas 4→0→4，全程页面响应；Console 0 错误。
+- 3181 服务未重启（MainPID 与启动时间不变），client 产物为本次构建。
+- 未提供 `plugin_manager` 的 `application` 回执；激活证据为接口 200、槽位渲染与真实交互，关闭前请保持该限制说明。
 - 未合并、未推送、未恢复任何在线实例的 AGY 插件；普通共享 lib 保持原样。
