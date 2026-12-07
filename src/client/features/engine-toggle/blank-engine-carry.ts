@@ -41,23 +41,34 @@ export interface BlankEngineCarry {
   dispose(): void
 }
 
-export function createBlankEngineCarry(run: (sessionId: SessionId) => void): BlankEngineCarry {
+export function createBlankEngineCarry(
+  run: (sessionId: SessionId) => Promise<void> | void,
+  onSettled?: () => void,
+): BlankEngineCarry {
   let pending: SessionId | undefined
   const attempted = new Set<SessionId>()
+  const activeCarries = new Set<SessionId>()
   let disposed = false
   return {
     clear() { pending = undefined },
     remember(before, nextSessionId, blank, inFlight) {
-      pending = !disposed && before.family === AGY_PROVIDER_ID
-        && before.sessionId !== nextSessionId && blank
-        && !before.switching && inFlight === 0
-        ? nextSessionId : undefined
+      if (disposed || !blank || before.sessionId === nextSessionId) {
+        pending = undefined
+        return
+      }
+      const fromCarry = before.sessionId !== undefined
+        && (pending === before.sessionId || activeCarries.has(before.sessionId))
+      const fromAgy = before.family === AGY_PROVIDER_ID && !before.switching && inFlight === 0
+      pending = fromCarry || fromAgy ? nextSessionId : undefined
     },
     decide(sessionId, runtime, snapshot, inFlight, nextFamily) {
       if (disposed || pending !== sessionId) return
       const drop = () => { pending = undefined }
-      // A switch already owns the transition; never add a second one.
-      if (snapshot.switching || inFlight > 0) return drop()
+      // A carry already in flight will wake us once it settles; only drop for non-carry switches.
+      if (snapshot.switching || inFlight > 0) {
+        if (activeCarries.size > 0) return
+        return drop()
+      }
       // Without the first projection snapshot, "no engine hint" is unknown.
       if (runtime === undefined) return
       // Any engine hint, a locked blank, or an already-AGY route is authoritative.
@@ -69,8 +80,20 @@ export function createBlankEngineCarry(run: (sessionId: SessionId) => void): Bla
       if (status.agyInstalled !== true || (status.availableAgyModels?.length ?? 0) === 0) return drop()
       pending = undefined
       attempted.add(sessionId)
-      run(sessionId)
+      activeCarries.add(sessionId)
+      const finish = () => {
+        activeCarries.delete(sessionId)
+        if (!disposed && pending !== undefined) onSettled?.()
+      }
+      let result: Promise<void> | void
+      try {
+        result = run(sessionId)
+      } catch {
+        finish()
+        return
+      }
+      Promise.resolve(result).then(finish, finish)
     },
-    dispose() { disposed = true; pending = undefined },
+    dispose() { disposed = true; pending = undefined; activeCarries.clear() },
   }
 }

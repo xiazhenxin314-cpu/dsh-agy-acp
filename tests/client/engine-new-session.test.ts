@@ -44,8 +44,17 @@ function loadModule(relPath: string): any {
 const { createEngineStore } = loadModule('src/client/features/engine-toggle/store.ts') as {
   createEngineStore: (ctx: unknown) => {
     getSnapshot: () => Record<string, any>
-    viewOf: (sessionId: string) => { family: string }
+    viewOf: (sessionId: string) => {
+      family: string
+      model?: string
+      reasoningEffort?: string
+      optimistic: boolean
+      source: string
+    }
     switchEngine: (sessionId: string) => Promise<void>
+    selectAgyModel: (sessionId: string, model: string, reasoningEffort?: string) => Promise<boolean>
+    patchAuthStatus: (authStatus: Record<string, unknown>) => void
+    refreshStatus: () => Promise<unknown>
   }
 }
 
@@ -78,8 +87,13 @@ interface FixtureOptions {
   statusResponse?: Record<string, unknown>
   modelNext?: Record<string, unknown> | null
   deferStatus?: boolean
-  engineReply?: () => { ok: boolean; status: number; json: () => Promise<unknown> }
+  engineReply?: (body?: string) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }> | { ok: boolean; status: number; json: () => Promise<unknown> }
   startMain?: string
+  directory?: {
+    store: { getSnapshot: () => Record<string, unknown>; subscribe: (fn: () => void) => () => void }
+    load?: () => Promise<unknown>
+    select?: () => Promise<unknown>
+  }
 }
 
 function createEngineFixture(options: FixtureOptions = {}) {
@@ -99,7 +113,7 @@ function createEngineFixture(options: FixtureOptions = {}) {
           key === 'modelSelection' ? model : id === sourceId ? sourceProjection : blankProjection } },
       }),
     },
-    modelDirectories: { directoryFor: () => ({
+    modelDirectories: { directoryFor: () => options.directory ?? ({
       store: { getSnapshot: () => ({}), subscribe: () => () => {} },
       select: async () => ({}),
     }) },
@@ -111,13 +125,13 @@ function createEngineFixture(options: FixtureOptions = {}) {
   }
   let releaseStatus: (() => void) | undefined
   const statusGate = options.deferStatus ? new Promise<void>((resolve) => { releaseStatus = resolve }) : undefined
-  const fixture = createFixture(services, statusResponse, async (path: string) => {
+  const fixture = createFixture(services, statusResponse, async (path: string, init) => {
     if (path === '/api/agy-acp/status') {
       if (statusGate) await statusGate
       return { ok: true, status: 200, json: async () => statusResponse }
     }
     if (path === '/api/agy-acp/session-engine') {
-      return options.engineReply?.() ?? { ok: true, status: 200, json: async () => ({ ok: true, model: 'gemini' }) }
+      return options.engineReply?.(init.body) ?? { ok: true, status: 200, json: async () => ({ ok: true, model: 'gemini' }) }
     }
     return { ok: false, status: 404, json: async () => ({}) }
   })
@@ -287,4 +301,278 @@ test('an empty AGY model list declines the carry without an error', async (t) =>
   assert.equal(h.posts().length, 0)
   assert.equal(h.engine.viewOf('blank-old').family, 'dsh')
   assert.equal(h.engine.getSnapshot().error, undefined)
+})
+
+test('switching from AGY to DSH triggers directory.load() when groups is undefined', async (t) => {
+  let loadCalls = 0
+  let dirSnap: Record<string, unknown> = { status: 'loading' }
+  const h = createEngineFixture({
+    sourceProjection: { ...FREE_RUNTIME, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini' },
+    statusResponse: { ...BASE_STATUS, defaultDshSelection: null },
+    directory: {
+      store: { getSnapshot: () => dirSnap, subscribe: () => () => {} },
+      load: async () => {
+        loadCalls += 1
+        dirSnap = {
+          status: 'ready',
+          groups: [{ id: 'deepseek', models: [{ id: 'deepseek-chat' }] }],
+        }
+      },
+    },
+    engineReply: () => ({ ok: true, status: 200, json: async () => ({ ok: true, model: 'deepseek-chat' }) }),
+  })
+  t.after(() => { h.fixture.stop(); h.restore() })
+  await h.ready()
+  await h.engine.switchEngine('agy-old')
+  assert.equal(loadCalls, 1, 'undefined groups triggers directory.load()')
+  assert.equal(h.posts().length, 1)
+  assert.deepEqual(JSON.parse(h.posts()[0]!.body ?? '{}'), {
+    sessionId: 'agy-old', engine: 'dsh', provider: 'deepseek', model: 'deepseek-chat',
+  })
+})
+
+test('optimisticSession releases on normalized POST reply, deferred apply, and subsequent projection change', async (t) => {
+  let replyPayload: Record<string, unknown> = { ok: true, model: 'gemini', reasoningEffort: 'high' }
+  const h = createEngineFixture({
+    sourceProjection: { ...FREE_RUNTIME, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini', reasoningEffort: 'high' },
+    engineReply: () => ({ ok: true, status: 200, json: async () => replyPayload }),
+  })
+  t.after(() => { h.fixture.stop(); h.restore() })
+  await h.ready()
+
+  // 1. Host normalizes back to current projection -> optimisticSession clears immediately.
+  const ok1 = await h.engine.selectAgyModel('agy-old', 'gemini-alias', 'xhigh')
+  assert.equal(ok1, true)
+  assert.equal(h.engine.getSnapshot().optimistic, undefined)
+  assert.equal(h.engine.viewOf('agy-old').optimistic, false)
+  assert.equal(h.engine.viewOf('agy-old').model, 'gemini')
+  assert.equal(h.engine.viewOf('agy-old').reasoningEffort, 'high')
+
+  // 2. Host returns applied: 'deferred' -> optimisticSession clears immediately.
+  replyPayload = { ok: true, model: 'claude-opus', reasoningEffort: 'medium', applied: 'deferred' }
+  const ok2 = await h.engine.selectAgyModel('agy-old', 'claude-opus', 'medium')
+  assert.equal(ok2, true)
+  assert.equal(h.engine.getSnapshot().optimistic, undefined)
+  assert.equal(h.engine.viewOf('agy-old').optimistic, false)
+
+  // 3. Host returns normalized model/effort, then pushes a new projection with different values -> overlay releases.
+  replyPayload = { ok: true, model: 'claude-opus', reasoningEffort: 'medium' }
+  const ok3 = await h.engine.selectAgyModel('agy-old', 'claude-alias', 'xhigh')
+  assert.equal(ok3, true)
+  assert.equal(h.engine.viewOf('agy-old').optimistic, true)
+  assert.equal(h.engine.viewOf('agy-old').model, 'claude-opus')
+  assert.equal(h.engine.viewOf('agy-old').reasoningEffort, 'medium')
+
+  h.sourceProjection.set({
+    ...FREE_RUNTIME, family: 'agy-acp', lockedProvider: 'agy-acp',
+    lockedModel: 'claude-opus-live', reasoningEffort: 'low',
+  })
+  await drain()
+  assert.equal(h.engine.getSnapshot().optimistic, undefined)
+  assert.equal(h.engine.viewOf('agy-old').optimistic, false)
+  assert.equal(h.engine.viewOf('agy-old').model, 'claude-opus-live')
+  assert.equal(h.engine.viewOf('agy-old').reasoningEffort, 'low')
+})
+
+test('selecting a 0-effort AGY model clears stale reasoningEffort in optimistic runtime and view', async (t) => {
+  let releasePost: (() => void) | undefined
+  const postGate = new Promise<void>((resolve) => { releasePost = resolve })
+  const h = createEngineFixture({
+    sourceProjection: { ...FREE_RUNTIME, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini-4-hydrogen', reasoningEffort: 'high' },
+    statusResponse: {
+      ...BASE_STATUS,
+      defaultAgySelection: { provider: 'agy-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'high' },
+    },
+    engineReply: async () => {
+      await postGate
+      return { ok: true, status: 200, json: async () => ({ ok: true, model: 'gemini-pro-orchestrator' }) }
+    },
+  })
+  t.after(() => { releasePost?.(); h.fixture.stop(); h.restore() })
+  await h.ready()
+  assert.equal(h.engine.viewOf('agy-old').reasoningEffort, 'high')
+
+  const pending = h.engine.selectAgyModel('agy-old', 'gemini-pro-orchestrator', undefined)
+  await drain()
+  assert.equal(h.engine.getSnapshot().runtime.lockedModel, 'gemini-pro-orchestrator')
+  assert.equal(h.engine.getSnapshot().runtime.reasoningEffort, null, 'optimistic runtime explicitly clears old effort')
+  assert.equal(h.engine.viewOf('agy-old').model, 'gemini-pro-orchestrator')
+  assert.equal(h.engine.viewOf('agy-old').reasoningEffort, undefined, 'optimistic view omits cleared effort')
+
+  h.sourceProjection.set({
+    ...FREE_RUNTIME, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini-4-hydrogen', reasoningEffort: 'high',
+  })
+  await drain()
+  assert.equal(h.engine.viewOf('agy-old').model, 'gemini-pro-orchestrator', 'stale same-family projection cannot undo an in-flight pick')
+
+  releasePost?.()
+  const ok = await pending
+  assert.equal(ok, true)
+  assert.equal(h.engine.viewOf('agy-old').reasoningEffort, undefined)
+})
+
+test('rollbackOverlay preserves concurrent committedStatus updates from patchAuthStatus', async (t) => {
+  let releasePost: (() => void) | undefined
+  const postGate = new Promise<void>((resolve) => { releasePost = resolve })
+  const h = createEngineFixture({
+    sourceProjection: { ...FREE_RUNTIME, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini', reasoningEffort: 'high' },
+    statusResponse: {
+      ...BASE_STATUS,
+      defaultAgySelection: { provider: 'agy-acp', model: 'gemini', reasoningEffort: 'high' },
+    },
+    engineReply: async () => {
+      await postGate
+      return { ok: false, status: 500, json: async () => ({}) }
+    },
+  })
+  t.after(() => { releasePost?.(); h.fixture.stop(); h.restore() })
+  await h.ready()
+
+  const pending = h.engine.selectAgyModel('agy-old', 'claude-opus', 'medium')
+  await drain()
+  h.engine.patchAuthStatus({
+    ...BASE_STATUS.authStatus,
+    accountEmail: 'concurrent@example.com',
+    remark: 'concurrent-remark',
+  })
+  releasePost?.()
+  const ok = await pending
+  assert.equal(ok, false)
+  const snap = h.engine.getSnapshot()
+  assert.equal(snap.error, 'engine.switchFailed')
+  assert.equal(snap.errorSource, 'model')
+  assert.equal(snap.status.defaultAgySelection.model, 'gemini', 'failed model pick rolls back defaultAgySelection')
+  assert.equal(snap.status.accountRemark, 'concurrent-remark', 'concurrent committedStatus remark is preserved')
+  assert.equal(snap.status.authStatus.accountEmail, 'concurrent@example.com', 'concurrent authStatus is preserved')
+})
+
+test('carry remains usable after sessions service is torn down and re-injected', async (t) => {
+  let sessionsSetup: ((scope: unknown) => void) | undefined
+  let sessionsCleanup: (() => void) | undefined
+  const rootCleanups: Array<() => void> = []
+  const requests: Array<{ path: string; body?: string }> = []
+
+  const makeSessions = (sourceId: string, blankId: string) => {
+    const sourceProj = observable<any>(AGY_RUNTIME)
+    const blankProj = observable<any>(FREE_RUNTIME)
+    const model = observable<any>({ next: null })
+    const list = observable<any>(snapshot(sourceId, sourceId, blankId))
+    return {
+      list,
+      service: {
+        list,
+        binding: (id: string) => ({
+          sessionId: id,
+          session: { projections: { faceOf: (key: string) =>
+            key === 'modelSelection' ? model : id === sourceId ? sourceProj : blankProj } },
+        }),
+      },
+    }
+  }
+
+  const first = makeSessions('agy-1', 'blank-1')
+  const second = makeSessions('agy-2', 'blank-2')
+  const context = {
+    effect(setup: () => (() => void)) { rootCleanups.push(setup()) },
+    inject(names: string[], setup: (scope: unknown) => void) {
+      if (names.includes('sessions')) {
+        sessionsSetup = setup
+        setup({
+          sessions: first.service,
+          effect(fn: () => (() => void)) { sessionsCleanup = fn() },
+        })
+      }
+    },
+  }
+  globalThis.fetch = (async (path: string, init?: { body?: string }) => {
+    requests.push({ path, body: init?.body })
+    if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => BASE_STATUS }
+    if (path === '/api/agy-acp/session-engine') return { ok: true, status: 200, json: async () => ({ ok: true, model: 'gemini' }) }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }) as unknown as typeof fetch
+  t.after(() => {
+    sessionsCleanup?.()
+    for (const fn of rootCleanups.reverse()) fn()
+    globalThis.fetch = ORIGINAL_FETCH
+  })
+
+  const engine = createEngineStore(context)
+  await drain(); await drain()
+  assert.equal(engine.viewOf('agy-1').family, 'agy-acp')
+
+  // Simulate sessions disconnect + reconnect (re-inject).
+  sessionsCleanup?.()
+  sessionsCleanup = undefined
+  sessionsSetup?.({
+    sessions: second.service,
+    effect(fn: () => (() => void)) { sessionsCleanup = fn() },
+  })
+  await drain(); await drain()
+  assert.equal(engine.viewOf('agy-2').family, 'agy-acp')
+
+  second.list.set(snapshot('blank-2', 'agy-2', 'blank-2'))
+  await drain(); await drain()
+  const posts = requests.filter((r) => r.path === '/api/agy-acp/session-engine')
+  assert.equal(posts.length, 1, 're-injected sessions scope still carries AGY to new blank')
+  assert.equal(JSON.parse(posts[0]!.body ?? '{}').sessionId, 'blank-2')
+  assert.equal(engine.viewOf('blank-2').family, 'agy-acp')
+})
+
+test('rapid consecutive blank sessions preserve AGY carry while first blank carry is in flight', async (t) => {
+  let releaseFirst: (() => void) | undefined
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
+  const sourceProj = observable<any>(AGY_RUNTIME)
+  const blank1Proj = observable<any>(FREE_RUNTIME)
+  const blank2Proj = observable<any>(FREE_RUNTIME)
+  const model = observable<any>({ next: null })
+  const makeList = (main: string) => ({
+    byId: {
+      'agy-old': { id: 'agy-old', blank: false, retainedBy: { mainView: main === 'agy-old' ? 1 : 0 } },
+      'blank-1': { id: 'blank-1', blank: true, retainedBy: { mainView: main === 'blank-1' ? 1 : 0 } },
+      'blank-2': { id: 'blank-2', blank: true, retainedBy: { mainView: main === 'blank-2' ? 1 : 0 } },
+    },
+  })
+  const list = observable<any>(makeList('agy-old'))
+  const services = {
+    sessions: {
+      list,
+      binding: (id: string) => ({
+        sessionId: id,
+        session: {
+          projections: {
+            faceOf: (key: string) => key === 'modelSelection'
+              ? model
+              : id === 'agy-old' ? sourceProj : id === 'blank-1' ? blank1Proj : blank2Proj,
+          },
+        },
+      }),
+    },
+    modelDirectories: { directoryFor: () => ({ store: { getSnapshot: () => ({}), subscribe: () => () => {} } }) },
+  }
+  const fixture = createFixture(services, BASE_STATUS, async (path: string, init) => {
+    if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => BASE_STATUS }
+    if (path === '/api/agy-acp/session-engine') {
+      const parsed = JSON.parse(init.body ?? '{}')
+      if (parsed.sessionId === 'blank-1') await firstGate
+      return { ok: true, status: 200, json: async () => ({ ok: true, model: 'gemini' }) }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  })
+  globalThis.fetch = fixture.globals.fetch as unknown as typeof fetch
+  t.after(() => { releaseFirst?.(); fixture.stop(); globalThis.fetch = ORIGINAL_FETCH })
+
+  const engine = createEngineStore(fixture.context)
+  await drain(); await drain()
+
+  // Navigate to blank-1 (starts carry POST, held in flight), then immediately navigate to blank-2.
+  list.set(makeList('blank-1'))
+  await drain()
+  list.set(makeList('blank-2'))
+  await drain()
+
+  releaseFirst?.()
+  await drain(); await drain(); await drain()
+  const posts = fixture.requests.filter((r) => r.path === '/api/agy-acp/session-engine')
+  assert.deepEqual(posts.map((p) => JSON.parse(p.body ?? '{}').sessionId), ['blank-1', 'blank-2'])
+  assert.equal(engine.viewOf('blank-2').family, 'agy-acp')
 })

@@ -113,6 +113,10 @@ export function AgyModelPicker({
   }, [isAgy, lockedDisabled])
 
   useEffect(() => {
+    closePanel()
+  }, [sessionId])
+
+  useEffect(() => {
     if (!open || typeof document === 'undefined') return
     const onPointerDown = (event: Event) => {
       const target = event.target as Node | null
@@ -145,10 +149,15 @@ export function AgyModelPicker({
     const sync = () => {
       if (triggerRef.current) setCoords(computePopoverCoords(triggerRef.current))
     }
-    window.addEventListener('scroll', sync, true)
+    const onScroll = (event: Event) => {
+      const target = event.target
+      if (target instanceof Node && menuRef.current?.contains(target)) return
+      sync()
+    }
+    window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', sync)
     return () => {
-      window.removeEventListener('scroll', sync, true)
+      window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', sync)
     }
   }, [open])

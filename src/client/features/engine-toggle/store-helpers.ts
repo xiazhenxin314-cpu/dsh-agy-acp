@@ -9,10 +9,13 @@ import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/c
 import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
 import { AGY_PROVIDER_ID, API_CONFIG_PATH, API_SESSION_ENGINE_PATH, API_SESSION_OPTIONS_PATH, API_STATUS_PATH } from '../../../shared/constants.js'
 import type {
-  AgyConfigSnapshot, AgyRuntimeProjectionView, AgyStatusResponse, ModelRouteRef, SessionOptionsResponse,
+  AgyConfigSnapshot, AgyRuntimeProjectionView, AgyStatusResponse, ModelRouteRef,
+  SessionEngineReply, SessionOptionsResponse,
 } from '../../../shared/contracts.js'
 import type { RuntimeFamily } from '../../../shared/family.js'
 import { mainSessionId, projectedFamily } from './session.js'
+
+export type { SessionEngineReply }
 
 export type EngineError = 'engine.unavailable' | 'engine.noModel' | 'engine.noWorkspace'
   | 'engine.navigationChanged' | 'engine.switchFailed'
@@ -46,7 +49,8 @@ export interface OptimisticSessionEngine {
   readonly sessionId: SessionId
   readonly family: RuntimeFamily
   readonly model?: string
-  readonly reasoningEffort?: string
+  readonly reasoningEffort?: string | null
+  readonly awaitingReply?: boolean
   readonly baseProjectionRef?: unknown
 }
 
@@ -55,7 +59,14 @@ export interface OptimisticSessionView {
   readonly sessionId: SessionId
   readonly family: RuntimeFamily
   readonly model?: string
-  readonly reasoningEffort?: string
+  readonly reasoningEffort?: string | null
+}
+
+export interface OverlaySnapshot {
+  readonly sessionId: SessionId
+  readonly optimistic: OptimisticSessionEngine | undefined
+  readonly defaultAgySelection: ModelRouteRef | null | undefined
+  readonly hadAgySessionId: boolean
 }
 
 export function statusFlags(status?: AgyStatusResponse) {
@@ -174,6 +185,73 @@ export function withDefaultAgySelection(
   return { ...status, defaultAgySelection }
 }
 
+export function applySelectionToStatus(
+  base: AgyStatusResponse,
+  family: RuntimeFamily,
+  requested: ModelRouteRef,
+  model: string,
+  reasoningEffort?: string,
+): AgyStatusResponse {
+  if (family === AGY_PROVIDER_ID) return withDefaultAgySelection(base, model, reasoningEffort)!
+  return {
+    ...base,
+    defaultDshSelection: { provider: requested.provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) },
+  }
+}
+
+export function buildRollbackPatch(
+  previous: OverlaySnapshot,
+  agySessionIds: ReadonlySet<string>,
+  source: 'switch' | 'model',
+): Partial<EngineSnapshot> {
+  const id = String(previous.sessionId)
+  let nextIds: Set<string> | undefined
+  if (agySessionIds.has(id) !== previous.hadAgySessionId) {
+    nextIds = new Set(agySessionIds)
+    if (previous.hadAgySessionId) nextIds.add(id)
+    else nextIds.delete(id)
+  }
+  return { ...(nextIds ? { agySessionIds: nextIds } : {}), error: 'engine.switchFailed', errorSource: source }
+}
+
+export function reconcileOptimisticAfterReply(
+  optimistic: OptimisticSessionEngine | undefined,
+  sessionId: SessionId,
+  family: RuntimeFamily,
+  reply: SessionEngineReply,
+  requested: ModelRouteRef,
+  rawRuntime: AgyRuntimeProjectionView | undefined,
+): {
+  readonly model: string
+  readonly reasoningEffort?: string
+  readonly nextOptimistic: OptimisticSessionEngine | undefined
+} {
+  const model = reply.model ?? requested.model
+  const reasoningEffort = reply.reasoningEffort
+    ?? (reply.model && reply.model !== requested.model ? undefined : requested.reasoningEffort)
+  if (!optimistic || optimistic.sessionId !== sessionId) {
+    return { model, reasoningEffort, nextOptimistic: optimistic }
+  }
+  const matchesRaw = rawRuntime?.family === family && (
+    family !== AGY_PROVIDER_ID
+    || (rawRuntime.lockedModel === model && (rawRuntime.reasoningEffort ?? undefined) === reasoningEffort)
+  )
+  if (reply.applied === 'deferred' || matchesRaw) {
+    return { model, reasoningEffort, nextOptimistic: undefined }
+  }
+  return {
+    model,
+    reasoningEffort,
+    nextOptimistic: {
+      ...optimistic,
+      family,
+      awaitingReply: false,
+      baseProjectionRef: rawRuntime,
+      ...(family === AGY_PROVIDER_ID ? { model, reasoningEffort: reasoningEffort ?? null } : {}),
+    },
+  }
+}
+
 export function applyOptimisticRuntime(
   rawRuntime: AgyRuntimeProjectionView | undefined,
   modelSnap: Parameters<typeof projectedFamily>[1],
@@ -200,12 +278,8 @@ export function applyOptimisticRuntime(
       clearOptimistic: true,
     }
   }
-  if (
-    projectionChanged
-    && rawRuntime?.family === optimistic.family
-    && (!optimistic.model || rawRuntime.lockedModel === optimistic.model)
-    && (!optimistic.reasoningEffort || rawRuntime.reasoningEffort === optimistic.reasoningEffort)
-  ) {
+  // A same-family push can still carry the old model while the POST is in flight.
+  if (!optimistic.awaitingReply && projectionChanged && rawRuntime?.family === optimistic.family) {
     return {
       runtime: rawRuntime,
       family: projectedFamily(rawRuntime, modelSnap, dirProvider),
@@ -213,20 +287,21 @@ export function applyOptimisticRuntime(
     }
   }
   const isAgy = optimistic.family === AGY_PROVIDER_ID
+  const hasReasoningEffort = isAgy && optimistic.reasoningEffort !== undefined
   const nextRuntime: AgyRuntimeProjectionView = rawRuntime
     ? {
         ...rawRuntime,
         family: optimistic.family,
         lockedProvider: isAgy ? AGY_PROVIDER_ID : rawRuntime.lockedProvider,
         lockedModel: isAgy ? (optimistic.model ?? rawRuntime.lockedModel) : rawRuntime.lockedModel,
-        ...(isAgy && optimistic.reasoningEffort !== undefined ? { reasoningEffort: optimistic.reasoningEffort } : {}),
+        ...(hasReasoningEffort ? { reasoningEffort: optimistic.reasoningEffort } : {}),
       }
     : {
         locked: false,
         family: optimistic.family,
         lockedProvider: isAgy ? AGY_PROVIDER_ID : null,
         lockedModel: isAgy ? (optimistic.model ?? null) : null,
-        ...(isAgy && optimistic.reasoningEffort !== undefined ? { reasoningEffort: optimistic.reasoningEffort } : {}),
+        ...(hasReasoningEffort ? { reasoningEffort: optimistic.reasoningEffort } : {}),
         strictSingleModelLock: false,
         cordisEnabled: false,
       }
@@ -237,17 +312,10 @@ export function applyOptimisticRuntime(
   }
 }
 
-/** Authoritative outcome of one `/session-engine` POST. */
-export interface SessionEngineReply {
-  readonly ok: boolean
-  readonly status: number
-  readonly model?: string
-  readonly reasoningEffort?: string
-}
-
 interface SessionEngineReplyBody {
   readonly model?: unknown
   readonly reasoningEffort?: unknown
+  readonly applied?: unknown
 }
 
 export async function postSessionEngine(
@@ -281,6 +349,7 @@ export async function postSessionEngine(
     status: response.status,
     ...(typeof body?.model === 'string' && body.model ? { model: body.model } : {}),
     ...(typeof body?.reasoningEffort === 'string' && body.reasoningEffort ? { reasoningEffort: body.reasoningEffort } : {}),
+    ...(body?.applied === 'live' || body?.applied === 'deferred' ? { applied: body.applied } : {}),
   }
 }
 
@@ -399,7 +468,7 @@ export function buildSessionSyncPatch(params: {
           sessionId: pending.sessionId,
           family: pending.family,
           ...(pending.model ? { model: pending.model } : {}),
-          ...(pending.reasoningEffort ? { reasoningEffort: pending.reasoningEffort } : {}),
+          ...(pending.reasoningEffort !== undefined ? { reasoningEffort: pending.reasoningEffort } : {}),
         }
       : undefined,
   }

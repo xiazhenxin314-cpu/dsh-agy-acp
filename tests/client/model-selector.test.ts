@@ -302,3 +302,127 @@ test('T6: syncDocumentRootAttributes defaults data-agy-filter-sidebar to false w
   syncDocumentRootAttributes(fakeRoot, 'agy-acp', { ...status, filterSidebarByEngine: true })
   assert.equal(attrs.get('data-agy-filter-sidebar'), 'true')
 })
+
+test('AgyModelPicker ignores internal menu scroll events while still repositioning on external scroll', async (t) => {
+  const dom = createDomEnv()
+  t.after(dom.cleanup)
+  const { AgyModelPicker } = loadClientModule<{ AgyModelPicker: React.FC<Record<string, unknown>> }>(
+    'src/client/features/model-selector/AgyModelPicker.tsx',
+  )
+
+  const snap: Record<string, unknown> = {
+    sessionId: 's1',
+    family: 'agy-acp',
+    runtime: {
+      locked: false, family: 'agy-acp', lockedProvider: 'agy-acp',
+      lockedModel: 'gemini-4-hydrogen', reasoningEffort: 'high',
+      strictSingleModelLock: false, cordisEnabled: false,
+    },
+    status: {
+      ...status,
+      availableAgyModels: FULL_CATALOG,
+      defaultAgySelection: { provider: 'agy-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'high' },
+    },
+  }
+  const engine = {
+    subscribe: () => () => {},
+    getSnapshot: () => snap,
+    selectAgyModel: async () => true,
+  }
+
+  const { container } = dom.mount(React.createElement(AgyModelPicker, { sessionId: 's1', engine, t: (k: string) => k }))
+  const trigger = container.querySelector('button.agy-acp-model-trigger') as unknown as HTMLButtonElement
+  await act(async () => { trigger.click(); await drain() })
+
+  let rectReads = 0
+  const origRect = trigger.getBoundingClientRect.bind(trigger)
+  trigger.getBoundingClientRect = () => {
+    rectReads += 1
+    return origRect()
+  }
+
+  // Scroll originating inside the menu must NOT trigger computePopoverCoords.
+  const menu = container.querySelector('[data-agy-model-menu]') as unknown as HTMLElement
+  assert.ok(menu)
+  await act(async () => {
+    menu.dispatchEvent(new dom.win.Event('scroll', { bubbles: false }) as unknown as Event)
+    await drain()
+  })
+  assert.equal(rectReads, 0, 'internal menu scroll does not reposition popover')
+
+  // External scroll on window DOES trigger computePopoverCoords.
+  await act(async () => {
+    dom.win.dispatchEvent(new dom.win.Event('scroll') as unknown as Event)
+    await drain()
+  })
+  assert.equal(rectReads, 1, 'external scroll repositions popover')
+})
+
+test('AgyModelPicker closes open menu and resets search query when switching between AGY sessions', async (t) => {
+  const dom = createDomEnv()
+  t.after(dom.cleanup)
+  const { AgyModelPicker } = loadClientModule<{ AgyModelPicker: React.FC<Record<string, unknown>> }>(
+    'src/client/features/model-selector/AgyModelPicker.tsx',
+  )
+
+  let snap: Record<string, unknown> = {
+    sessionId: 's1',
+    family: 'agy-acp',
+    runtime: {
+      locked: false, family: 'agy-acp', lockedProvider: 'agy-acp',
+      lockedModel: 'gemini-4-hydrogen', reasoningEffort: 'high',
+      strictSingleModelLock: false, cordisEnabled: false,
+    },
+    status: {
+      ...status,
+      availableAgyModels: FULL_CATALOG,
+      defaultAgySelection: { provider: 'agy-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'high' },
+    },
+  }
+  const listeners = new Set<() => void>()
+  const engine = {
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+    getSnapshot: () => snap,
+    selectAgyModel: async () => true,
+  }
+
+  const { container, root } = dom.mount(React.createElement(AgyModelPicker, { sessionId: 's1', engine, t: (k: string) => k }))
+  const trigger = container.querySelector('button.agy-acp-model-trigger') as unknown as HTMLButtonElement
+  await act(async () => { trigger.click(); await drain() })
+  await act(async () => {
+    (container.querySelector('button[data-pane-trigger="model"]') as unknown as HTMLButtonElement).click()
+    await drain()
+  })
+  const search = container.querySelector('input[role="searchbox"].agy-acp-model-search') as unknown as HTMLInputElement
+  assert.ok(search)
+  const reactPropsKey = Object.keys(search).find((key) => key.startsWith('__reactProps'))
+  assert.ok(reactPropsKey)
+  await act(async () => {
+    ;(search as unknown as Record<string, Record<string, (e: unknown) => void>>)[reactPropsKey]!.onChange!({
+      target: { value: 'claude' },
+      currentTarget: { value: 'claude' },
+    })
+    await drain()
+  })
+  assert.equal(container.querySelectorAll('button[data-model-id]').length, 2, 'search filters down to Claude models')
+
+  // Switch to another unlocked AGY session s2.
+  snap = { ...snap, sessionId: 's2' }
+  await act(async () => {
+    for (const fn of listeners) fn()
+    root.render(React.createElement(AgyModelPicker, { sessionId: 's2', engine, t: (k: string) => k }))
+    await drain()
+  })
+  assert.equal(container.querySelector('[data-agy-model-menu]'), null, 'menu closes on sessionId change')
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+
+  // Reopen and drill into model pane: search query must be reset.
+  await act(async () => { trigger.click(); await drain() })
+  await act(async () => {
+    (container.querySelector('button[data-pane-trigger="model"]') as unknown as HTMLButtonElement).click()
+    await drain()
+  })
+  const reopenedSearch = container.querySelector('input[role="searchbox"].agy-acp-model-search') as unknown as HTMLInputElement
+  assert.equal(reopenedSearch.value, '', 'search query is reset after session switch')
+  assert.equal(container.querySelectorAll('button[data-model-id]').length, FULL_CATALOG.length)
+})

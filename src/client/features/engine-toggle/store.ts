@@ -14,23 +14,11 @@ import { createState } from '../../state.js'
 import { createMutationQueue } from './mutation-queue.js'
 import { mainSessionId, mainSessionRetention, type projectedFamily } from './session.js'
 import {
-  buildSessionSyncPatch,
-  clearDocumentRootAttributes,
-  fetchCordisOption,
-  fetchStatusPayload,
-  mergeConfigIntoStatus,
-  postConfigBatch,
-  postCordisOption,
-  postSessionEngine,
-  resolveLockedTargetSession,
-  safeDirectoryFor,
-  selectionFor,
-  statusFlags,
-  syncDocumentRootAttributes,
-  withDefaultAgySelection,
-  type EngineSnapshot,
-  type OptimisticSessionEngine,
-  type SessionEngineReply,
+  applySelectionToStatus, buildRollbackPatch, buildSessionSyncPatch, clearDocumentRootAttributes,
+  fetchCordisOption, fetchStatusPayload, mergeConfigIntoStatus, postConfigBatch, postCordisOption,
+  postSessionEngine, reconcileOptimisticAfterReply, resolveLockedTargetSession, safeDirectoryFor,
+  selectionFor, statusFlags, syncDocumentRootAttributes, withDefaultAgySelection,
+  type EngineSnapshot, type OptimisticSessionEngine, type OverlaySnapshot, type SessionEngineReply,
 } from './store-helpers.js'
 import { engineSessionView } from './view.js'
 import { createBlankEngineCarry } from './blank-engine-carry.js'
@@ -62,7 +50,6 @@ export function createEngineStore(ctx: Context) {
   const mutations = createMutationQueue()
   // One in-flight switch per session: a second click is a no-op, never a mirrored POST.
   const switchesInFlight = new Set<SessionId>()
-  const carry = createBlankEngineCarry((sessionId) => { void switchEngine(sessionId).catch(() => {}) })
   let committedStatus: AgyStatusResponse | undefined
   let inFlightConfigPatch: Partial<AgyConfigSnapshot> = {}
   let pendingConfigPatch: Partial<AgyConfigSnapshot> = {}
@@ -234,6 +221,10 @@ export function createEngineStore(ctx: Context) {
   ctx.inject(['sessions'], scope => {
     scope.effect(() => {
       const service = sessions = scope.sessions
+      const carry = createBlankEngineCarry(
+        (sessionId) => switchEngine(sessionId).catch(() => {}),
+        () => { rebindDirectory?.() },
+      )
       let unwatch: (() => void) | undefined
       let unwatchDir: (() => void) | undefined
       let binding: ReturnType<typeof service.binding>
@@ -335,44 +326,49 @@ export function createEngineStore(ctx: Context) {
       return () => { workspace = undefined }
     }, 'agy-acp: Workspace navigation')
   })
-  type OverlaySnapshot = { readonly committed: AgyStatusResponse | undefined; readonly optimistic: OptimisticSessionEngine | undefined; readonly status: AgyStatusResponse | undefined }
+
+  const captureOverlay = (sessionId: SessionId): OverlaySnapshot => {
+    const snap = state.getSnapshot()
+    return {
+      sessionId, optimistic: optimisticSession,
+      defaultAgySelection: (committedStatus ?? snap.status)?.defaultAgySelection,
+      hadAgySessionId: snap.agySessionIds.has(String(sessionId)),
+    }
+  }
 
   /** Show the requested engine at once and remember everything a rollback needs. */
   function beginOverlay(
     sessionId: SessionId, family: RuntimeFamily, model?: string, reasoningEffort?: string,
   ): OverlaySnapshot {
-    const snap = state.getSnapshot()
-    const previous = { committed: committedStatus, optimistic: optimisticSession, status: snap.status }
+    const previous = captureOverlay(sessionId)
     setOptimisticEngine(sessionId, family, model, reasoningEffort)
     patch({ switching: true, error: undefined, errorSource: undefined })
     return previous
   }
 
-  /** Restore the pre-request view exactly once; the single error is the only new state. */
+  /** Restore only this session's overlay delta without clobbering concurrent status writes. */
   function rollbackOverlay(previous: OverlaySnapshot, source: 'switch' | 'model') {
-    committedStatus = previous.committed
     optimisticSession = previous.optimistic
-    const restored = previous.committed ? applyOptimisticConfigStatus(previous.committed) : previous.status
-    patch({
-      ...(restored ? { status: restored, ...statusFlags(restored) } : {}),
-      error: 'engine.switchFailed',
-      errorSource: source,
-    })
+    const extra = buildRollbackPatch(previous, state.getSnapshot().agySessionIds, source)
+    if (source === 'model') {
+      applyStatusMutation(base => ({ ...base, defaultAgySelection: previous.defaultAgySelection ?? null }), extra)
+    } else {
+      patch(extra)
+    }
     rebindDirectory?.()
   }
 
   /** Persist the host-confirmed selection so the view never trusts the request. */
-  function commitSelection(family: RuntimeFamily, reply: SessionEngineReply, requested: ModelRouteRef) {
-    const model = reply.model ?? requested.model
-    const reasoningEffort = reply.reasoningEffort ?? requested.reasoningEffort
-    if (family === AGY_PROVIDER_ID) {
-      applyStatusMutation(base => withDefaultAgySelection(base, model, reasoningEffort)!)
-      return
-    }
-    applyStatusMutation(base => ({
-      ...base,
-      defaultDshSelection: { provider: requested.provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) },
-    }))
+  function commitSelection(sessionId: SessionId, family: RuntimeFamily, reply: SessionEngineReply, requested: ModelRouteRef) {
+    const rawRuntime = state.getSnapshot().sessionId === sessionId
+      ? (rawProjectionSnapshot as AgyRuntimeProjectionView | undefined)
+      : undefined
+    const { model, reasoningEffort, nextOptimistic } = reconcileOptimisticAfterReply(
+      optimisticSession, sessionId, family, reply, requested, rawRuntime,
+    )
+    optimisticSession = nextOptimistic
+    applyStatusMutation(base => applySelectionToStatus(base, family, requested, model, reasoningEffort))
+    rebindDirectory?.()
   }
 
   function switchEngine(sessionId: SessionId) {
@@ -385,8 +381,9 @@ export function createEngineStore(ctx: Context) {
     optimisticSession = {
       sessionId,
       family,
+      awaitingReply: true,
       ...(model ? { model } : {}),
-      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(family === AGY_PROVIDER_ID ? { reasoningEffort: reasoningEffort ?? null } : {}),
       baseProjectionRef: state.getSnapshot().sessionId === sessionId ? rawProjectionSnapshot : undefined,
     }
     rebindDirectory?.()
@@ -401,7 +398,7 @@ export function createEngineStore(ctx: Context) {
     const currentDir = safeDirectoryFor(models, sessionId)
     const [latestStatus] = await Promise.all([
       refreshStatus(),
-      snap.family === AGY_PROVIDER_ID && currentDir?.store?.getSnapshot?.().groups?.length === 0 && typeof currentDir.load === 'function'
+      snap.family === AGY_PROVIDER_ID && !currentDir?.store?.getSnapshot?.().groups?.length && typeof currentDir?.load === 'function'
         ? currentDir.load().catch(() => undefined)
         : Promise.resolve(undefined),
     ])
@@ -431,8 +428,7 @@ export function createEngineStore(ctx: Context) {
     // An AGY overlay carries model + effort; a DSH overlay carries the family only,
     // because the native projection keeps no locked model to confirm it against.
     const agy = targetEngine === AGY_PROVIDER_ID
-    // Captured first: publishing the overlay is inside the guard, so a synchronous throw there still rolls back.
-    let previous: OverlaySnapshot = { committed: committedStatus, optimistic: optimisticSession, status: state.getSnapshot().status }
+    let previous = captureOverlay(target)
     try {
       previous = beginOverlay(target, targetEngine,
         agy ? selection.model : undefined, agy ? selection.reasoningEffort : undefined)
@@ -444,7 +440,7 @@ export function createEngineStore(ctx: Context) {
       })
       if (lifetime.signal.aborted) return
       if (!reply.ok) { rollbackOverlay(previous, 'switch'); return }
-      commitSelection(targetEngine, reply, selection)
+      commitSelection(target, targetEngine, reply, selection)
       void refreshStatus()
     } catch {
       if (!lifetime.signal.aborted) rollbackOverlay(previous, 'switch')
@@ -467,8 +463,7 @@ export function createEngineStore(ctx: Context) {
     if (snap.sessionId === sessionId && snap.runtime?.locked && snap.runtime.strictSingleModelLock) return false
     const requested: ModelRouteRef = { provider: AGY_PROVIDER_ID, model: trimmedModel,
       ...(trimmedEffort ? { reasoningEffort: trimmedEffort } : {}) }
-    // Captured first: publishing the overlay is inside the guard, so a synchronous throw there still rolls back.
-    let previous: OverlaySnapshot = { committed: committedStatus, optimistic: optimisticSession, status: snap.status }
+    let previous = captureOverlay(sessionId)
     try {
       // The picker must agree with the overlay immediately, before the POST lands.
       previous = beginOverlay(sessionId, AGY_PROVIDER_ID, trimmedModel, trimmedEffort)
@@ -479,7 +474,7 @@ export function createEngineStore(ctx: Context) {
       const reply = await postSessionEngine(lifetime.signal, { sessionId, engine: AGY_PROVIDER_ID, ...requested })
       if (lifetime.signal.aborted) return false
       if (!reply.ok) { rollbackOverlay(previous, 'model'); return false }
-      commitSelection(AGY_PROVIDER_ID, reply, requested)
+      commitSelection(sessionId, AGY_PROVIDER_ID, reply, requested)
       void refreshStatus()
       return true
     } catch {

@@ -60,7 +60,9 @@ export function engineSessionView(snapshot: EngineSnapshot, sessionId?: SessionI
       ? snapshot.status?.defaultAgySelection ?? undefined
       : snapshot.status?.defaultDshSelection ?? undefined
     const model = overlay.model ?? selection?.model ?? undefined
-    const reasoningEffort = overlay.reasoningEffort ?? selection?.reasoningEffort ?? undefined
+    const reasoningEffort = overlay.reasoningEffort === null
+      ? undefined
+      : (overlay.reasoningEffort ?? selection?.reasoningEffort ?? undefined)
     return {
       ...shared,
       bound: snapshot.sessionId === sessionId,
@@ -91,7 +93,9 @@ export function engineSessionView(snapshot: EngineSnapshot, sessionId?: SessionI
   const agy = family === AGY_PROVIDER_ID
   const selection = agy ? snapshot.status?.defaultAgySelection : snapshot.status?.defaultDshSelection
   const model = (agy ? runtime?.lockedModel : undefined) ?? selection?.model ?? undefined
-  const reasoningEffort = (agy ? runtime?.reasoningEffort : undefined) ?? selection?.reasoningEffort ?? undefined
+  const reasoningEffort = agy
+    ? (runtime?.reasoningEffort === null ? undefined : (runtime?.reasoningEffort ?? selection?.reasoningEffort ?? undefined))
+    : (selection?.reasoningEffort ?? undefined)
   return {
     ...shared,
     bound: true,
