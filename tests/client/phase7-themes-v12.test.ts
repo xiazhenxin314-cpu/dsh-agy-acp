@@ -1519,7 +1519,7 @@ test('CSS boundary rules hold across all stylesheets and zero body[data-ds-dark-
 // 7. conversation.input.overlay slot: primitive selectors, keyed ring, data-agy-card-width, !cardEl fail-open
 // ============================================================================
 
-test('conversation.input.overlay uses primitive Object.is selectors, keyed ring, data-agy-card-width, and !cardEl fail-open', async t => {
+test('conversation.input.overlay uses primitive Object.is selectors, persistent comet canvas, data-agy-card-width, and !cardEl fail-open', async t => {
   const dom = createDomTestEnv()
   t.after(dom.cleanup)
 
@@ -1642,9 +1642,13 @@ test('conversation.input.overlay uses primitive Object.is selectors, keyed ring,
   act(() => { for (const cb of resizeCallbacks) cb() })
   assert.equal(marker.getAttribute('data-agy-card-width'), 'narrow')
 
-  // P1-3: Keyed .agy-acp-composer-ring remounts across state changes, stays stable within same state
-  const ringIdle = mounted.container.querySelector('.agy-acp-composer-ring')
-  assert.ok(ringIdle)
+  // P1-3: the outer dot-matrix comet canvas persists across idle -> focused -> typing
+  // (no rebuild), and the retired ring/aura/sparks stay deleted.
+  const cometIdle = mounted.container.querySelector('.agy-acp-composer-comet')
+  assert.ok(cometIdle, 'the comet canvas must render alongside the marker')
+  assert.equal(mounted.container.querySelector('.agy-acp-composer-ring'), null)
+  assert.equal(mounted.container.querySelector('.agy-acp-composer-aura'), null)
+  assert.equal(mounted.container.querySelector('.agy-acp-composer-sparks'), null)
 
   const textbox = mounted.container.querySelector('[data-composer-input]') as unknown as HTMLElement
   act(() => {
@@ -1652,20 +1656,20 @@ test('conversation.input.overlay uses primitive Object.is selectors, keyed ring,
     textbox.dispatchEvent(new dom.win.Event('focusin', { bubbles: true }) as unknown as Event)
   })
   assert.equal(marker.getAttribute('data-agy-composer-state'), 'focused-idle')
-  const ringFocused = mounted.container.querySelector('.agy-acp-composer-ring')
-  assert.ok(ringFocused && ringFocused !== ringIdle, 'ring must remount when transitioning idle-empty -> focused-idle')
+  const cometFocused = mounted.container.querySelector('.agy-acp-composer-comet')
+  assert.equal(cometFocused, cometIdle, 'canvas must NOT be rebuilt when transitioning idle-empty -> focused-idle')
 
   inputSnap = { ...inputSnap, draft: 'hello' }
   act(() => { mounted.root.render(React.createElement(CardHarness, { version: 2 })) })
   assert.equal(marker.getAttribute('data-agy-composer-state'), 'typing-active')
-  const ringTyping1 = mounted.container.querySelector('.agy-acp-composer-ring')
-  assert.ok(ringTyping1 && ringTyping1 !== ringFocused, 'ring must remount when transitioning focused-idle -> typing-active')
+  const cometTyping1 = mounted.container.querySelector('.agy-acp-composer-comet')
+  assert.equal(cometTyping1, cometIdle, 'canvas must NOT be rebuilt when transitioning focused-idle -> typing-active')
 
   inputSnap = { ...inputSnap, draft: 'hello world' }
   act(() => { mounted.root.render(React.createElement(CardHarness, { version: 3 })) })
   assert.equal(marker.getAttribute('data-agy-composer-state'), 'typing-active')
-  const ringTyping2 = mounted.container.querySelector('.agy-acp-composer-ring')
-  assert.equal(ringTyping2, ringTyping1, 'ring must NOT remount while staying in typing-active')
+  const cometTyping2 = mounted.container.querySelector('.agy-acp-composer-comet')
+  assert.equal(cometTyping2, cometIdle, 'canvas must stay stable while staying in typing-active')
 
   // Pinned InputBar.ts: the workspace trigger is an inert recovery surface, not a lock.
   textbox.setAttribute('aria-haspopup', 'menu')

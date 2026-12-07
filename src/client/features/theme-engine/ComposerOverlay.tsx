@@ -66,36 +66,50 @@ interface ComposerBinding {
   readonly cleanups: Array<() => void>
 }
 
-function useThemeVisualState(themes?: ThemeController): {
-  active: boolean
-  preset: ThemePresetId
-  scheme: 'light' | 'dark'
-} {
+interface ThemeVisualState {
+  readonly active: boolean
+  readonly preset: ThemePresetId
+  readonly scheme: 'light' | 'dark'
+}
+
+const SSR_THEME_STATE: ThemeVisualState = { active: false, preset: 'dsh-native', scheme: 'dark' }
+
+function readThemeVisualState(themes?: ThemeController): ThemeVisualState {
+  if (themes) {
+    const snap = themes.getSnapshot()
+    return {
+      active: snap.available && snap.active !== 'dsh-native',
+      preset: snap.active,
+      scheme: snap.colorScheme === 'light' ? 'light' : 'dark',
+    }
+  }
+  const attrPreset = typeof document !== 'undefined'
+    ? (document.documentElement.getAttribute('data-agy-theme') as ThemePresetId | null)
+    : null
+  const attrScheme = typeof document !== 'undefined'
+    ? document.documentElement.getAttribute('data-agy-scheme')
+    : null
+  return {
+    active: readDocumentThemeActive(),
+    preset: attrPreset ?? 'gemini-optical',
+    scheme: attrScheme === 'light' ? 'light' : 'dark',
+  }
+}
+
+function useThemeVisualState(themes?: ThemeController): ThemeVisualState {
+  // useSyncExternalStore compares snapshots with Object.is, so the object must be
+  // memoized field-by-field or every store read looks like a brand-new state.
+  const cache = useRef<ThemeVisualState>(SSR_THEME_STATE)
   return useSyncExternalStore(
     themes ? themes.subscribe : subscribeDocumentThemeAttr,
     () => {
-      if (themes) {
-        const snap = themes.getSnapshot()
-        return {
-          active: snap.available && snap.active !== 'dsh-native',
-          preset: snap.active,
-          scheme: snap.colorScheme,
-        }
-      }
-      const active = readDocumentThemeActive()
-      const attrPreset = typeof document !== 'undefined'
-        ? (document.documentElement.getAttribute('data-agy-theme') as ThemePresetId | null)
-        : null
-      const attrScheme = typeof document !== 'undefined'
-        ? (document.documentElement.getAttribute('data-agy-scheme') as 'light' | 'dark' | null)
-        : null
-      return {
-        active,
-        preset: attrPreset ?? 'gemini-optical',
-        scheme: attrScheme === 'light' ? 'light' : 'dark',
-      }
+      const next = readThemeVisualState(themes)
+      const prev = cache.current
+      if (prev.active === next.active && prev.preset === next.preset && prev.scheme === next.scheme) return prev
+      cache.current = next
+      return next
     },
-    () => ({ active: false, preset: 'dsh-native' as ThemePresetId, scheme: 'dark' as const }),
+    () => SSR_THEME_STATE,
   )
 }
 
@@ -348,7 +362,7 @@ function ComposerStateMarkerCore({
         && prev.snapshot.runState === nextSnapshot.runState
         && prev.snapshot.lockKind === nextSnapshot.lockKind
         && prev.snapshot.phase === nextSnapshot.phase
-        && prev.snapshot.editorFocused === nextSnapshot.snapshot.editorFocused
+        && prev.snapshot.editorFocused === nextSnapshot.editorFocused
         && prev.motionStatic === motionStatic
         && prev.widthTier === widthTier
         && prev.workspaceTrigger === workspaceTrigger
