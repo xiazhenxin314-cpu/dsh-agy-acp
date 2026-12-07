@@ -8,8 +8,14 @@ import {
   ACP_SESSION_MODES,
   AGY_PROVIDER_ID,
   API_PREFIX,
+  HERO_ASCII_CELL_SIZES,
+  HERO_ASCII_COLOR_MODES,
+  HERO_ASCII_LAYOUTS,
   THEME_IDS,
   type AcpSessionMode,
+  type HeroAsciiCellSize,
+  type HeroAsciiColorMode,
+  type HeroAsciiLayout,
   type ThemePresetId,
 } from '../../shared/constants.js'
 import type {
@@ -111,6 +117,10 @@ export function readSharedConfigFields(deps: ApiRouteDeps) {
     hideHeroPresetInAgy: deps.config.hideHeroPresetInAgy?.get?.() ?? true,
     filterSidebarByEngine: deps.config.filterSidebarByEngine?.get?.() ?? false,
     staticVisualMode: deps.config.staticVisualMode?.get?.() ?? false,
+    heroAsciiEnabled: deps.config.heroAsciiEnabled?.get?.() ?? true,
+    heroAsciiLayout: deps.config.heroAsciiLayout?.get?.() ?? 'twins-diagonal',
+    heroAsciiColorMode: deps.config.heroAsciiColorMode?.get?.() ?? 'mono-tint',
+    heroAsciiCellSize: deps.config.heroAsciiCellSize?.get?.() ?? 10,
     heroTitle: deps.config.heroTitle?.get?.() ?? '',
     heroBadge: deps.config.heroBadge?.get?.() ?? '',
     accountRemark: deps.config.accountRemark?.get?.() ?? '',
@@ -253,3 +263,22 @@ export function emptyWorkbenchSnapshot(sessionId: string, acpSessionId: string |
     updatedAt: Date.now(),
   }
 }
+
+export function isHeroAsciiLayout(value: unknown): value is HeroAsciiLayout {
+  return typeof value === 'string' && (HERO_ASCII_LAYOUTS as readonly string[]).includes(value)
+}
+
+export function isHeroAsciiColorMode(value: unknown): value is HeroAsciiColorMode {
+  return typeof value === 'string' && (HERO_ASCII_COLOR_MODES as readonly string[]).includes(value)
+}
+
+export function isHeroAsciiCellSize(value: unknown): value is HeroAsciiCellSize {
+  return typeof value === 'number' && (HERO_ASCII_CELL_SIZES as readonly number[]).includes(value)
+}
+
+export const CONFIG_ENUM_VALIDATORS = [
+  ['acpPermissionMode', isAcpSessionMode],
+  ['heroAsciiLayout', isHeroAsciiLayout],
+  ['heroAsciiColorMode', isHeroAsciiColorMode],
+  ['heroAsciiCellSize', isHeroAsciiCellSize],
+] as const

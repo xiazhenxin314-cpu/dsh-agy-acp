@@ -229,10 +229,9 @@ function AccountCard({ status, auth, t }: {
   )
 }
 
-function RuntimeCard({ engine, status, themes, t }: {
-  status: AgyStatusResponse; engine: EngineStore; themes: ThemeController; t: AgyTranslate
+function RuntimeCard({ engine, status, t }: {
+  status: AgyStatusResponse; engine: EngineStore; t: AgyTranslate
 }) {
-  const themeSnap = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
   const savedTitle = status.heroTitle
   const savedBadge = status.heroBadge
   // Hero copy is optional; an unconfigured status must not crash the settings page.
@@ -269,39 +268,6 @@ function RuntimeCard({ engine, status, themes, t }: {
     <section className="agy-acp-settings-card" data-agy-card="runtime">
       <div className="agy-acp-settings-card-head"><h3 className="agy-acp-settings-card-title">{t('settings.runtime.title')}</h3></div>
       <div className="agy-acp-settings-rows">
-        {(!themeSnap.available || !themeSnap.config) ? (
-          <SettingRow title={t('theme.preset')} description={t('theme.unavailable')} disabled>
-            <span className="agy-acp-pill" data-tone="muted">{t('theme.unavailable')}</span>
-          </SettingRow>
-        ) : <>
-          <SettingRow title={t('theme.agySkin')} description={t('theme.agySkinDesc')}>
-            <select className="agy-acp-settings-select" aria-label={t('theme.agySkin')} disabled={themeSnap.saving} value={themeSnap.config.agyTheme ?? themeSnap.config.agyAutoTheme ?? 'gemini-optical'}
-              onChange={e => { const p = THEME_IDS.find(id => id === e.target.value); if (p) void themes.chooseFor('agy-acp', p) }}>
-              {THEME_IDS.map(id => <option key={id} value={id}>{t(`theme.${id}`)}</option>)}
-            </select>
-          </SettingRow>
-          <SettingRow title={t('theme.dshSkin')} description={t('theme.dshSkinDesc')}>
-            <select className="agy-acp-settings-select" aria-label={t('theme.dshSkin')} disabled={themeSnap.saving} value={themeSnap.config.dshTheme ?? themeSnap.config.activeTheme ?? 'dsh-native'}
-              onChange={e => { const p = THEME_IDS.find(id => id === e.target.value); if (p) void themes.chooseFor('dsh', p) }}>
-              {THEME_IDS.map(id => <option key={id} value={id}>{t(`theme.${id}`)}</option>)}
-            </select>
-          </SettingRow>
-          <SettingRow title={t('theme.reset')} description={t('theme.resetNativeHint')}>
-            <button
-              type="button"
-              className="agy-acp-btn agy-acp-btn-sm"
-              data-variant="secondary"
-              disabled={themeSnap.saving}
-              onClick={() => { void themes.resetDefaults() }}
-            >
-              {t('theme.reset')}
-            </button>
-          </SettingRow>
-        </>}
-        <SettingRow title={t('settings.runtime.staticVisualMode')} description={t('settings.runtime.staticVisualModeDesc')}>
-          <SwitchControl checked={Boolean(status.staticVisualMode)}
-            label={t('settings.runtime.staticVisualMode')} onChange={next => { void engine.updateConfig({ staticVisualMode: next } as never) }} />
-        </SettingRow>
         <SettingRow title={t('settings.runtime.heroTitle')} description={t('settings.runtime.heroCustomHint')}>
           <input id="agy-acp-hero-title-input" type="text" maxLength={80} className="agy-acp-settings-input agy-acp-settings-input-hero"
             aria-label={t('settings.runtime.heroTitle')} value={titleDraft} placeholder={t('settings.runtime.heroTitlePlaceholder')}
@@ -463,7 +429,7 @@ export function AgySettingsPage({ engine, themes, auth, t }: SettingsPageProps) 
             </SettingRow>
           </div>
         </section>
-        <RuntimeCard status={status} engine={engine} themes={themes} t={t} />
+        <RuntimeCard status={status} engine={engine} t={t} />
       </>}
     </section>
   )

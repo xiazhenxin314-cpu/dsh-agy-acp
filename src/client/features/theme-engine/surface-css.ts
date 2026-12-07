@@ -79,7 +79,16 @@ html[data-agy-theme][data-agy-scheme="dark"] .agy-acp-hero-aurora {
     radial-gradient(26% 24% at 56% 58%, var(--agy-acp-ambient-2, transparent), transparent 74%);
 }
 
-html[data-agy-theme] .agy-acp-hero-frame > :not(.agy-acp-hero-aurora) {
+.agy-acp-hero-ascii {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+}
+
+html[data-agy-theme] .agy-acp-hero-frame > :not(.agy-acp-hero-aurora):not(.agy-acp-hero-ascii) {
   position: relative;
   z-index: 1;
 }
@@ -182,6 +191,7 @@ html[data-agy-theme] :is(.agy-acp-engine-switch, .agy-acp-theme-trigger, .agy-ac
 
 /* ── 0-GPU Static / Reduced Motion / High Contrast / Forced Colors ── */
 html[data-agy-static="true"] .agy-acp-hero-aurora,
+html[data-agy-static="true"] .agy-acp-hero-ascii,
 html[data-agy-static="true"] .agy-acp-hero-caret {
   display: none !important;
 }
@@ -199,6 +209,7 @@ html[data-agy-static="true"] .agy-acp-hero-copy-fading {
 
 @media (prefers-reduced-motion: reduce) {
   .agy-acp-hero-aurora,
+  .agy-acp-hero-ascii,
   .agy-acp-hero-caret {
     display: none;
   }
@@ -215,6 +226,7 @@ html[data-agy-static="true"] .agy-acp-hero-copy-fading {
 
 @media (prefers-contrast: more), (forced-colors: active) {
   .agy-acp-hero-aurora,
+  .agy-acp-hero-ascii,
   .agy-acp-hero-caret,
   html[data-agy-theme]::after {
     display: none;

@@ -604,7 +604,7 @@ test('controller.ts prioritizes authoritative getTheme().active.colorScheme over
   assert.equal(fixture.rootAttributes.has('data-agy-theme'), false)
 
   // 4. P1-1 split-brain guard: choose preset via controller, then engine.updateConfig({ staticVisualMode }) must NOT revert it
-  const settingsSection = [...fixture.registrations].find(r => r.options.name === 'settings.section')
+  const settingsSection = [...fixture.registrations].find(r => r.options.name === 'settings.section' && r.options.id === 'agy-acp-theme')
   assert.ok(settingsSection)
   ;(pickerEl.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'prism-titanium' } })
   await drain()

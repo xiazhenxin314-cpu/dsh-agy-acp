@@ -46,7 +46,7 @@ import {
   MAX_HERO_TITLE_LEN,
   emptyWorkbenchSnapshot,
   fallbackAuthStatus,
-  isAcpSessionMode,
+  CONFIG_ENUM_VALIDATORS,
   isOwnerPeer,
   isThemePreset,
   readBoundedToken,
@@ -73,7 +73,7 @@ const MAX_ARTIFACT_FILE_LEN = 512
 const BOOLEAN_FIELDS = [
   'agyAutoLink', 'manualOverride', 'soulMemoryEnabled', 'cordisDefaultEnabled',
   'presentEnabled', 'forwardWorkspaceInstructions', 'turboAutoApprove',
-  'hideHeroPresetInAgy', 'filterSidebarByEngine', 'staticVisualMode',
+  'hideHeroPresetInAgy', 'filterSidebarByEngine', 'staticVisualMode', 'heroAsciiEnabled',
 ] as const
 const STRING_FIELDS = [
   { key: 'accountRemark', maxLen: MAX_ACCOUNT_REMARK_LEN },
@@ -81,7 +81,7 @@ const STRING_FIELDS = [
   { key: 'heroBadge', maxLen: MAX_HERO_BADGE_LEN },
 ] as const
 const CONFIG_SETTER_KEYS = [
-  ...THEME_FIELDS, ...BOOLEAN_FIELDS, 'acpPermissionMode', 'heroTitle', 'heroBadge', 'accountRemark',
+  ...THEME_FIELDS, ...BOOLEAN_FIELDS, 'acpPermissionMode', 'heroAsciiLayout', 'heroAsciiColorMode', 'heroAsciiCellSize', 'heroTitle', 'heroBadge', 'accountRemark',
 ] as const
 
 /** Whether `value` is one of the failure statuses the wiring may report. */
@@ -254,9 +254,11 @@ async function handleConfigPost(req: IncomingMessage, res: ServerResponse, deps:
   if (nextPatch.agyTheme !== undefined && nextPatch.agyAutoTheme === undefined) nextPatch.agyAutoTheme = nextPatch.agyTheme
   else if (nextPatch.agyAutoTheme !== undefined && nextPatch.agyTheme === undefined) nextPatch.agyTheme = nextPatch.agyAutoTheme
 
-  if (payload.acpPermissionMode !== undefined) {
-    if (!isAcpSessionMode(payload.acpPermissionMode)) return sendJson(res, 400, { error: 'Invalid acpPermissionMode' })
-    nextPatch.acpPermissionMode = payload.acpPermissionMode
+  for (const [key, check] of CONFIG_ENUM_VALIDATORS) {
+    const val = payload[key]
+    if (val === undefined) continue
+    if (!check(val)) return sendJson(res, 400, { error: `Invalid ${key}` })
+    nextPatch[key] = val
   }
   for (const field of BOOLEAN_FIELDS) {
     const val = payload[field]

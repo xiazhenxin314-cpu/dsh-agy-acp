@@ -459,11 +459,14 @@ test('staticVisualMode syncs data-agy-static, opaque composer card CSS, and Sett
     && css.includes('agy-star-joy-spin'),
   ))
 
-  const section = [...fixture.registrations].find(r => r.options.name === 'settings.section')
-  const renderPage = () => renderTree(() => section?.render({ close: () => {}, t: (k: string) => k }))
+  const section = [...fixture.registrations].find(r => r.options.name === 'settings.section' && r.options.id === 'agy-acp')
+  const themeSection = [...fixture.registrations].find(r => r.options.name === 'settings.section' && r.options.id === 'agy-acp-theme')
+  assert.ok(section && themeSection)
+  const renderPage = () => renderTree(() => section.render({ close: () => {}, t: (k: string) => k }))
+  const themeTree = renderTree(() => themeSection.render({ close: () => {}, t: (k: string) => k }))
   let tree = renderPage()
 
-  const staticSwitch = findAllElements(tree, el => el.type === 'input' && el.props.role === 'switch')
+  const staticSwitch = findAllElements(themeTree, el => el.type === 'input' && el.props.role === 'switch')
     .find(el => el.props['aria-label'] === 'settings.runtime.staticVisualMode')
   assert.ok(staticSwitch)
   if (typeof staticSwitch.props.onChange === 'function') staticSwitch.props.onChange({ currentTarget: { checked: true } })

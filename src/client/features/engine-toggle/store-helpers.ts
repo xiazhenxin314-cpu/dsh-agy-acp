@@ -7,7 +7,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
-import { AGY_PROVIDER_ID, API_CONFIG_PATH, API_SESSION_ENGINE_PATH, API_SESSION_OPTIONS_PATH, API_STATUS_PATH } from '../../../shared/constants.js'
+import { AGY_PROVIDER_ID, API_CONFIG_PATH, API_SESSION_ENGINE_PATH, API_SESSION_OPTIONS_PATH, API_STATUS_PATH, type HeroAsciiCellSize, type HeroAsciiColorMode, type HeroAsciiLayout } from '../../../shared/constants.js'
 import type {
   AgyConfigSnapshot, AgyRuntimeProjectionView, AgyStatusResponse, ModelRouteRef, SessionOptionsResponse,
 } from '../../../shared/contracts.js'
@@ -69,6 +69,10 @@ export function statusFlags(status?: AgyStatusResponse) {
 
 export type ExtendedStatusFields = {
   readonly staticVisualMode?: boolean
+  readonly heroAsciiEnabled?: boolean
+  readonly heroAsciiLayout?: HeroAsciiLayout
+  readonly heroAsciiColorMode?: HeroAsciiColorMode
+  readonly heroAsciiCellSize?: HeroAsciiCellSize
   readonly heroTitle?: string
   readonly heroBadge?: string
 }
@@ -109,6 +113,10 @@ export function mergeConfigIntoStatus(
     hideHeroPresetInAgy: patch.hideHeroPresetInAgy ?? status.hideHeroPresetInAgy,
     filterSidebarByEngine: patch.filterSidebarByEngine ?? status.filterSidebarByEngine,
     staticVisualMode: patch.staticVisualMode ?? prevExt.staticVisualMode ?? false,
+    heroAsciiEnabled: patch.heroAsciiEnabled ?? prevExt.heroAsciiEnabled ?? true,
+    heroAsciiLayout: patch.heroAsciiLayout ?? prevExt.heroAsciiLayout ?? 'twins-diagonal',
+    heroAsciiColorMode: patch.heroAsciiColorMode ?? prevExt.heroAsciiColorMode ?? 'mono-tint',
+    heroAsciiCellSize: patch.heroAsciiCellSize ?? prevExt.heroAsciiCellSize ?? 10,
     heroTitle: patch.heroTitle ?? prevExt.heroTitle ?? '',
     heroBadge: patch.heroBadge ?? prevExt.heroBadge ?? '',
     accountRemark,

@@ -2,8 +2,14 @@ import z from '@deepseek-ai/schemastery'
 import {
   ACP_SESSION_MODES,
   DEFAULT_AGY_AUTO_THEME,
+  HERO_ASCII_CELL_SIZES,
+  HERO_ASCII_COLOR_MODES,
+  HERO_ASCII_LAYOUTS,
   THEME_IDS,
   type AcpSessionMode,
+  type HeroAsciiCellSize,
+  type HeroAsciiColorMode,
+  type HeroAsciiLayout,
   type ThemePresetId,
 } from '../shared/constants.js'
 
@@ -51,6 +57,14 @@ export interface AgyAcpPluginConfig {
   filterSidebarByEngine: VolatileField<boolean>
   /** Volatile flag: disable continuous GPU blur/animation effects in Hero & UI. */
   staticVisualMode: VolatileField<boolean>
+  /** Volatile flag: enable Gemini Twin-Star ASCII background in Antigravity Hero. */
+  heroAsciiEnabled: VolatileField<boolean>
+  /** Volatile Gemini ASCII composition layout. */
+  heroAsciiLayout: VolatileField<HeroAsciiLayout>
+  /** Volatile Gemini ASCII color mode. */
+  heroAsciiColorMode: VolatileField<HeroAsciiColorMode>
+  /** Volatile Gemini ASCII character grid cell size (12 | 10 | 8). */
+  heroAsciiCellSize: VolatileField<HeroAsciiCellSize>
   /** Volatile custom Hero main headline rendered only in Antigravity mode. */
   heroTitle: VolatileField<string>
   /** Volatile custom Hero badge rendered only in Antigravity mode. */
@@ -152,6 +166,26 @@ export const Config = z.object({
     .default(false)
     .volatile()
     .description('Disable animated/blur Hero effects for 0-GPU static mode.'),
+  heroAsciiEnabled: z
+    .boolean()
+    .default(true)
+    .volatile()
+    .description('Render Gemini Twin-Star ASCII background in Antigravity Hero.'),
+  heroAsciiLayout: z
+    .union([...HERO_ASCII_LAYOUTS])
+    .default('twins-diagonal')
+    .volatile()
+    .description('Gemini ASCII Hero composition layout.'),
+  heroAsciiColorMode: z
+    .union([...HERO_ASCII_COLOR_MODES])
+    .default('mono-tint')
+    .volatile()
+    .description('Gemini ASCII Hero color palette mode.'),
+  heroAsciiCellSize: z
+    .union([...HERO_ASCII_CELL_SIZES])
+    .default(10)
+    .volatile()
+    .description('Gemini ASCII Hero grid cell size in CSS pixels.'),
   heroTitle: z
     .string()
     .default('')

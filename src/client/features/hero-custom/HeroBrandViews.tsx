@@ -1,37 +1,51 @@
 /**
  * Hero brand mark (with Canvas contour-particle morph, 4-point star spin easter egg,
- * & whale replay) and aurora stage frame.
+ * & whale replay) and aurora + Gemini Twin-Star ASCII stage frame.
  *
  * @module client/features/hero-custom/HeroBrandViews
  */
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { ThemePresetId } from '../../../shared/constants.js'
+import type { HeroAsciiCellSize, HeroAsciiColorMode, HeroAsciiLayout, ThemePresetId } from '../../../shared/constants.js'
 import type { EngineStore } from '../engine-toggle/store.js'
 import type { ThemeController } from '../theme-engine/controller.js'
 import { GlyphMark } from '../theme-engine/GlyphMark.js'
 import { isMotionStatic, observeMotionMedia, readMotionMediaSnapshot } from '../theme-engine/motion-policy.js'
+import { HeroAsciiStarfield } from './HeroAsciiStarfield.js'
 import { HeroParticleCanvas } from './HeroParticleCanvas.js'
 import { useHeroCopySync } from './useHeroCopySync.js'
 
 type HeroStatusExtras = {
   readonly staticVisualMode?: boolean
+  readonly heroAsciiEnabled?: boolean
+  readonly heroAsciiLayout?: HeroAsciiLayout
+  readonly heroAsciiColorMode?: HeroAsciiColorMode
+  readonly heroAsciiCellSize?: HeroAsciiCellSize
   readonly heroTitle?: string
   readonly heroBadge?: string
 }
 
 const STAR_SPIN_MS = 2000
-type ThemeAvailabilitySnapshot = Pick<ReturnType<ThemeController['getSnapshot']>, 'available' | 'active'>
+type ThemeViewSnapshot = Pick<ReturnType<ThemeController['getSnapshot']>, 'available' | 'active' | 'colorScheme'>
 const noopSubscribe = () => () => {}
-const inactiveThemeSnapshot = (): ThemeAvailabilitySnapshot => ({ available: false, active: 'dsh-native' })
+const inactiveThemeSnapshot = (): ThemeViewSnapshot => ({
+  available: false,
+  active: 'dsh-native',
+  colorScheme: 'dark',
+})
 
-function useThemeSnap(themes?: ThemeController): { customThemeActive: boolean; activeTheme: ThemePresetId } {
-  const snap = useSyncExternalStore<ThemeAvailabilitySnapshot>(
+function useThemeSnap(themes?: ThemeController): {
+  customThemeActive: boolean
+  activeTheme: ThemePresetId
+  colorScheme: 'light' | 'dark'
+} {
+  const snap = useSyncExternalStore<ThemeViewSnapshot>(
     themes ? themes.subscribe : noopSubscribe,
     themes ? themes.getSnapshot : inactiveThemeSnapshot,
   )
   return {
     customThemeActive: snap.available && snap.active !== 'dsh-native',
     activeTheme: snap.available ? snap.active : 'dsh-native',
+    colorScheme: snap.colorScheme,
   }
 }
 
@@ -211,13 +225,25 @@ export function HeroAuroraFrame({
   children?: ReactNode
 }) {
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
-  const { customThemeActive } = useThemeSnap(themes)
+  const { customThemeActive, activeTheme, colorScheme } = useThemeSnap(themes)
   const mediaStatic = useMotionMediaStatic()
   const extras = snap.status as (typeof snap.status & HeroStatusExtras) | undefined
-  const active = hero && customThemeActive && !Boolean(extras?.staticVisualMode) && !mediaStatic
+  const effectiveStatic = Boolean(extras?.staticVisualMode) || mediaStatic
+  const active = hero && customThemeActive && !effectiveStatic
+  const asciiActive = active && snap.family === 'agy-acp' && (extras?.heroAsciiEnabled ?? true)
   return (
     <div className="agy-acp-hero-frame" data-agy-hero-active={active ? 'true' : undefined}>
       {active && <div className="agy-acp-hero-aurora" aria-hidden="true" />}
+      {asciiActive && (
+        <HeroAsciiStarfield
+          active={asciiActive}
+          preset={activeTheme}
+          scheme={colorScheme}
+          layout={extras?.heroAsciiLayout ?? 'twins-diagonal'}
+          colorMode={extras?.heroAsciiColorMode ?? 'mono-tint'}
+          cellSize={extras?.heroAsciiCellSize ?? 10}
+        />
+      )}
       {children}
     </div>
   )

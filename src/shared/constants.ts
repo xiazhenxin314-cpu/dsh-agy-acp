@@ -139,6 +139,15 @@ export const THEME_IDS = [
 
 export type ThemePresetId = (typeof THEME_IDS)[number]
 
+export const HERO_ASCII_LAYOUTS = ['twins-diagonal', 'twins-orbit'] as const
+export type HeroAsciiLayout = (typeof HERO_ASCII_LAYOUTS)[number]
+
+export const HERO_ASCII_COLOR_MODES = ['mono-tint', 'pure-mono', 'aurora'] as const
+export type HeroAsciiColorMode = (typeof HERO_ASCII_COLOR_MODES)[number]
+
+export const HERO_ASCII_CELL_SIZES = [12, 10, 8] as const
+export type HeroAsciiCellSize = (typeof HERO_ASCII_CELL_SIZES)[number]
+
 export const DEFAULT_AGY_AUTO_THEME: ThemePresetId = 'gemini-optical'
 export const DEFAULT_CONTEXT_WINDOW = 1_000_000
 export const GEMINI_CONTEXT_WINDOW = 1_048_576

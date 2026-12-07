@@ -1,4 +1,4 @@
-import type { AcpProxyToolName, AcpSessionMode, ThemePresetId } from './constants.js'
+import type { AcpProxyToolName, AcpSessionMode, HeroAsciiCellSize, HeroAsciiColorMode, HeroAsciiLayout, ThemePresetId } from './constants.js'
 import type { RuntimeFamily } from './family.js'
 
 /** Projection wire payload pushed to DSH Client per session. */
@@ -68,6 +68,10 @@ export interface AgyStatusResponse {
   readonly hideHeroPresetInAgy: boolean
   readonly filterSidebarByEngine: boolean
   readonly staticVisualMode: boolean
+  readonly heroAsciiEnabled?: boolean
+  readonly heroAsciiLayout?: HeroAsciiLayout
+  readonly heroAsciiColorMode?: HeroAsciiColorMode
+  readonly heroAsciiCellSize?: HeroAsciiCellSize
   readonly heroTitle: string
   readonly heroBadge: string
   readonly accountRemark: string
@@ -131,6 +135,10 @@ export interface AgyConfigSnapshot extends AgyThemeConfigSnapshot {
   readonly hideHeroPresetInAgy: boolean
   readonly filterSidebarByEngine: boolean
   readonly staticVisualMode: boolean
+  readonly heroAsciiEnabled?: boolean
+  readonly heroAsciiLayout?: HeroAsciiLayout
+  readonly heroAsciiColorMode?: HeroAsciiColorMode
+  readonly heroAsciiCellSize?: HeroAsciiCellSize
   readonly heroTitle: string
   readonly heroBadge: string
   readonly accountRemark: string
@@ -154,6 +162,10 @@ export interface UpdateAgyConfigRequest {
   readonly hideHeroPresetInAgy?: boolean
   readonly filterSidebarByEngine?: boolean
   readonly staticVisualMode?: boolean
+  readonly heroAsciiEnabled?: boolean
+  readonly heroAsciiLayout?: HeroAsciiLayout
+  readonly heroAsciiColorMode?: HeroAsciiColorMode
+  readonly heroAsciiCellSize?: HeroAsciiCellSize
   readonly heroTitle?: string
   readonly heroBadge?: string
   readonly accountRemark?: string
