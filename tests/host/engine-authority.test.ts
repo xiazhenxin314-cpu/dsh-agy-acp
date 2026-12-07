@@ -56,6 +56,20 @@ test('historical engine records are classified without changing the input', () =
   assert.deepEqual(old, { type: 'agy-acp/engine', data })
 })
 
+test('legacy selection-only sessions keep the last choice before their first turn', () => {
+  const native = { type: 'model/selection', data: { provider: 'deepseek-official', model: 'deepseek-flash' } }
+  const choice = { provider: 'agy-acp', model: 'gemini-4-neon', reasoningEffort: 'high' }
+  const agy = { type: 'model/selection', data: choice }
+  const start = { type: 'turn/start', data: { turn: 1 } }
+  const blocked = { type: 'turn/end', data: { turn: 1, reason: { kind: 'blocked' } } }
+  const legacy = [native, agy, { type: 'session/end-seed', data: {} }]
+  const expected = { ...choice, family: 'agy-acp', turnStarted: false }
+  assert.deepEqual(classifyEngineHistory(legacy).state, expected)
+  assert.deepEqual(classifyEngineHistory([...legacy, start, blocked, native]).state, { ...expected, turnStarted: true })
+  const hint = { type: ENGINE_RECORD, ignorable: true as const, data: { family: 'dsh', turnStarted: false } }
+  assert.equal(classifyEngineHistory([native, hint, agy]).state?.family, 'dsh')
+})
+
 test('real DSH DomainFacility reopens the authoritative row without a session hint', async () => {
   const media = new Map<string, Record<string, Record<string, unknown>>>()
   const unit = (name: string) => {

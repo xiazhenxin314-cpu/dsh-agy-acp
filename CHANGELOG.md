@@ -28,6 +28,7 @@ Remediates the audit findings in `审查报告/审查报告1205-1.md`; see `审�
 - **Session-controller hand-off**: an uninstalled driver instance passes `prompt`, `cancel`, and `selectModel` through to the host, so re-installing the plugin no longer leaves a wrapper that fails every later prompt with `Engine state is not ready`.
 - **Swarm workbench**: `AgyBrainReader` caches a snapshot until the swarm fingerprint changes (member transcripts and subagent directories included), depends only on the `SessionLookupLike`, `SwarmToolStateLike`, and `SwarmToolMetaLike` contracts, and may be supplied per turn through a getter; a truncated `plan.json` or `board.jsonl` reports `degraded` instead of failing (CE-7); `isWithinRoot` rejects an empty root and conversation entries carry the size of the resolving `lstat`.
 - **Removed** the session-header Workbench launcher (`conversation.session.header.actions`); the right-sidebar Workbench tab is the only entry.
+- **Legacy engine recovery**: `classifyEngineHistory` takes the last pre-turn `model/selection` as the engine of a session whose log carries no engine hint, so a pre-v3 session (default DSH selection followed by an Antigravity choice) no longer wakes as DSH and ends its first turn as a silent `blocked` with the input dropped. A readable engine hint or a started turn still forbids a family change. Regression: `tests/host/engine-authority.test.ts`; verified on `:3080` with a synthetic legacy session over `session/prompt` (old build `blocked`, fixed build answered by `gemini-4-neon`).
 
 ## [0.1.0] - 2026-12-05
 

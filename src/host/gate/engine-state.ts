@@ -50,6 +50,7 @@ export function classifyEngineHistory(
   warn?: (message: string) => void,
 ): EngineHistory {
   let state: EngineState | undefined
+  let hasEngineHint = false
   for (const event of events) {
     if (event.type === AGY_ENGINE_EVENT_TYPE || event.type === ENGINE_RECORD) {
       if (event.ignorable !== true) {
@@ -65,6 +66,7 @@ export function classifyEngineHistory(
         continue
       }
       if (state?.turnStarted && state.family !== next.family) return { kind: 'invalid-engine-history' }
+      hasEngineHint = true
       state = { ...next, turnStarted: next.turnStarted || state?.turnStarted === true }
     } else if (event.type === 'turn/start') {
       state = { ...state, family: state?.family ?? 'dsh', turnStarted: true }
@@ -76,7 +78,9 @@ export function classifyEngineHistory(
       const family = familyOfProvider(selection.data.provider)
       if (state && state.family !== family) {
         if (event.type === 'request/header') return { kind: 'invalid-engine-history' }
-        continue // a native selector is not an engine mutation
+        // Legacy sessions recorded only selections: the last pre-turn choice wins.
+        // Once a readable engine hint or a turn exists, a selector cannot change its family.
+        if (hasEngineHint || state.turnStarted) continue
       }
       if (state?.turnStarted && state.model && event.type === 'model/selection') continue
       state = { ...selection.data, family, turnStarted: state?.turnStarted === true || event.type === 'request/header' }
