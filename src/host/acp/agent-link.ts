@@ -5,19 +5,13 @@ import {
   PROTOCOL_VERSION,
   client,
   ndJsonStream,
-  type AvailableCommand,
   type ClientConnection,
   type ContentBlock,
   type InitializeResponse,
   type LoadSessionResponse,
-  type McpServer,
   type NewSessionResponse,
   type PromptResponse,
-  type RequestPermissionRequest,
-  type RequestPermissionResponse,
   type SessionConfigOption,
-  type SessionConfigSelectGroup,
-  type SessionConfigSelectOption,
   type SessionModeState,
   type SessionUpdate,
   type SetSessionConfigOptionResponse,
@@ -25,13 +19,8 @@ import {
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { Readable, Writable } from 'node:stream'
-import {
-  ACP_SESSION_MODES,
-  contextWindowForAgyModel,
-  PLUGIN_ID,
-  type AcpSessionMode,
-} from '../../shared/constants.js'
-import type { AgyAdvertisedModel, AgyAvailableCommand } from '../../shared/contracts.js'
+import { ACP_SESSION_MODES, PLUGIN_ID, type AcpSessionMode } from '../../shared/constants.js'
+import type { AgyAvailableCommand } from '../../shared/contracts.js'
 
 import {
   activeLinks,
@@ -91,8 +80,11 @@ export class AcpAgentLink {
     thoughtOptionId: null,
     modeOptionId: null,
   }
+  private static readonly STDERR_TAIL_MAX = 4096
   /** Set by the child's own `exit` event; `exitCode`/`killed` cannot report death by signal. */
   private exited = false
+  private stderrTail = ''
+  private exitInfo: { readonly code: number | null; readonly signal: NodeJS.Signals | null } | undefined
   private readonly closeGraceMs: number
 
   constructor(
@@ -138,15 +130,34 @@ export class AcpAgentLink {
         this.onClosed?.(err)
       },
     )
-    child.once('exit', () => {
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      if (!text) return
+      const next = this.stderrTail + text
+      this.stderrTail = next.length > AcpAgentLink.STDERR_TAIL_MAX ? next.slice(-AcpAgentLink.STDERR_TAIL_MAX) : next
+    })
+    child.once('exit', (code, sig) => {
       this.exited = true
+      this.exitInfo = { code, signal: sig }
       activeLinks.delete(this)
+      try { this.connection.close() } catch {}
       this.onClosed?.()
     })
   }
 
   get closed(): boolean {
-    return this.connection.signal.aborted || this.child.exitCode !== null || this.child.killed
+    return this.exited || this.connection.signal.aborted || this.child.exitCode !== null || this.child.killed
+  }
+
+  getDiagnosticSummary(): string {
+    const parts: string[] = []
+    if (this.exitInfo) {
+      const { code, signal } = this.exitInfo
+      parts.push(signal ? `exited via ${signal}` : `exited with code ${code ?? 'unknown'}`)
+    }
+    const tail = this.stderrTail.trim()
+    if (tail) parts.push(`stderr: ${tail}`)
+    return parts.join('; ')
   }
 
   get catalog(): AcpCatalogState {
@@ -230,7 +241,7 @@ export class AcpAgentLink {
         clientInfo: { name: PLUGIN_ID, version: '0.1.0' },
         clientCapabilities: {},
       },
-      { cancellationSignal: signal },
+      { cancellationSignal: signal, stopWaitingOnCancel: true },
     )
     this.initResponse = res
     return res
@@ -293,6 +304,7 @@ export class AcpAgentLink {
       }
     }
 
+    const hasConfigOptions = Array.isArray(configOptions) && configOptions.length > 0
     const next = extractCatalogFromConfigOptions(
       configOptions,
       this.observedContextWindows,
@@ -302,15 +314,15 @@ export class AcpAgentLink {
       this.catalogState = {
         models: next.models,
         modelOptionId: next.modelOptionId ?? this.catalogState.modelOptionId,
-        thoughtOptionId: next.thoughtOptionId ?? this.catalogState.thoughtOptionId,
+        thoughtOptionId: hasConfigOptions ? next.thoughtOptionId : this.catalogState.thoughtOptionId,
         modeOptionId: next.modeOptionId ?? this.catalogState.modeOptionId,
       }
       this.onCatalogUpdate?.(this.catalogState)
-    } else if (next.modeOptionId !== null || next.thoughtOptionId !== null || next.modelOptionId !== null) {
+    } else if (hasConfigOptions) {
       this.catalogState = {
         ...this.catalogState,
         modelOptionId: next.modelOptionId ?? this.catalogState.modelOptionId,
-        thoughtOptionId: next.thoughtOptionId ?? this.catalogState.thoughtOptionId,
+        thoughtOptionId: next.thoughtOptionId,
         modeOptionId: next.modeOptionId ?? this.catalogState.modeOptionId,
       }
     }
@@ -339,7 +351,7 @@ export class AcpAgentLink {
         mcpServers: opts.mcpServers ?? [],
         ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}),
       },
-      { cancellationSignal: opts.signal },
+      { cancellationSignal: opts.signal, stopWaitingOnCancel: true },
     )
     this.updateCatalog(res.configOptions, res.sessionId)
     this.captureModesFromState(res.sessionId, res.modes)
@@ -363,7 +375,7 @@ export class AcpAgentLink {
         mcpServers: opts.mcpServers ?? [],
         ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}),
       },
-      { cancellationSignal: opts.signal },
+      { cancellationSignal: opts.signal, stopWaitingOnCancel: true },
     )
     if (res && typeof res === 'object') {
       if ('configOptions' in res) {
@@ -390,7 +402,7 @@ export class AcpAgentLink {
     await this.connection.agent.request(
       AGENT_METHODS.session_close,
       { sessionId: acpSessionId },
-      { cancellationSignal: signal },
+      { cancellationSignal: signal, stopWaitingOnCancel: true },
     )
     this.sessionHandlers.delete(acpSessionId)
     this.sessionCommands.delete(acpSessionId)
@@ -413,7 +425,7 @@ export class AcpAgentLink {
     await this.connection.agent.request(
       AGENT_METHODS.session_set_mode,
       { sessionId: acpSessionId, modeId: normalized },
-      { cancellationSignal: signal },
+      { cancellationSignal: signal, stopWaitingOnCancel: true },
     )
     this.sessionModes.set(acpSessionId, normalized)
   }
@@ -422,7 +434,7 @@ export class AcpAgentLink {
     await this.connection.agent.request(
       AGENT_METHODS.logout,
       {},
-      { cancellationSignal: signal },
+      { cancellationSignal: signal, stopWaitingOnCancel: true },
     )
     this.tierState = undefined
     clearObservedAgyTier()
@@ -437,7 +449,7 @@ export class AcpAgentLink {
     const res = await this.connection.agent.request(
       AGENT_METHODS.session_set_config_option,
       { sessionId: acpSessionId, configId, value },
-      { cancellationSignal: signal },
+      { cancellationSignal: signal, stopWaitingOnCancel: true },
     )
     this.updateCatalog(res.configOptions, acpSessionId)
     return res
@@ -451,7 +463,7 @@ export class AcpAgentLink {
     return this.connection.agent.request(
       AGENT_METHODS.session_prompt,
       { sessionId: acpSessionId, prompt },
-      { cancellationSignal: signal },
+      { cancellationSignal: signal, stopWaitingOnCancel: true },
     )
   }
 

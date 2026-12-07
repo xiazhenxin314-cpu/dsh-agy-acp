@@ -127,26 +127,36 @@ export async function syncAcpSessionOptions(
   target: { readonly modelId?: string; readonly reasoningEffort?: string },
   signal?: AbortSignal,
 ): Promise<void> {
-  const catalog = link.catalog
   if (typeof link.setConfigOption === 'function') {
-    if (target.modelId && catalog?.modelOptionId) {
-      await link.setConfigOption(acpSessionId, catalog.modelOptionId, target.modelId, signal).catch((err) => {
+    const modelOptionId = link.catalog?.modelOptionId
+    if (target.modelId && modelOptionId) {
+      try {
+        await link.setConfigOption(acpSessionId, modelOptionId, target.modelId, signal)
+      } catch (err) {
+        if (signal?.aborted || link.closed) throw err
         ctx.logger?.warn?.(`dsh-agy-acp: setConfigOption(model=${target.modelId}) failed:`, err)
-      })
+      }
     }
-    if (target.reasoningEffort && catalog?.thoughtOptionId) {
-      await link.setConfigOption(acpSessionId, catalog.thoughtOptionId, target.reasoningEffort, signal).catch((err) => {
+    const thoughtOptionId = link.catalog?.thoughtOptionId
+    if (target.reasoningEffort && thoughtOptionId) {
+      try {
+        await link.setConfigOption(acpSessionId, thoughtOptionId, target.reasoningEffort, signal)
+      } catch (err) {
+        if (signal?.aborted || link.closed) throw err
         ctx.logger?.warn?.(`dsh-agy-acp: setConfigOption(thought_level=${target.reasoningEffort}) failed:`, err)
-      })
+      }
     }
   }
   if (typeof link.setSessionMode === 'function') {
     const desiredMode = getSessionDesiredAcpMode(dshSessionId, agent, config)
     const currentMode = typeof link.getSessionMode === 'function' ? link.getSessionMode(acpSessionId) : undefined
     if (currentMode === undefined || desiredMode !== currentMode) {
-      await link.setSessionMode(acpSessionId, desiredMode, signal).catch((err) => {
+      try {
+        await link.setSessionMode(acpSessionId, desiredMode, signal)
+      } catch (err) {
+        if (signal?.aborted || link.closed) throw err
         ctx.logger?.warn?.(`dsh-agy-acp: setSessionMode(${desiredMode}) failed:`, err)
-      })
+      }
     }
   }
 }
@@ -195,6 +205,7 @@ export async function openOrReuseAcpSession(opts: {
       // The agent no longer holds the session (or refused to reload it): fall through
       // to a fresh session instead of prompting an id this process cannot address.
       opts.mcpBridge.releaseTenant(tenantKey)
+      if (opts.signal.aborted || opts.link.closed) throw err
       opts.ctx?.logger?.warn?.(`dsh-agy-acp: session/load(${saved.acpSessionId}) failed; starting a new ACP session:`, err)
     }
   }
@@ -292,7 +303,9 @@ export async function commitSyncWatermark(
     throw new RangeError(`dsh-agy-acp: invalid ACP sync watermark ${String(nextSyncedCount)} for session ${sessionId}`)
   }
   const model = commit.modelId ?? previous?.currentModel
-  const effort = commit.reasoningEffort ?? previous?.currentEffort
+  const modelChanged = commit.modelId !== undefined && commit.modelId !== previous?.currentModel
+  const hasExplicitEffort = Object.prototype.hasOwnProperty.call(commit, 'reasoningEffort')
+  const effort = hasExplicitEffort || modelChanged ? commit.reasoningEffort : previous?.currentEffort
   const linkIdentity = commit.linkIdentity ?? previous?.linkIdentity
   const record: AcpSessionRecord = {
     acpSessionId: commit.acpSessionId,

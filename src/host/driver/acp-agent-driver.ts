@@ -19,6 +19,7 @@ import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import type { AgyAcpPluginConfig } from '../config.js'
 import type { AgyProcessPool } from '../acp/process-pool.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
+import { extractContentText } from '../acp/turn-helpers.js'
 import { assembleAcpSystemPrompt, type AcpSystemPromptAssembly } from '../adapter/trajectory-prompt.js'
 import { recordForwardedPrompt } from '../adapter/forwarded-prompt-record.js'
 import { bridgeAcpPermission } from '../approval/permission-bridge.js'
@@ -44,6 +45,7 @@ import {
 import type { BrainReaderDep } from './driver-recorder-types.js'
 import { buildAcpTurnPreamble } from './driver-prompt-recording.js'
 import { createAcpTurnRecorder, type SessionAppendLike } from './driver-stream.js'
+import { AcpEmptyResponseError } from './driver-turn-tail.js'
 
 export interface AcpAgentDriverDeps {
   readonly ctx: Context
@@ -329,8 +331,17 @@ export class AcpAgentDriver {
         forwardedContexts: [...promptAssembly.forwardedContexts],
       })
 
+      let sawOutput = false
       const unregister = link.registerSession(activeAcpId, {
         onUpdate: (update) => {
+          if (
+            update.sessionUpdate === 'tool_call'
+            || update.sessionUpdate === 'tool_call_update'
+            || ((update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk')
+              && extractContentText(update.content).length > 0)
+          ) {
+            sawOutput = true
+          }
           try {
             recorder.handleUpdate(update)
           } catch (err) {
@@ -340,7 +351,7 @@ export class AcpAgentDriver {
           }
         },
         onPermission: (req, sig) =>
-          bridgeAcpPermission(this.deps.ctx, agent, req, sig, { config: this.deps.config }),
+          bridgeAcpPermission(this.deps.ctx, agent, req, AbortSignal.any([sig, signal]), { config: this.deps.config }),
       })
 
       let response: Awaited<ReturnType<typeof link.prompt>>
@@ -352,17 +363,22 @@ export class AcpAgentDriver {
       if (updateFailure !== undefined) throw updateFailure
 
       const aborted = signal.aborted || response.stopReason === 'cancelled'
+      if (!aborted && response.stopReason === 'end_turn' && !sawOutput) {
+        throw new AcpEmptyResponseError(link.getDiagnosticSummary?.())
+      }
       recorder.completeTurn(response, { aborted, startedAt })
-      // Only a settled prompt may advance the watermark; an aborted turn keeps the
+      // Only a settled prompt may advance the watermark; an aborted or non-completed turn keeps the
       // context its next turn must still resend. The mapping identity is persisted
       // either way, because this turn did open that ACP session.
-      const syncedMessageCount = aborted ? unsettledWatermark(saved, opened.isFreshAcpSession) : nextSyncedCount
+      const settledCleanly = !aborted && (response.stopReason === 'end_turn' || response.stopReason === 'max_tokens')
+      const syncedMessageCount = settledCleanly ? nextSyncedCount : unsettledWatermark(saved, opened.isFreshAcpSession)
       await commitSyncWatermark(this.deps.sessionStore, sessionId, saved, syncedMessageCount, {
         acpSessionId: activeAcpId,
         cwd,
         lastSurfaceReplaceGeneration: currentReplaceGen,
         linkIdentity,
         ...targetSelection,
+        reasoningEffort: targetSelection.reasoningEffort,
       })
     } catch (err) {
       // A cancel we triggered for a persistence failure is an error outcome, not a user abort.
@@ -387,6 +403,7 @@ export class AcpAgentDriver {
             lastSurfaceReplaceGeneration: currentReplaceGen,
             linkIdentity,
             ...targetSelection,
+            reasoningEffort: targetSelection.reasoningEffort,
           }).catch((error: unknown) => {
             this.deps.ctx.logger?.warn?.('dsh-agy-acp: the ACP session opened by a failed turn was not recorded:', error)
           })

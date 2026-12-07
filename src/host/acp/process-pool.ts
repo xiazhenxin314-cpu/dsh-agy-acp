@@ -44,6 +44,7 @@ export class AgyProcessPool {
   private discoveredLinkIdentity: string | undefined
   private binaryCache: AgyBinaryInfo | undefined
   private binaryProbePromise: Promise<AgyBinaryInfo> | undefined
+  private readonly disposeController = new AbortController()
   private disposed = false
 
   constructor(
@@ -163,8 +164,11 @@ export class AgyProcessPool {
         child.once('error', reject)
       })
 
+      const connectSignal = signal
+        ? AbortSignal.any([signal, this.disposeController.signal])
+        : this.disposeController.signal
       try {
-        await Promise.race([link.initialize(signal), spawnPromise])
+        await Promise.race([link.initialize(connectSignal), spawnPromise])
         if (spawnError !== undefined) throw spawnError
         // A dispose() that raced this connect must not leave a live agent process behind.
         if (this.disposed) throw new Error('dsh-agy-acp: process pool was disposed during connect')
@@ -172,6 +176,7 @@ export class AgyProcessPool {
         return link
       } catch (err) {
         await link.close().catch(() => {})
+        if (this.disposed) throw new Error('dsh-agy-acp: process pool was disposed during connect')
         throw err
       } finally {
         child.off('error', onSpawnError)
@@ -188,22 +193,25 @@ export class AgyProcessPool {
    * are populated using an ephemeral discovery session, then release it.
    */
   async discoverModels(cwd: string, signal?: AbortSignal): Promise<readonly AgyAdvertisedModel[]> {
-    const link = await this.ensureLink(signal)
+    const discoverySignal = signal
+      ? AbortSignal.any([signal, this.disposeController.signal])
+      : this.disposeController.signal
+    const link = await this.ensureLink(discoverySignal)
     if (link.catalog.models.length > 0 && this.discoveredLinkIdentity === link.identity) {
       return link.catalog.models
     }
     if (this.discoveryPromise) return this.discoveryPromise
 
     const run = (async (): Promise<readonly AgyAdvertisedModel[]> => {
-      const discovery = await link.newSession(cwd, signal)
+      const discovery = await link.newSession(cwd, discoverySignal)
       try {
         const modelOptionId = link.catalog.modelOptionId
         if (modelOptionId) {
           for (const model of [...link.catalog.models]) {
-            if (signal?.aborted || link.closed) break
+            if (discoverySignal.aborted || link.closed) break
             if (link.hasObservedModelEfforts(model.id)) continue
             try {
-              await link.setConfigOption(discovery.sessionId, modelOptionId, model.id, signal)
+              await link.setConfigOption(discovery.sessionId, modelOptionId, model.id, discoverySignal)
             } catch (err) {
               this.ctx.logger?.debug?.(
                 `[agy-acp] model effort probe skipped for ${model.id}: ${err instanceof Error ? err.message : String(err)}`,
@@ -216,7 +224,9 @@ export class AgyProcessPool {
         }
         return link.catalog.models
       } finally {
-        if (link.supportsCloseSession) await link.closeSession(discovery.sessionId, signal).catch(() => {})
+        if (link.supportsCloseSession && !link.closed) {
+          await link.closeSession(discovery.sessionId, AbortSignal.timeout(3000)).catch(() => {})
+        }
       }
     })()
 
@@ -230,7 +240,8 @@ export class AgyProcessPool {
 
   async dispose(): Promise<void> {
     this.disposed = true
-    // A connect or discovery pass in flight closes itself once it observes `disposed`.
+    this.disposeController.abort(new Error('dsh-agy-acp: process pool is disposed'))
+    // A connect or discovery pass in flight aborts and closes itself once disposed.
     await this.connectPromise?.catch(() => {})
     await this.discoveryPromise?.catch(() => {})
     this.discoveredLinkIdentity = undefined

@@ -28,6 +28,13 @@ const ACP_TOOL_FAILED = 'ACP_TOOL_FAILED'
 const ACP_TOOL_ABORTED = 'ACP_TOOL_ABORTED'
 const ACP_TOOL_UNREPORTED = 'ACP_TOOL_UNREPORTED'
 const ACP_DRIVER_ERROR = 'ACP_DRIVER_ERROR'
+const ACP_EMPTY_RESPONSE = 'ACP_EMPTY_RESPONSE'
+
+export class AcpEmptyResponseError extends Error {
+  constructor(diagnostic?: string) {
+    super(`AGY ACP ended the turn with no response content${diagnostic ? ` (${diagnostic})` : ''}.`)
+  }
+}
 
 /** The explicit failure one unsettled tool call is recorded with. */
 export interface AcpToolFailure { readonly code: string; readonly reason: string }
@@ -206,6 +213,24 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
       return
     }
     if (stopReason === 'end_turn') {
+      if (ops.modelSteps() === 0 && ops.openRound() === 0) {
+        const failure = {
+          message: new AcpEmptyResponseError().message,
+          code: ACP_EMPTY_RESPONSE,
+        }
+        ops.emitAgentError(failure)
+        if (ops.appendFailed()) ops.abandonFailedTail()
+        ops.beginFinish()
+        try {
+          ops.settleLogOnlyAttempt()
+          ops.closeStep()
+          ops.appendEvent('turn/end', { turn: ops.turn, reason: { kind: 'error', error: failure } })
+        } catch {
+          ops.abandonFailedTail()
+        }
+        ops.markEnded()
+        return
+      }
       finishTurn({ kind: 'completed' }, turnUsage, true)
       return
     }
@@ -245,7 +270,10 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
         turn: ops.turn,
         reason: {
           kind: 'error',
-          error: { message: error instanceof Error ? error.message : String(error), code: ACP_DRIVER_ERROR },
+          error: {
+            message: error instanceof Error ? error.message : String(error),
+            code: error instanceof AcpEmptyResponseError ? ACP_EMPTY_RESPONSE : ACP_DRIVER_ERROR,
+          },
         },
       })
     } catch {

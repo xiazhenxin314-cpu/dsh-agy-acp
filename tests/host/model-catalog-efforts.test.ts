@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { extractCatalogFromConfigOptions, type ObservedModelEffort } from '../../lib/host/acp/agent-link-helpers.js'
 import { AgyProcessPool } from '../../lib/host/acp/process-pool.js'
 import { Config } from '../../lib/host/config.js'
+import { commitSyncWatermark, syncAcpSessionOptions } from '../../lib/host/driver/driver-helpers.js'
 import { readSharedConfigFields } from '../../lib/host/routes/helpers.js'
 
 const FAKE_MULTI_MODEL_AGENT = `#!/usr/bin/env node
@@ -173,8 +174,8 @@ test('AgyProcessPool.discoverModels probes real per-model thought_level, tolerat
     assert.deepEqual(models.find((m) => m.id === 'gemini-pro-orchestrator')?.efforts, [])
     assert.deepEqual(models.find((m) => m.id === 'broken-probe-model')?.efforts, [])
 
-    // thoughtOptionId must stay preserved even after probing a 0-effort Orchestrator model.
-    assert.equal(pool.getCachedCatalogState()?.thoughtOptionId, 'thought_level')
+    // thoughtOptionId reflects the latest active model's configOptions (null after 0-effort Orchestrator).
+    assert.equal(pool.getCachedCatalogState()?.thoughtOptionId, null)
 
     const frames = readFileSync(log, 'utf8').split('\n').filter(Boolean)
     assert.equal(frames.includes('session/set_config_option:gemini-4-hydrogen'), false, 'default model already observed from session/new')
@@ -205,4 +206,109 @@ test('T6: filterSidebarByEngine defaults to false in Config schema and route hel
 
   const shared = readSharedConfigFields({ config: {} } as never)
   assert.equal(shared.filterSidebarByEngine, false)
+})
+
+test('syncAcpSessionOptions re-reads link.catalog after setting model and rethrows on abort or closed link', async () => {
+  const calls: Array<{ id: string; value: string }> = []
+  let catalogState = {
+    models: [],
+    modelOptionId: 'model' as string | null,
+    thoughtOptionId: null as string | null,
+    modeOptionId: null as string | null,
+  }
+  const link: any = {
+    closed: false,
+    get catalog() { return catalogState },
+    setConfigOption: async (_sid: string, configId: string, value: string) => {
+      calls.push({ id: configId, value })
+      if (configId === 'model' && value === 'gemini-4-hydrogen') {
+        catalogState = { ...catalogState, thoughtOptionId: 'thought_level' }
+      } else if (configId === 'model' && value === 'gemini-pro-orchestrator') {
+        catalogState = { ...catalogState, thoughtOptionId: null }
+      }
+      return { configOptions: [] }
+    },
+  }
+  const ctx: any = { logger: { warn() {} } }
+  const agent: any = { id: 'a1', session: {} }
+
+  // Switching from 0-effort model (thoughtOptionId=null) to thought-supporting model must apply thought_level.
+  await syncAcpSessionOptions(ctx, link, 'acp-1', 'dsh-1', agent, {} as any, {
+    modelId: 'gemini-4-hydrogen',
+    reasoningEffort: 'high',
+  })
+  assert.deepEqual(calls, [
+    { id: 'model', value: 'gemini-4-hydrogen' },
+    { id: 'thought_level', value: 'high' },
+  ])
+
+  // Switching back to 0-effort model clears thoughtOptionId, so thought_level must NOT be sent.
+  calls.length = 0
+  await syncAcpSessionOptions(ctx, link, 'acp-1', 'dsh-1', agent, {} as any, {
+    modelId: 'gemini-pro-orchestrator',
+    reasoningEffort: 'high',
+  })
+  assert.deepEqual(calls, [{ id: 'model', value: 'gemini-pro-orchestrator' }])
+
+  // When signal is aborted or link is closed, setConfigOption errors must be rethrown rather than swallowed.
+  const ac = new AbortController()
+  const failingLink: any = {
+    closed: false,
+    catalog: { models: [], modelOptionId: 'model', thoughtOptionId: 'thought_level', modeOptionId: null },
+    setConfigOption: async () => {
+      ac.abort()
+      throw new Error('aborted during setConfigOption')
+    },
+  }
+  await assert.rejects(
+    syncAcpSessionOptions(ctx, failingLink, 'acp-1', 'dsh-1', agent, {} as any, { modelId: 'm1' }, ac.signal),
+    /aborted during setConfigOption/,
+  )
+
+  const closedLink: any = {
+    closed: true,
+    catalog: { models: [], modelOptionId: 'model', thoughtOptionId: 'thought_level', modeOptionId: null },
+    setConfigOption: async () => { throw new Error('link closed during setConfigOption') },
+  }
+  await assert.rejects(
+    syncAcpSessionOptions(ctx, closedLink, 'acp-1', 'dsh-1', agent, {} as any, { modelId: 'm1' }),
+    /link closed during setConfigOption/,
+  )
+})
+
+test('commitSyncWatermark does not resurrect previous currentEffort when model changes or effort is cleared', async () => {
+  const store = {
+    serialize: async (_id: string, op: () => Promise<unknown>) => op(),
+    set: async () => {},
+  }
+  const previous = {
+    acpSessionId: 'acp-1',
+    cwd: '/work',
+    syncedMessageCount: 2,
+    lastSurfaceReplaceGeneration: 0,
+    currentModel: 'gemini-4-hydrogen',
+    currentEffort: 'xhigh',
+    linkIdentity: 'link-1',
+  }
+
+  // Model changed to a model without effort: previous currentEffort must NOT be resurrected.
+  const afterModelChange = await commitSyncWatermark(store as any, 'dsh-1', previous, 3, {
+    acpSessionId: 'acp-1',
+    cwd: '/work',
+    lastSurfaceReplaceGeneration: 0,
+    modelId: 'gemini-pro-orchestrator',
+  })
+  assert.equal(afterModelChange.currentModel, 'gemini-pro-orchestrator')
+  assert.equal('currentEffort' in afterModelChange, false)
+
+  // Same model, reasoningEffort explicitly cleared (undefined): previous currentEffort must NOT be resurrected.
+  const afterClear = await commitSyncWatermark(store as any, 'dsh-1', previous, 4, {
+    acpSessionId: 'acp-1',
+    cwd: '/work',
+    lastSurfaceReplaceGeneration: 0,
+    modelId: 'gemini-4-hydrogen',
+    reasoningEffort: undefined,
+  })
+  assert.equal(afterClear.currentModel, 'gemini-4-hydrogen')
+  assert.equal('currentEffort' in afterClear, false)
 })

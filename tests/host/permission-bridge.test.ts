@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { buildSessionHeader, Session, SessionId } from '@deepseek-ai/dsh-session'
+import { AcpAgentDriver } from '../../lib/host/driver/acp-agent-driver.js'
 import {
   bridgeAcpPermission,
   clearSessionTurboAutoApprove,
@@ -288,4 +291,78 @@ test('Interactive workspace-write + ask still delegates to approval.request()', 
   const response = await bridgeAcpPermission(ctx as any, askAgent as any, permissionRequest(), new AbortController().signal)
   assert.deepEqual(response, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
   assert.equal(approvalCalls, 1)
+})
+
+test('cancelling an active ACP turn immediately aborts a pending approval.request() without deadlocking', async () => {
+  const id = SessionId('perm-cancel-deadlock')
+  const session = Session.create(id, undefined, buildSessionHeader(id, { cwd: '/repo' }))
+  let approvalSignal: AbortSignal | undefined
+  let resolvePermission!: (res: unknown) => void
+  const permissionDone = new Promise((resolve) => { resolvePermission = resolve })
+  let registered: { onPermission: (req: any, sig: AbortSignal) => Promise<any> } | undefined
+
+  const ctx: any = {
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    agents: { turnBoundaryOf: () => ({ lastTurn: 0 }) },
+    approval: {
+      request: (req: { signal: AbortSignal }) => new Promise((resolve) => {
+        approvalSignal = req.signal
+        if (req.signal.aborted) { resolve('cancelled'); return }
+        req.signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+      }),
+    },
+  }
+  const link: any = {
+    identity: 'link-perm',
+    supportsLoadSession: false,
+    newSession: async () => ({ sessionId: 'acp-perm-1' }),
+    registerSession: (_id: string, cb: any) => { registered = cb; return () => {} },
+    prompt: async (_id: string, _blocks: unknown, turnSignal: AbortSignal) => {
+      // Simulate ACP peer sending session/request_permission with a never-aborting SDK signal.
+      const sdkSignal = new AbortController().signal
+      const permPromise = registered!.onPermission(permissionRequest(), sdkSignal)
+      permPromise.then(resolvePermission)
+      return new Promise((_resolve, reject) => {
+        turnSignal.addEventListener('abort', () => reject(new Error('turn aborted')), { once: true })
+      })
+    },
+    cancel: async () => {},
+  }
+  const agent: any = {
+    id,
+    session,
+    status: 'idle',
+    ctx,
+    runMaintenance: (task: (signal: AbortSignal) => Promise<unknown>) => task(new AbortController().signal),
+  }
+  const driver = new AcpAgentDriver({
+    ctx,
+    pool: { ensureLink: async () => link } as any,
+    sessionStore: {
+      stateOf: () => ({ family: 'agy-acp', turnStarted: true, model: 'gemini-4-hydrogen' }),
+      isChanging: () => false,
+      saveEngine: async () => {},
+      get: () => undefined,
+      serialize: async (_id: string, fn: () => Promise<unknown>) => fn(),
+      set: async () => {},
+    } as any,
+    mcpBridge: { start: async () => {}, releaseTenant: () => {} } as any,
+    mcpCatalog: { describeForAgent: () => [], getImageGenGuidance: () => null } as any,
+    config: {} as any,
+    brainReader: { recordToolUpdate: () => {} } as any,
+  })
+
+  try {
+    await driver.admitMessage(agent, createUserMessage({ content: [{ type: 'text', text: 'run cmd' }] }), new AbortController().signal)
+    const deadline = Date.now() + 2000
+    while (!approvalSignal && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5))
+    assert.ok(approvalSignal, 'approval.request should be pending')
+    assert.equal(approvalSignal.aborted, false)
+
+    assert.equal(driver.cancelSession(String(id)), true)
+    assert.equal(approvalSignal.aborted, true, 'turn cancel must abort the combined approval signal immediately')
+    assert.deepEqual(await permissionDone, { outcome: { outcome: 'cancelled' } })
+  } finally {
+    await driver.dispose()
+  }
 })

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import type { PromptResponse } from '@agentclientprotocol/sdk'
+import type { ContentBlock, PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk'
+import { buildSessionHeader, Session, SessionId } from '@deepseek-ai/dsh-session'
+import { AcpAgentDriver } from '../../lib/host/driver/acp-agent-driver.js'
 import {
   assertExactUsage, assistantTranscript, endTurn, exactUsage, harness, kindsOf, messagesOf, prompt,
   textUpdate, toolCall, toolStatus, usageUpdate, validateReleased, type StoredEvent,
@@ -174,4 +176,111 @@ describe('ACP multi-round sequencing', () => {
     })
     assertExactUsage(h.session)
   })
+})
+
+describe('ACP empty end_turn rejection', () => {
+  it('fails an end_turn with 0 text, 0 thought, and 0 tool calls instead of silently completing', () => {
+    const h = harness('empty-end-turn')
+    h.recorder.startTurn(prompt())
+    h.recorder.completeTurn({ stopReason: 'end_turn' } as PromptResponse)
+
+    const events = validateReleased(h.session)
+    assert.deepEqual(kindsOf(events), ['turn/start', 'step/start:1', 'user/message', 'step/end:1', 'turn/end'])
+    const ended = events.at(-1)!.data as { reason: { kind: string; error?: { code?: string; message?: string } } }
+    assert.equal(ended.reason.kind, 'error')
+    assert.equal(ended.reason.error?.code, 'ACP_EMPTY_RESPONSE')
+    assert.match(String(ended.reason.error?.message), /no response content/)
+    assert.equal(messagesOf(events).length, 0)
+  })
+
+  async function runDriver(output?: ContentBlock) {
+    const id = SessionId('empty-driver-turn')
+    const session = Session.create(id, undefined, { ...buildSessionHeader(id, { cwd: '/repo' }), delegationDepth: 0 })
+    const records = new Map<string, any>()
+    records.set(String(id), {
+      acpSessionId: 'acp-reused',
+      cwd: '/repo',
+      syncedMessageCount: 3,
+      lastSurfaceReplaceGeneration: 0,
+      linkIdentity: 'link-empty',
+    })
+    let writes = 0
+    const ctx: any = {
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      agents: { turnBoundaryOf: () => ({ lastTurn: 0 }) },
+    }
+    let onUpdate: ((update: SessionUpdate) => void) | undefined
+    const link: any = {
+      identity: 'link-empty',
+      supportsLoadSession: true,
+      loadSession: async () => ({}),
+      newSession: async () => ({ sessionId: 'acp-new' }),
+      registerSession: (_id: string, callbacks: { onUpdate: typeof onUpdate }) => {
+        onUpdate = callbacks.onUpdate
+        return () => { onUpdate = undefined }
+      },
+      prompt: async () => {
+        if (output) onUpdate!({ sessionUpdate: 'agent_message_chunk', content: output })
+        return { stopReason: 'end_turn' }
+      },
+      cancel: async () => {},
+      getDiagnosticSummary: () => 'exited with code 1; stderr: upstream reset',
+    }
+    const agent: any = {
+      id,
+      session,
+      status: 'idle',
+      ctx,
+      runMaintenance: (task: (signal: AbortSignal) => Promise<unknown>) => task(new AbortController().signal),
+    }
+    const driver = new AcpAgentDriver({
+      ctx,
+      pool: { ensureLink: async () => link } as any,
+      sessionStore: {
+        stateOf: () => ({ family: 'agy-acp', turnStarted: true, model: 'gemini-4-hydrogen' }),
+        isChanging: () => false,
+        saveEngine: async () => {},
+        get: (k: string) => records.get(k),
+        serialize: async (_k: string, fn: () => Promise<unknown>) => fn(),
+        set: async (k: string, v: any) => { writes += 1; records.set(k, v) },
+      } as any,
+      mcpBridge: { start: async () => {}, releaseTenant: () => {} } as any,
+      mcpCatalog: { describeForAgent: () => [], getImageGenGuidance: () => null } as any,
+      config: {} as any,
+      brainReader: { recordToolUpdate: () => {} } as any,
+    })
+
+    try {
+      await driver.admitMessage(agent, prompt('hello?'), new AbortController().signal)
+      const deadline = Date.now() + 2000
+      while ((writes === 0 || driver.isActive(agent)) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5))
+      return { session, syncedMessageCount: records.get(String(id)).syncedMessageCount }
+    } finally {
+      await driver.dispose()
+    }
+  }
+
+  it('AcpAgentDriver fails an empty end_turn with diagnostics and does not advance syncedMessageCount', async () => {
+    const { session, syncedMessageCount } = await runDriver()
+    const ended = session.snapshotEvents().at(-1)!
+    assert.equal(ended.type, 'turn/end')
+    const reason = (ended.data as any).reason
+    assert.equal(reason.kind, 'error')
+    assert.equal(reason.error.code, 'ACP_EMPTY_RESPONSE')
+    assert.match(String(reason.error.message), /no response content/)
+    assert.match(String(reason.error.message), /upstream reset/)
+    assert.equal(syncedMessageCount, 3, 'empty error turn must not advance syncedMessageCount')
+  })
+
+  for (const [output, text] of [
+    [{ type: 'resource_link', name: 'report', uri: 'file:///report' }, '[resource: report]'],
+    [{ type: 'resource', resource: { uri: 'file:///report', text: 'report text' } }, 'report text'],
+  ] satisfies Array<[ContentBlock, string]>) {
+    it(`completes a standalone ACP turn containing only ${output.type}`, async () => {
+      const { session } = await runDriver(output)
+      const events = validateReleased(session)
+      assert.deepEqual((events.at(-1)!.data as any).reason, { kind: 'completed' })
+      assert.deepEqual(assistantTranscript(session).flatMap(message => message.content), [{ type: 'text', text }])
+    })
+  }
 })
