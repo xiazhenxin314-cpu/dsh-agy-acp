@@ -18,7 +18,9 @@ import {
 } from '../../shared/constants.js'
 import type {
   AgyCommandsSnapshot,
+  AgyConfigSnapshot,
   AgyStatusResponse,
+  AgyThemesConfigSnapshot,
   ModelRouteRef,
   SessionOptionsResponse,
   UpdateAgyConfigRequest,
@@ -36,19 +38,17 @@ import {
   setSessionCordisEnabled,
 } from '../submodules/registry.js'
 import { readSessionAgyTelemetry } from '../telemetry/projection.js'
-import { isThemesPluginEnabled } from '../theme-state.js'
+import { hasThemesConfigKey, isThemesOnlyPayload } from '../themes-config.js'
+import { isThemesPluginEnabled, writeThemesConfig } from '../theme-state.js'
 import { isValidConvId } from '../workbench/brain-reader.js'
 import { handleAgyAuthRoutes } from './auth-routes.js'
 import {
   API_TELEMETRY_PATH,
   MAX_ACCOUNT_REMARK_LEN,
-  MAX_HERO_BADGE_LEN,
-  MAX_HERO_TITLE_LEN,
   emptyWorkbenchSnapshot,
   fallbackAuthStatus,
   CONFIG_ENUM_VALIDATORS,
   isOwnerPeer,
-  isThemePreset,
   readBoundedToken,
   readConfigSnapshot,
   readJsonRecord,
@@ -67,21 +67,18 @@ export type { ApiRouteDeps } from './helpers.js'
 export type WebRouteDeps = ApiRouteDeps & {
 }
 
-const THEME_FIELDS = ['dshTheme', 'agyTheme', 'activeTheme', 'agyAutoTheme'] as const
 /** Longest accepted artifact path inside one conversation directory. */
 const MAX_ARTIFACT_FILE_LEN = 512
 const BOOLEAN_FIELDS = [
-  'agyAutoLink', 'manualOverride', 'soulMemoryEnabled', 'cordisDefaultEnabled',
-  'presentEnabled', 'forwardWorkspaceInstructions', 'turboAutoApprove',
-  'hideHeroPresetInAgy', 'filterSidebarByEngine', 'staticVisualMode', 'heroAsciiEnabled',
+  'soulMemoryEnabled', 'cordisDefaultEnabled', 'presentEnabled',
+  'forwardWorkspaceInstructions', 'turboAutoApprove', 'hideHeroPresetInAgy',
+  'filterSidebarByEngine',
 ] as const
 const STRING_FIELDS = [
   { key: 'accountRemark', maxLen: MAX_ACCOUNT_REMARK_LEN },
-  { key: 'heroTitle', maxLen: MAX_HERO_TITLE_LEN },
-  { key: 'heroBadge', maxLen: MAX_HERO_BADGE_LEN },
 ] as const
 const CONFIG_SETTER_KEYS = [
-  ...THEME_FIELDS, ...BOOLEAN_FIELDS, 'acpPermissionMode', 'heroAsciiLayout', 'heroAsciiColorMode', 'heroAsciiCellSize', 'heroTitle', 'heroBadge', 'accountRemark',
+  ...BOOLEAN_FIELDS, 'acpPermissionMode', 'accountRemark',
 ] as const
 
 /** Whether `value` is one of the failure statuses the wiring may report. */
@@ -237,23 +234,37 @@ async function handleSessionEnginePost(req: IncomingMessage, res: ServerResponse
   })
 }
 
+/**
+ * Hand a pure-theme payload to the theme engine, which owns the keys, their
+ * validation, the composer settings' row, and the durable write. A disabled
+ * engine rejects the request instead of reporting a change it cannot persist.
+ */
+async function handleThemeConfigCompat(
+  res: ServerResponse,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  if (!isThemesPluginEnabled()) return sendJson(res, 409, { error: 'Theme engine is disabled' })
+  const result = await writeThemesConfig(payload)
+  if (result.status !== 200 || !result.snapshot) {
+    return sendJson(res, result.status, { error: sanitizeMessage(result.error, 'Failed to persist theme config') })
+  }
+  const body: AgyThemesConfigSnapshot = { ...result.snapshot }
+  sendJson(res, 200, body)
+}
+
 async function handleConfigPost(req: IncomingMessage, res: ServerResponse, deps: WebRouteDeps): Promise<void> {
   const rawBody = await readJsonRecord(req, res)
   if (!rawBody) return
+  // Compatibility address for clients built before the split: a payload of theme
+  // keys and nothing else belongs to the theme entry end to end.
+  if (isThemesOnlyPayload(rawBody)) return handleThemeConfigCompat(res, rawBody)
+  // The main entry keeps no theme field, no theme validation, and no theme write path.
+  if (hasThemesConfigKey(rawBody)) {
+    return sendJson(res, 400, { error: 'Theme settings are owned by the theme engine' })
+  }
+
   const payload = rawBody as UpdateAgyConfigRequest
   const nextPatch: Record<string, unknown> = {}
-
-  for (const field of THEME_FIELDS) {
-    const val = payload[field]
-    if (val === undefined) continue
-    if (!isThemePreset(val)) return sendJson(res, 400, { error: `Invalid ${field}` })
-    nextPatch[field] = val
-  }
-  if (nextPatch.dshTheme !== undefined && nextPatch.activeTheme === undefined) nextPatch.activeTheme = nextPatch.dshTheme
-  else if (nextPatch.activeTheme !== undefined && nextPatch.dshTheme === undefined) nextPatch.dshTheme = nextPatch.activeTheme
-  if (nextPatch.agyTheme !== undefined && nextPatch.agyAutoTheme === undefined) nextPatch.agyAutoTheme = nextPatch.agyTheme
-  else if (nextPatch.agyAutoTheme !== undefined && nextPatch.agyTheme === undefined) nextPatch.agyTheme = nextPatch.agyAutoTheme
-
   for (const [key, check] of CONFIG_ENUM_VALIDATORS) {
     const val = payload[key]
     if (val === undefined) continue
@@ -325,15 +336,7 @@ async function dispatchGet(
       defaultDshSelection: defaultDsh,
       defaultAgySelection: deps.defaultsTracker.getAgyDefault(),
       availableAgyModels: deps.pool.getCachedModels(),
-      themesEnabled: isThemesPluginEnabled(),
-      themeConfig: {
-        dshTheme: cfg.dshTheme,
-        agyTheme: cfg.agyTheme,
-        activeTheme: cfg.dshTheme,
-        agyAutoLink: cfg.agyAutoLink,
-        agyAutoTheme: cfg.agyTheme,
-        manualOverride: cfg.manualOverride,
-      },
+      // Theme and Hero copy settings are served by GET /api/agy-acp-themes/status.
       strictSingleModelLock: deps.config.strictSingleModelLock,
       ...readSharedConfigFields(deps),
       authStatus,

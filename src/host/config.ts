@@ -1,16 +1,7 @@
 import z from '@deepseek-ai/schemastery'
 import {
   ACP_SESSION_MODES,
-  DEFAULT_AGY_AUTO_THEME,
-  HERO_ASCII_CELL_SIZES,
-  HERO_ASCII_COLOR_MODES,
-  HERO_ASCII_LAYOUTS,
-  THEME_IDS,
   type AcpSessionMode,
-  type HeroAsciiCellSize,
-  type HeroAsciiColorMode,
-  type HeroAsciiLayout,
-  type ThemePresetId,
 } from '../shared/constants.js'
 
 export interface VolatileField<T> {
@@ -23,18 +14,6 @@ export interface AgyAcpPluginConfig {
   agyBin: string
   /** Whether Turn-1 lock also freezes intra-family AGY model switching. */
   strictSingleModelLock: boolean
-  /** Volatile UI theme preset for DSH sessions. */
-  dshTheme: VolatileField<ThemePresetId>
-  /** Volatile UI theme preset for AGY ACP sessions. */
-  agyTheme: VolatileField<ThemePresetId>
-  /** @deprecated Legacy volatile UI theme preset preference. */
-  activeTheme: VolatileField<ThemePresetId>
-  /** @deprecated Legacy auto-link flag. */
-  agyAutoLink: VolatileField<boolean>
-  /** @deprecated Legacy linked AGY theme. */
-  agyAutoTheme: VolatileField<ThemePresetId>
-  /** @deprecated Legacy manual override flag. */
-  manualOverride: VolatileField<boolean>
   /** Volatile flag: inject DSH SOUL/MEMORY sections and expose memory_* MCP tools. */
   soulMemoryEnabled: VolatileField<boolean>
   /** Volatile flag: default Cordis Dev Toolbox toggle state for new AGY sessions. */
@@ -55,20 +34,6 @@ export interface AgyAcpPluginConfig {
   hideHeroPresetInAgy: VolatileField<boolean>
   /** Volatile flag: filter sidebar session rows by active engine family (DSH vs AGY). */
   filterSidebarByEngine: VolatileField<boolean>
-  /** Volatile flag: disable continuous GPU blur/animation effects in Hero & UI. */
-  staticVisualMode: VolatileField<boolean>
-  /** Volatile flag: enable Gemini Twin-Star ASCII background in Antigravity Hero. */
-  heroAsciiEnabled: VolatileField<boolean>
-  /** Volatile Gemini ASCII composition layout. */
-  heroAsciiLayout: VolatileField<HeroAsciiLayout>
-  /** Volatile Gemini ASCII color mode. */
-  heroAsciiColorMode: VolatileField<HeroAsciiColorMode>
-  /** Volatile Gemini ASCII character grid cell size (12 | 10 | 8). */
-  heroAsciiCellSize: VolatileField<HeroAsciiCellSize>
-  /** Volatile custom Hero main headline rendered only in Antigravity mode. */
-  heroTitle: VolatileField<string>
-  /** Volatile custom Hero badge rendered only in Antigravity mode. */
-  heroBadge: VolatileField<string>
   /** Volatile local remark/label for the active Antigravity account. */
   accountRemark: VolatileField<string>
   /** Volatile persisted email captured from official `agy acp --login` output. */
@@ -81,36 +46,6 @@ export const Config = z.object({
     .boolean()
     .default(false)
     .description('Lock even intra-family model switches after Turn 1 when true.'),
-  dshTheme: z
-    .union([...THEME_IDS])
-    .default('dsh-native')
-    .volatile()
-    .description('Persisted frontend theme preset for DeepSeek Harness sessions.'),
-  agyTheme: z
-    .union([...THEME_IDS])
-    .default(DEFAULT_AGY_AUTO_THEME)
-    .volatile()
-    .description('Persisted frontend theme preset for Antigravity ACP sessions.'),
-  activeTheme: z
-    .union([...THEME_IDS])
-    .default('dsh-native')
-    .volatile()
-    .description('Legacy active frontend theme preset.'),
-  agyAutoLink: z
-    .boolean()
-    .default(true)
-    .volatile()
-    .description('Legacy auto-link setting.'),
-  agyAutoTheme: z
-    .union([...THEME_IDS])
-    .default(DEFAULT_AGY_AUTO_THEME)
-    .volatile()
-    .description('Legacy AGY linked theme.'),
-  manualOverride: z
-    .boolean()
-    .default(false)
-    .volatile()
-    .description('Legacy manual theme override.'),
   soulMemoryEnabled: z
     .boolean()
     .default(true)
@@ -161,41 +96,6 @@ export const Config = z.object({
     .default(false)
     .volatile()
     .description('Filter sidebar session rows to match the active DSH or AGY engine.'),
-  staticVisualMode: z
-    .boolean()
-    .default(false)
-    .volatile()
-    .description('Disable animated/blur Hero effects for 0-GPU static mode.'),
-  heroAsciiEnabled: z
-    .boolean()
-    .default(true)
-    .volatile()
-    .description('Render Gemini Twin-Star ASCII background in Antigravity Hero.'),
-  heroAsciiLayout: z
-    .union([...HERO_ASCII_LAYOUTS])
-    .default('twins-diagonal')
-    .volatile()
-    .description('Gemini ASCII Hero composition layout.'),
-  heroAsciiColorMode: z
-    .union([...HERO_ASCII_COLOR_MODES])
-    .default('mono-tint')
-    .volatile()
-    .description('Gemini ASCII Hero color palette mode.'),
-  heroAsciiCellSize: z
-    .union([...HERO_ASCII_CELL_SIZES])
-    .default(10)
-    .volatile()
-    .description('Gemini ASCII Hero grid cell size in CSS pixels.'),
-  heroTitle: z
-    .string()
-    .default('')
-    .volatile()
-    .description('Optional custom Hero title (max 80 chars) used when Antigravity mode is active.'),
-  heroBadge: z
-    .string()
-    .default('')
-    .volatile()
-    .description('Optional custom Hero badge (max 32 chars) used when Antigravity mode is active.'),
   accountRemark: z
     .string()
     .default('')

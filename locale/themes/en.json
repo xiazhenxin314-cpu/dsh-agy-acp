@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Antigravity ACP themes",
-    "description": "Enables multi-preset frontend themes (Gemini Optical, Prism Titanium, Editorial Warm) and AGY auto-linking inside @xiaoxia/dsh-agy-acp."
+    "description": "Owns every Antigravity ACP UI/UX setting — multi-preset skins (Gemini Optical, Prism Titanium, Editorial Warm), 0-GPU static mode, the Gemini ASCII starfield, and the Hero title/badge — served from /api/agy-acp-themes."
   }
 }

@@ -38,6 +38,16 @@ export const API_AUTH_LOGIN_PATH = `${API_PREFIX}/auth/login`
 export const API_AUTH_CALLBACK_PATH = `${API_PREFIX}/auth/callback`
 export const API_AUTH_LOGOUT_PATH = `${API_PREFIX}/auth/logout`
 
+/**
+ * `./themes` subpath plugin ("Antigravity ACP 主题引擎"): its Loader entry id and the HTTP
+ * surface it owns. Every UI/UX setting — skins, zero-GPU static mode, the Gemini_ASCII
+ * starfield, and the Hero copy — is served from here, never from the main entry.
+ */
+export const THEMES_ENTRY_ID = 'agy-acp-themes'
+export const API_THEMES_PREFIX = '/api/agy-acp-themes'
+export const API_THEMES_STATUS_PATH = `${API_THEMES_PREFIX}/status`
+export const API_THEMES_CONFIG_PATH = `${API_THEMES_PREFIX}/config`
+
 export const MEMORY_MCP_TOOL_NAMES = [
   'memory_recall',
   'memory_write_root',
@@ -149,6 +159,10 @@ export const HERO_ASCII_CELL_SIZES = [12, 10, 8] as const
 export type HeroAsciiCellSize = (typeof HERO_ASCII_CELL_SIZES)[number]
 
 export const DEFAULT_AGY_AUTO_THEME: ThemePresetId = 'gemini-optical'
+
+/** Longest Hero headline / badge the theme engine accepts, in characters. */
+export const MAX_HERO_TITLE_LEN = 80
+export const MAX_HERO_BADGE_LEN = 32
 export const DEFAULT_CONTEXT_WINDOW = 1_000_000
 export const GEMINI_CONTEXT_WINDOW = 1_048_576
 export const CLAUDE_CONTEXT_WINDOW = 1_000_000

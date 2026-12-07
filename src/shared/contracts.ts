@@ -56,8 +56,6 @@ export interface AgyStatusResponse {
   readonly defaultDshSelection: ModelRouteRef | null
   readonly defaultAgySelection: ModelRouteRef | null
   readonly availableAgyModels: readonly AgyAdvertisedModel[]
-  readonly themesEnabled: boolean
-  readonly themeConfig: AgyThemeConfigSnapshot
   readonly strictSingleModelLock: boolean
   readonly soulMemoryEnabled: boolean
   readonly cordisDefaultEnabled: boolean
@@ -67,13 +65,6 @@ export interface AgyStatusResponse {
   readonly turboAutoApprove?: boolean
   readonly hideHeroPresetInAgy: boolean
   readonly filterSidebarByEngine: boolean
-  readonly staticVisualMode: boolean
-  readonly heroAsciiEnabled?: boolean
-  readonly heroAsciiLayout?: HeroAsciiLayout
-  readonly heroAsciiColorMode?: HeroAsciiColorMode
-  readonly heroAsciiCellSize?: HeroAsciiCellSize
-  readonly heroTitle: string
-  readonly heroBadge: string
   readonly accountRemark: string
   readonly authStatus: AgyAuthStatus
   readonly submodules: AgySubmodulesStatus
@@ -125,7 +116,44 @@ export interface AgyThemeConfigSnapshot {
   readonly manualOverride?: boolean
 }
 
-export interface AgyConfigSnapshot extends AgyThemeConfigSnapshot {
+/**
+ * UI/UX settings owned by the `./themes` subpath plugin ("Antigravity ACP 主题引擎"):
+ * skins, zero-GPU static mode, the Gemini_ASCII starfield, and the Hero copy.
+ */
+export interface AgyThemesConfigSnapshot extends AgyThemeConfigSnapshot {
+  readonly staticVisualMode: boolean
+  readonly heroAsciiEnabled: boolean
+  readonly heroAsciiLayout: HeroAsciiLayout
+  readonly heroAsciiColorMode: HeroAsciiColorMode
+  readonly heroAsciiCellSize: HeroAsciiCellSize
+  readonly heroTitle: string
+  readonly heroBadge: string
+}
+
+/** Reply of `GET /api/agy-acp-themes/status`; reachable only while the theme engine entry is active. */
+export interface AgyThemesStatusResponse extends AgyThemesConfigSnapshot {
+  readonly enabled: true
+}
+
+/** Body of `POST /api/agy-acp-themes/config`; every key is optional and validated server-side. */
+export interface UpdateAgyThemesConfigRequest {
+  readonly dshTheme?: ThemePresetId
+  readonly agyTheme?: ThemePresetId
+  readonly activeTheme?: ThemePresetId
+  readonly agyAutoLink?: boolean
+  readonly agyAutoTheme?: ThemePresetId
+  readonly manualOverride?: boolean
+  readonly staticVisualMode?: boolean
+  readonly heroAsciiEnabled?: boolean
+  readonly heroAsciiLayout?: HeroAsciiLayout
+  readonly heroAsciiColorMode?: HeroAsciiColorMode
+  readonly heroAsciiCellSize?: HeroAsciiCellSize
+  readonly heroTitle?: string
+  readonly heroBadge?: string
+}
+
+/** Config of the main entry; theme and Hero copy settings live in {@link AgyThemesConfigSnapshot}. */
+export interface AgyConfigSnapshot {
   readonly soulMemoryEnabled: boolean
   readonly cordisDefaultEnabled: boolean
   readonly presentEnabled: boolean
@@ -134,25 +162,12 @@ export interface AgyConfigSnapshot extends AgyThemeConfigSnapshot {
   readonly turboAutoApprove?: boolean
   readonly hideHeroPresetInAgy: boolean
   readonly filterSidebarByEngine: boolean
-  readonly staticVisualMode: boolean
-  readonly heroAsciiEnabled?: boolean
-  readonly heroAsciiLayout?: HeroAsciiLayout
-  readonly heroAsciiColorMode?: HeroAsciiColorMode
-  readonly heroAsciiCellSize?: HeroAsciiCellSize
-  readonly heroTitle: string
-  readonly heroBadge: string
   readonly accountRemark: string
 }
 
 export type AgyConfigResponse = AgyConfigSnapshot
 
 export interface UpdateAgyConfigRequest {
-  readonly dshTheme?: ThemePresetId
-  readonly agyTheme?: ThemePresetId
-  readonly activeTheme?: ThemePresetId
-  readonly agyAutoLink?: boolean
-  readonly agyAutoTheme?: ThemePresetId
-  readonly manualOverride?: boolean
   readonly soulMemoryEnabled?: boolean
   readonly cordisDefaultEnabled?: boolean
   readonly presentEnabled?: boolean
@@ -161,13 +176,6 @@ export interface UpdateAgyConfigRequest {
   readonly turboAutoApprove?: boolean
   readonly hideHeroPresetInAgy?: boolean
   readonly filterSidebarByEngine?: boolean
-  readonly staticVisualMode?: boolean
-  readonly heroAsciiEnabled?: boolean
-  readonly heroAsciiLayout?: HeroAsciiLayout
-  readonly heroAsciiColorMode?: HeroAsciiColorMode
-  readonly heroAsciiCellSize?: HeroAsciiCellSize
-  readonly heroTitle?: string
-  readonly heroBadge?: string
   readonly accountRemark?: string
 }
 

@@ -7,11 +7,14 @@ import { FamilyDefaultTracker } from '../../lib/host/gate/family-defaults.js'
 import { apply as applyMemory } from '../../lib/host/memory.js'
 import { apply as applyPresent } from '../../lib/host/present.js'
 import { registerAgyWebRoutes } from '../../lib/host/routes/api.js'
+import { registerThemesWebRoutes } from '../../lib/host/routes/themes-api.js'
 import {
   clearSubmoduleSessionState,
   getCapturedPromptSections,
   isMemoryPluginEnabled,
 } from '../../lib/host/submodules/registry.js'
+import { registerThemesActivation } from '../../lib/host/theme-state.js'
+import { createThemesWriter } from '../../lib/host/themes-config.js'
 import { McpToolCatalog } from '../../lib/host/tools/mcp-catalog.js'
 
 function createVolatile<T>(initial: T) {
@@ -202,53 +205,73 @@ describe('Antigravity Trajectory truthfulness', () => {
     })
   }
   it('persists and validates staticVisualMode, heroTitle, and heroBadge per DSH_HOME config', async () => {
-    const volatileStore: Record<string, any> = {
-      dshTheme: 'dsh-native',
-      agyTheme: 'gemini-optical',
-      activeTheme: 'dsh-native',
-      agyAutoLink: true,
-      agyAutoTheme: 'gemini-optical',
-      manualOverride: false,
+    // The theme engine owns these settings: its own row persists them, a disabled
+    // engine refuses the write, and a pre-split profile's main-row values are read
+    // back instead of being overwritten.
+    const mainStore: Record<string, any> = {
       soulMemoryEnabled: true,
       cordisDefaultEnabled: false,
       presentEnabled: true,
       hideHeroPresetInAgy: true,
       filterSidebarByEngine: true,
-      staticVisualMode: false,
-      heroTitle: '',
-      heroBadge: '',
       accountRemark: '',
     }
+    const themesStore: Record<string, any> = {
+      staticVisualMode: false,
+      heroAsciiEnabled: true,
+      heroAsciiLayout: 'twins-diagonal',
+      heroAsciiColorMode: 'mono-tint',
+      heroAsciiCellSize: 10,
+      heroTitle: '',
+      heroBadge: '',
+    }
+    const rows: Record<string, Record<string, any>> = {
+      'agy-acp': { dshTheme: 'editorial-warm', ...mainStore },
+      'agy-acp-themes': { ...themesStore },
+    }
+    const volatile = (store: Record<string, any>, key: string) => ({
+      get: () => store[key],
+      set: (next: any) => {
+        store[key] = next
+      },
+    })
 
-    const config: Record<string, any> = { agyBin: 'agy', strictSingleModelLock: false }
-    for (const key of Object.keys(volatileStore)) {
-      config[key] = {
-        get: () => volatileStore[key],
-        set: (next: any) => {
-          volatileStore[key] = next
+    const mainConfig: Record<string, any> = { agyBin: 'agy', strictSingleModelLock: false }
+    for (const key of Object.keys(mainStore)) mainConfig[key] = volatile(mainStore, key)
+    const themesConfig: Record<string, any> = {}
+    for (const key of Object.keys(themesStore)) themesConfig[key] = volatile(themesStore, key)
+
+    const handlers = new Map<string, (req: any, res: any, peer?: any) => Promise<void>>()
+    const ctx: any = {
+      fiber: { entry: { id: 'agy-acp', options: { name: '@xiaoxia/dsh-agy-acp' } } },
+      configEditor: {
+        async edit(entry: any, fn: (cur: Record<string, unknown>) => Record<string, unknown>) {
+          rows[entry.id] = { ...fn({ ...(rows[entry.id] ?? {}) }) }
         },
-      }
+        configuration() {
+          return Object.keys(rows).map((id) => ({ entry: { id, options: { name: id } }, override: { ...rows[id] } }))
+        },
+      },
+      webServer: {
+        register(opts: any) {
+          handlers.set(opts.path, opts.handler)
+          return () => {}
+        },
+      },
+      llm: { listProviders: () => [], listModels: async () => [] },
     }
 
-    let handler: ((req: any, res: any, peer?: any) => Promise<void>) | undefined
-    const unregister = registerAgyWebRoutes({
-      ctx: {
-        fiber: { entry: { id: 'agy-acp' } },
-        configEditor: {
-          async edit(_entry: unknown, fn: (cur: Record<string, unknown>) => Record<string, unknown>) {
-            const next = fn({ ...volatileStore })
-            Object.assign(volatileStore, next)
-          },
-        },
-        webServer: {
-          register(opts: any) {
-            handler = opts.handler
-            return () => {}
-          },
-        },
-        llm: { listProviders: () => [], listModels: async () => [] },
-      } as any,
-      config: config as any,
+    const themesEntry = { id: 'agy-acp-themes', options: { name: '@xiaoxia/dsh-agy-acp/themes' } }
+    const writer = createThemesWriter({
+      config: themesConfig as any,
+      getEntry: () => themesEntry,
+      getEditor: () => ctx.configEditor,
+    })
+    const releaseThemes = registerThemesActivation(writer)
+    const unregisterThemes = registerThemesWebRoutes({ ctx, writer })
+    const unregisterMain = registerAgyWebRoutes({
+      ctx,
+      config: mainConfig as any,
       pool: {
         probeBinary: async () => ({ installed: true, path: 'agy', version: '1.5.24', versionWarning: null }),
         getCachedModels: () => [],
@@ -269,16 +292,29 @@ describe('Antigravity Trajectory truthfulness', () => {
         setHeader() {},
         end(data = '') { raw = String(data) },
       }
+      const handler = url.startsWith('/api/agy-acp-themes') ? handlers.get('/api/agy-acp-themes') : handlers.get('/api/agy-acp')
       await handler!(req, res, peer)
       return { status: statusCode, json: JSON.parse(raw) }
     }
 
-    const initialStatus = await invoke('GET', '/api/agy-acp/status')
+    // The main status no longer carries theme settings at all.
+    const mainStatus = await invoke('GET', '/api/agy-acp/status')
+    assert.equal(mainStatus.status, 200)
+    assert.equal('themeConfig' in mainStatus.json, false)
+    assert.equal('staticVisualMode' in mainStatus.json, false)
+    assert.equal(mainStatus.json.hideHeroPresetInAgy, true)
+
+    const initialStatus = await invoke('GET', '/api/agy-acp-themes/status')
     assert.equal(initialStatus.status, 200)
+    assert.equal(initialStatus.json.enabled, true)
     assert.equal(initialStatus.json.staticVisualMode, false)
     assert.equal(initialStatus.json.heroTitle, '')
     assert.equal(initialStatus.json.heroBadge, '')
+    // A pre-split profile kept its skin on the main row: it is read back, not reset.
+    assert.equal(initialStatus.json.dshTheme, 'editorial-warm')
 
+    // The original acceptance entry point still writes: a pure theme payload is
+    // delegated to the theme engine, which owns validation and persistence.
     const updated = await invoke('POST', '/api/agy-acp/config', {
       staticVisualMode: true,
       heroTitle: '  Antigravity Studio  ',
@@ -288,8 +324,11 @@ describe('Antigravity Trajectory truthfulness', () => {
     assert.equal(updated.json.staticVisualMode, true)
     assert.equal(updated.json.heroTitle, 'Antigravity Studio')
     assert.equal(updated.json.heroBadge, 'PRO')
+    assert.equal(rows['agy-acp-themes']!.heroTitle, 'Antigravity Studio')
+    // The legacy row keeps its own content: the migration is read-only.
+    assert.equal(rows['agy-acp']!.dshTheme, 'editorial-warm')
 
-    const refreshedStatus = await invoke('GET', '/api/agy-acp/status')
+    const refreshedStatus = await invoke('GET', '/api/agy-acp-themes/status')
     assert.equal(refreshedStatus.json.staticVisualMode, true)
     assert.equal(refreshedStatus.json.heroTitle, 'Antigravity Studio')
     assert.equal(refreshedStatus.json.heroBadge, 'PRO')
@@ -299,8 +338,10 @@ describe('Antigravity Trajectory truthfulness', () => {
     assert.equal((await invoke('POST', '/api/agy-acp/config', { heroBadge: 'x'.repeat(33) })).status, 400)
     assert.equal((await invoke('POST', '/api/agy-acp/config', { heroTitle: 123 })).status, 400)
 
-    assert.equal((await invoke('GET', '/api/agy-acp/status', undefined, { principal: { kind: 'viewer' } })).status, 403)
+    assert.equal((await invoke('GET', '/api/agy-acp-themes/status', undefined, { principal: { kind: 'viewer' } })).status, 403)
 
-    unregister()
+    unregisterMain()
+    unregisterThemes()
+    releaseThemes()
   })
 })
