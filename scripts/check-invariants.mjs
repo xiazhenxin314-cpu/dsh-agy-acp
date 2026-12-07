@@ -50,7 +50,7 @@ for (const [file, text] of srcText) {
 for (const [file, text] of srcText) {
   if (!file.startsWith('src/client/')) continue
   const code = codeOnly(text)
-  if (code.includes('new MutationObserver') && code.includes('document.body')) errors.push(`[PERF-GUARD] ${file} constructs a MutationObserver and references document.body; observe the renderer's slot anchor instead`)
+  if (code.includes('new MutationObserver') && (code.includes('document.body') || (code.includes('document.documentElement') && code.includes('characterData: true')))) errors.push(`[PERF-GUARD] ${file} constructs a MutationObserver on document.body/documentElement; observe the nearest scoped container instead`)
 }
 
 // 4. Portability: package.json must not embed a machine-specific absolute path.

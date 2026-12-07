@@ -22,6 +22,10 @@ import type { AgyTranslate } from '../../messages.js'
 import type { EngineStore } from '../engine-toggle/store.js'
 import { HeroAsciiStarfield } from '../hero-custom/HeroAsciiStarfield.js'
 import type { ThemeController } from './controller.js'
+import { isMotionStatic, observeMotionMedia, readMotionMediaSnapshot } from './motion-policy.js'
+
+const subscribeMotionMedia = (onStoreChange: () => void) => observeMotionMedia(() => onStoreChange())
+const getMotionMediaStatic = () => isMotionStatic(readMotionMediaSnapshot())
 
 interface ThemeSettingsPageProps {
   engine: EngineStore
@@ -60,7 +64,9 @@ export function ThemeSettingsPage({ engine, themes, t }: ThemeSettingsPageProps)
 
   useEffect(() => { void engine.refreshStatus() }, [engine])
 
+  const mediaStatic = useSyncExternalStore(subscribeMotionMedia, getMotionMediaStatic)
   const staticVisualMode = Boolean(status?.staticVisualMode)
+  const effectiveStatic = staticVisualMode || mediaStatic
   const asciiEnabled = status?.heroAsciiEnabled ?? true
   const asciiLayout: HeroAsciiLayout = status?.heroAsciiLayout ?? 'twins-diagonal'
   const asciiColorMode: HeroAsciiColorMode = status?.heroAsciiColorMode ?? 'mono-tint'
@@ -183,8 +189,8 @@ export function ThemeSettingsPage({ engine, themes, t }: ThemeSettingsPageProps)
         <div className="agy-acp-settings-card-head">
           <div className="agy-acp-settings-card-title-group">
             <h3 className="agy-acp-settings-card-title">{t('settings.ascii.title')}</h3>
-            <span className="agy-acp-pill" data-tone={asciiEnabled && !staticVisualMode ? 'success' : 'muted'}>
-              {staticVisualMode ? t('settings.ascii.pausedStatic') : t(asciiEnabled ? 'settings.pluginActive' : 'settings.ascii.off')}
+            <span className="agy-acp-pill" data-tone={asciiEnabled && !effectiveStatic ? 'success' : 'muted'}>
+              {effectiveStatic ? t('settings.ascii.pausedStatic') : t(asciiEnabled ? 'settings.pluginActive' : 'settings.ascii.off')}
             </span>
           </div>
           <ThemeSwitch
@@ -195,9 +201,9 @@ export function ThemeSettingsPage({ engine, themes, t }: ThemeSettingsPageProps)
           />
         </div>
 
-        <div className="agy-acp-ascii-preview" data-disabled={!asciiEnabled || staticVisualMode ? 'true' : undefined}>
+        <div className="agy-acp-ascii-preview" data-disabled={!asciiEnabled || effectiveStatic ? 'true' : undefined}>
           <HeroAsciiStarfield
-            active={asciiEnabled && !staticVisualMode}
+            active={asciiEnabled && !effectiveStatic}
             preset={previewPreset}
             scheme={themeSnap.colorScheme}
             layout={asciiLayout}
@@ -207,12 +213,12 @@ export function ThemeSettingsPage({ engine, themes, t }: ThemeSettingsPageProps)
             interactive
           />
           <span className="agy-acp-ascii-preview-label">
-            {staticVisualMode ? t('settings.ascii.pausedStatic') : t('settings.ascii.previewCaption')}
+            {effectiveStatic ? t('settings.ascii.pausedStatic') : t('settings.ascii.previewCaption')}
           </span>
         </div>
 
         <div className="agy-acp-settings-rows">
-          <div className="agy-acp-settings-row" data-disabled={!asciiEnabled || staticVisualMode ? 'true' : undefined}>
+          <div className="agy-acp-settings-row" data-disabled={!asciiEnabled || effectiveStatic ? 'true' : undefined}>
             <div className="agy-acp-settings-copy">
               <span className="agy-acp-settings-label">{t('settings.ascii.layout')}</span>
               <span className="agy-acp-settings-desc">{t('settings.ascii.layoutDesc')}</span>
@@ -233,7 +239,7 @@ export function ThemeSettingsPage({ engine, themes, t }: ThemeSettingsPageProps)
             </div>
           </div>
 
-          <div className="agy-acp-settings-row" data-disabled={!asciiEnabled || staticVisualMode ? 'true' : undefined}>
+          <div className="agy-acp-settings-row" data-disabled={!asciiEnabled || effectiveStatic ? 'true' : undefined}>
             <div className="agy-acp-settings-copy">
               <span className="agy-acp-settings-label">{t('settings.ascii.colorMode')}</span>
               <span className="agy-acp-settings-desc">{t('settings.ascii.colorModeDesc')}</span>
@@ -254,7 +260,7 @@ export function ThemeSettingsPage({ engine, themes, t }: ThemeSettingsPageProps)
             </div>
           </div>
 
-          <div className="agy-acp-settings-row" data-disabled={!asciiEnabled || staticVisualMode ? 'true' : undefined}>
+          <div className="agy-acp-settings-row" data-disabled={!asciiEnabled || effectiveStatic ? 'true' : undefined}>
             <div className="agy-acp-settings-copy">
               <span className="agy-acp-settings-label">{t('settings.ascii.density')}</span>
               <span className="agy-acp-settings-desc">{t('settings.ascii.densityDesc')}</span>

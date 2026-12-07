@@ -1,6 +1,6 @@
 /**
  * Offscreen sprite-atlas 2D Canvas renderer for the Gemini Twin-Star ASCII Hero background.
- * Pre-rasterizes the 15x4 monospace glyph atlas once per theme/density change and blits
+ * Pre-rasterizes the 16x4 monospace glyph atlas once per theme/density change and blits
  * tiles via drawImage() with zero per-frame font shaping or CSS color string allocations.
  * Suspends completely (0 CPU / 0 GPU) in staticVisualMode, hidden tabs, or DSH mode.
  *
@@ -93,19 +93,46 @@ export function HeroAsciiStarfield({
     let pointerY = -9999
     let pointerActive = false
     let rafId = 0
+    let resizeRafId = 0
+    let lastW = -1
+    let lastH = -1
     let lastFrame = 0
     let disposed = false
+
+    const stopLoop = () => {
+      if (rafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+    }
 
     const resize = () => {
       const host = canvas.parentElement
       const rect = host?.getBoundingClientRect?.()
       const w = Math.floor(rect?.width ?? 0)
       const h = Math.floor(rect?.height ?? 0)
-      if (w < 48 || h < 48) return
+      if (w === lastW && h === lastH) return
+      lastW = w
+      lastH = h
+      if (w < 48 || h < 48) {
+        buf = buildAsciiStarfield(0, 0, layout, colorMode, cellSize)
+        ctx.clearRect(0, 0, canvas.width, canvas.height)
+        stopLoop()
+        return
+      }
       canvas.width = w * dpr
       canvas.height = h * dpr
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       buf = buildAsciiStarfield(w, h, layout, colorMode, cellSize)
+      if (buf.count > 0 && rafId === 0) startLoop()
+    }
+
+    const scheduleResize = () => {
+      if (disposed || resizeRafId !== 0) return
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0
+        if (!disposed) resize()
+      })
     }
 
     resize()
@@ -146,14 +173,14 @@ export function HeroAsciiStarfield({
       scatterImpulse *= 0.90
       if (scatterImpulse < 0.004) scatterImpulse = 0
 
-      if (buf.count === 0) return
+      if (buf.count === 0) { stopLoop(); return }
       ctx.clearRect(0, 0, buf.width, buf.height)
       stepAsciiStarfield(buf, now * 0.001, scatterImpulse, pointerX, pointerY, pointerActive, 1, blitTile)
       ctx.globalAlpha = 1
     }
 
-    const startLoop = () => {
-      if (disposed || rafId !== 0) return
+    function startLoop() {
+      if (disposed || rafId !== 0 || buf.count === 0) return
       if (typeof document !== 'undefined' && document.hidden) return
       rafId = requestAnimationFrame(tick)
     }
@@ -180,7 +207,7 @@ export function HeroAsciiStarfield({
     }
     const onPointerLeave = () => { pointerActive = false }
 
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleResize) : null
     if (ro && hostEl) ro.observe(hostEl)
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
     if (interactive && hostEl) {
@@ -192,7 +219,8 @@ export function HeroAsciiStarfield({
 
     return () => {
       disposed = true
-      if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+      stopLoop()
+      if (resizeRafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeRafId)
       ro?.disconnect()
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
       if (interactive && hostEl) {

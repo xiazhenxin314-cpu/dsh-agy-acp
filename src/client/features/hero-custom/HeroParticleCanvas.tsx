@@ -107,10 +107,11 @@ export function HeroParticleCanvas({
 
     let cancelled = false
     let rafId = 0
-    const start = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    let start: number | null = null
 
     const tick = (now: number) => {
       if (cancelled) return
+      if (start === null) start = now
       const rawT = Math.min(1, Math.max(0, (now - start) / MORPH_DURATION_MS))
       ctx.clearRect(0, 0, CANVAS_CSS_SIZE, CANVAS_CSS_SIZE)
 

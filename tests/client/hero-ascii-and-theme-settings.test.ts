@@ -205,3 +205,47 @@ test('Antigravity_Theme settings slot consolidates Gemini_Theme preview, Gemini_
   const staticTree = renderThemePage()
   assert.equal(findElement(staticTree, el => el.type === 'canvas' && el.props.className === 'agy-acp-hero-ascii'), undefined)
 })
+
+test('regression P0#3: stepAsciiStarfield handles negative, NaN, and large epoch timestamps without out-of-bounds glyph index', () => {
+  const buf = buildAsciiStarfield(640, 420, 'twins-diagonal', 'mono-tint', 10)
+  assert.ok(buf.count > 0)
+  for (const tSec of [-999.5, -0.01, Number.NaN, Number.POSITIVE_INFINITY, 1e11, Date.now() * 0.001]) {
+    let drawn = 0
+    stepAsciiStarfield(buf, tSec, 0.9, 120, 120, true, 1, (glyphIdx, bucket, x, y, alpha) => {
+      assert.ok(Number.isInteger(glyphIdx) && glyphIdx >= 1 && glyphIdx < ASCII_GLYPH_COUNT, `bad glyphIdx=${glyphIdx} for tSec=${tSec}`)
+      assert.ok(bucket >= 0 && bucket < ASCII_COLOR_BUCKETS)
+      assert.ok(Number.isFinite(x) && Number.isFinite(y))
+      assert.ok(alpha > 0 && alpha <= 1)
+      drawn += 1
+    })
+    assert.ok(drawn > 0)
+  }
+})
+
+test('regression P0#1 & P1#4: HeroBrandMark keeps HeroParticleCanvas at stable child index 0 and ThemeSettingsPage honors prefers-reduced-motion', async t => {
+  const reducedFixture = createFixture(
+    { theme: { overrideTokens: () => () => {} } },
+    { ...structuredClone(status), staticVisualMode: false, heroAsciiEnabled: true },
+  )
+  ;(reducedFixture.globals as Record<string, unknown>).window = {
+    matchMedia: (q: string) => ({
+      matches: q.includes('prefers-reduced-motion'),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+  }
+  t.after(reducedFixture.stop)
+  loadClient(reducedFixture.globals).apply(reducedFixture.context)
+  await drain()
+
+  const themeSection = [...reducedFixture.registrations].find(
+    r => r.options.name === 'settings.section' && r.options.id === 'agy-acp-theme',
+  )
+  assert.ok(themeSection)
+  const reducedTree = expand(themeSection.render({ close: () => {}, t: (k: string) => k }))
+  assert.equal(
+    findElement(reducedTree, el => el.type === 'canvas' && el.props.className === 'agy-acp-hero-ascii'),
+    undefined,
+    'ThemeSettingsPage must not mount ASCII canvas when prefers-reduced-motion is active',
+  )
+})

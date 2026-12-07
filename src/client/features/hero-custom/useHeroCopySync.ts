@@ -221,13 +221,22 @@ export function useHeroCopySync(
     const themeSwitched = prevSignatureRef.current !== null && prevSignatureRef.current !== signature
     prevSignatureRef.current = signature
 
-    const cancelPending = () => {
+    const cancelPending = (cleanDom = false) => {
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
       for (const id of rafs) {
         if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id)
       }
       rafs.clear()
+      if (cleanDom) {
+        const active = lastTargetRef.current
+        if (active) {
+          resetInlineMotionStyles(active.titleSpan)
+          active.titleSpan.classList.remove(FADING_CLASS)
+          active.badgeSpan?.classList.remove(FADING_CLASS)
+          removeFloatingCaret(active.groupEl)
+        }
+      }
     }
 
     const apply = (animateSwitch: boolean) => {
@@ -278,12 +287,12 @@ export function useHeroCopySync(
       // Caret and floating badge are out-of-flow (0px width) so zero end-of-animation jitter occurs.
       const titleEl = target.titleSpan
       const badgeEl = target.badgeSpan
+      cancelPending(true)
       const startWidth = titleEl.getBoundingClientRect().width
       const nextTitleText = titleRes?.targetText ?? (titleEl.textContent ?? '')
       const chars = Array.from(nextTitleText)
       const expandMs = Math.min(390, Math.max(280, chars.length * 46))
 
-      cancelPending()
       if (badgeEl) badgeEl.classList.add(FADING_CLASS)
       const caret = ensureFloatingCaret(target.groupEl)
       if (caret) caret.dataset.active = 'true'
@@ -296,10 +305,11 @@ export function useHeroCopySync(
       let phase: 'collapse' | 'expand' = 'collapse'
       let targetWidth = startWidth
       let badgeShown = false
-      const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      let startTime: number | null = null
 
       const tick = (now: number) => {
         if (disposed) return
+        if (startTime === null) startTime = now
         const elapsed = now - startTime
 
         if (elapsed < COLLAPSE_MS) {
@@ -370,7 +380,7 @@ export function useHeroCopySync(
     if ((customTitle.length === 0 && customBadge.length === 0) || typeof MutationObserver !== 'function') {
       return () => {
         disposed = true
-        cancelPending()
+        cancelPending(true)
       }
     }
     let scheduled = false
@@ -391,13 +401,15 @@ export function useHeroCopySync(
         apply(false)
       })
     })
-    const root = typeof document !== 'undefined' ? document.documentElement : null
-    if (root) observer.observe(root, { childList: true, subtree: true, characterData: true })
+    const scopeEl = markRef.current?.closest?.('[data-conversation-content]')
+      ?? lastTargetRef.current?.groupEl?.parentElement
+      ?? lastTargetRef.current?.groupEl
+    if (scopeEl) observer.observe(scopeEl, { childList: true, subtree: true, characterData: true })
 
     return () => {
       disposed = true
       observer.disconnect()
-      cancelPending()
+      cancelPending(true)
     }
   }, [markRef, family, heroTitle, heroBadge, staticVisualMode, themeKey])
 

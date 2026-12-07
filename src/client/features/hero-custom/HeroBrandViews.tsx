@@ -5,7 +5,7 @@
  * @module client/features/hero-custom/HeroBrandViews
  */
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { HeroAsciiCellSize, HeroAsciiColorMode, HeroAsciiLayout, ThemePresetId } from '../../../shared/constants.js'
+import type { ThemePresetId } from '../../../shared/constants.js'
 import type { EngineStore } from '../engine-toggle/store.js'
 import type { ThemeController } from '../theme-engine/controller.js'
 import { GlyphMark } from '../theme-engine/GlyphMark.js'
@@ -13,16 +13,6 @@ import { isMotionStatic, observeMotionMedia, readMotionMediaSnapshot } from '../
 import { HeroAsciiStarfield } from './HeroAsciiStarfield.js'
 import { HeroParticleCanvas } from './HeroParticleCanvas.js'
 import { useHeroCopySync } from './useHeroCopySync.js'
-
-type HeroStatusExtras = {
-  readonly staticVisualMode?: boolean
-  readonly heroAsciiEnabled?: boolean
-  readonly heroAsciiLayout?: HeroAsciiLayout
-  readonly heroAsciiColorMode?: HeroAsciiColorMode
-  readonly heroAsciiCellSize?: HeroAsciiCellSize
-  readonly heroTitle?: string
-  readonly heroBadge?: string
-}
 
 const STAR_SPIN_MS = 2000
 type ThemeViewSnapshot = Pick<ReturnType<ThemeController['getSnapshot']>, 'available' | 'active' | 'colorScheme'>
@@ -69,8 +59,8 @@ export function HeroBrandMark({
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const { customThemeActive, activeTheme } = useThemeSnap(themes)
   const mediaStatic = useMotionMediaStatic()
-  const extras = snap.status as (typeof snap.status & HeroStatusExtras) | undefined
-  const effectiveStatic = Boolean(extras?.staticVisualMode) || mediaStatic
+  const status = snap.status
+  const effectiveStatic = Boolean(status?.staticVisualMode) || mediaStatic
   const sessionKey = snap.sessionId ?? ''
   const markRef = useRef<HTMLSpanElement>(null)
   const spinTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -80,8 +70,8 @@ export function HeroBrandMark({
   useHeroCopySync(
     markRef,
     snap.family,
-    extras?.heroTitle ?? '',
-    extras?.heroBadge ?? '',
+    status?.heroTitle ?? '',
+    status?.heroBadge ?? '',
     effectiveStatic,
     activeTheme,
   )
@@ -143,7 +133,6 @@ export function HeroBrandMark({
           }
         }}
       >
-        {showHalo && <span className="agy-acp-hero-mark-halo" aria-hidden="true" />}
         <HeroParticleCanvas
           engineFamily="agy-acp"
           activeTheme={activeTheme}
@@ -157,6 +146,7 @@ export function HeroBrandMark({
           sessionKey={sessionKey}
           spinning={spinning}
         />
+        {showHalo && <span className="agy-acp-hero-mark-halo" aria-hidden="true" />}
       </span>
     )
   }
@@ -227,10 +217,10 @@ export function HeroAuroraFrame({
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const { customThemeActive, activeTheme, colorScheme } = useThemeSnap(themes)
   const mediaStatic = useMotionMediaStatic()
-  const extras = snap.status as (typeof snap.status & HeroStatusExtras) | undefined
-  const effectiveStatic = Boolean(extras?.staticVisualMode) || mediaStatic
+  const status = snap.status
+  const effectiveStatic = Boolean(status?.staticVisualMode) || mediaStatic
   const active = hero && customThemeActive && !effectiveStatic
-  const asciiActive = active && snap.family === 'agy-acp' && (extras?.heroAsciiEnabled ?? true)
+  const asciiActive = active && snap.family === 'agy-acp' && (status?.heroAsciiEnabled ?? true)
   return (
     <div className="agy-acp-hero-frame" data-agy-hero-active={active ? 'true' : undefined}>
       {active && <div className="agy-acp-hero-aurora" aria-hidden="true" />}
@@ -239,9 +229,9 @@ export function HeroAuroraFrame({
           active={asciiActive}
           preset={activeTheme}
           scheme={colorScheme}
-          layout={extras?.heroAsciiLayout ?? 'twins-diagonal'}
-          colorMode={extras?.heroAsciiColorMode ?? 'mono-tint'}
-          cellSize={extras?.heroAsciiCellSize ?? 10}
+          layout={status?.heroAsciiLayout ?? 'twins-diagonal'}
+          colorMode={status?.heroAsciiColorMode ?? 'mono-tint'}
+          cellSize={status?.heroAsciiCellSize ?? 10}
         />
       )}
       {children}

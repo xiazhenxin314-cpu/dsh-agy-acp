@@ -6,7 +6,7 @@ import type { EngineStore } from '../engine-toggle/store.js'
 import type { ThemeController } from '../theme-engine/controller.js'
 import type { AuthStore } from './auth-store.js'
 
-interface SettingsPageProps { engine: EngineStore; themes: ThemeController; auth: AuthStore; t: AgyTranslate }
+interface SettingsPageProps { engine: EngineStore; auth: AuthStore; t: AgyTranslate }
 
 function formatResetTime(raw: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw || null
@@ -334,9 +334,8 @@ function RuntimeCard({ engine, status, t }: {
   )
 }
 
-export function AgySettingsPage({ engine, themes, auth, t }: SettingsPageProps) {
+export function AgySettingsPage({ engine, auth, t }: SettingsPageProps) {
   const engineSnap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
-  const themeSnap = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
   const authSnap = useSyncExternalStore(auth.subscribe, auth.getSnapshot)
   const status = engineSnap.status
   const loginState = (authSnap.authStatus ?? status?.authStatus)?.loginState
@@ -382,8 +381,8 @@ export function AgySettingsPage({ engine, themes, auth, t }: SettingsPageProps) 
           </div>
         </div>
       ) : <>
-        {(engineSnap.configError || themeSnap.saveFailed) && (
-          <div className="agy-acp-banner-error" role="alert">{themeSnap.saveFailed ? t('theme.saveFailed') : t('settings.saveFailed')}</div>
+        {engineSnap.configError && (
+          <div className="agy-acp-banner-error" role="alert">{t('settings.saveFailed')}</div>
         )}
         <AccountCard status={status} auth={auth} t={t} />
         <section className="agy-acp-settings-card" data-agy-card="modules">

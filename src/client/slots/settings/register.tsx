@@ -51,7 +51,7 @@ export function registerSettingsSlot(
     label: () => translate('settings.tabLabel'),
     locale: LOCALE_NS,
   }, ({ t }: PropsRuntime<'settings.section'> & PropsLocale<typeof LOCALE_NS>) => (
-    <AgySettingsPage engine={engine} themes={themes} auth={auth} t={t} />
+    <AgySettingsPage engine={engine} auth={auth} t={t} />
   )))
 
   ctx.slots.inject('settings.section.icon', () => ctx.slots.register({

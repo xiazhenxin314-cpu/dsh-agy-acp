@@ -168,6 +168,14 @@ html[data-agy-static="true"] .agy-acp-theme-option { transition: none; }
   color: var(--dsw-alias-label-primary);
 }
 .agy-acp-seg-btn:disabled { opacity: .5; cursor: default; }
+.agy-acp-theme-preview-card:focus-visible,
+.agy-acp-seg-btn:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-link));
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agy-acp-theme-preview-card, .agy-acp-seg-btn { transition: none; }
+}
 html[data-agy-static="true"] .agy-acp-theme-preview-card,
 html[data-agy-static="true"] .agy-acp-seg-btn { transition: none; }
 `

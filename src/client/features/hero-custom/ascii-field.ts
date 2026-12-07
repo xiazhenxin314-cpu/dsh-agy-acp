@@ -303,10 +303,11 @@ export function stepAsciiStarfield(
   const glitchLen = GLITCH_RAMP_INDICES.length
   const scatterDim = 1 - scatterImpulse * 0.38
 
-  const tWave = tSec * 1.45
-  const tDust = tSec * 2.2
-  const tGlitch = tSec * 18
-  const tPush = tSec * 14
+  const safeT = Number.isFinite(tSec) ? tSec : 0
+  const tWave = safeT * 1.45
+  const tDust = safeT * 2.2
+  const tGlitch = safeT * 18
+  const tPush = safeT * 14
   const halfPi = Math.PI * 0.5
   const visScale = visibility * scatterDim
 
@@ -347,7 +348,7 @@ export function stepAsciiStarfield(
 
     let glyphIdx: number
     if (nextJitter > 0.24) {
-      glyphIdx = GLITCH_RAMP_INDICES[((tGlitch + ph * 10) | 0) % glitchLen]!
+      glyphIdx = GLITCH_RAMP_INDICES[((tGlitch + ph * 10) >>> 0) % glitchLen]!
     } else {
       glyphIdx = (curLum * rampMax) | 0
       if (glyphIdx < 1) glyphIdx = 1
