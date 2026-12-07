@@ -67,7 +67,8 @@ export function createAgyRuntimeProjectionDefinition(
 ): Required<ProjectionDefinition<typeof AGY_PROJECTION_KEY, AgyRuntimeProjectionState>> {
   return {
     key: AGY_PROJECTION_KEY,
-    stateVersion: 5,
+    // Replay checkpoints made before cross-family selections were rejected.
+    stateVersion: 6,
     stateSchema,
     init: (header?: { readonly id?: unknown }) => ({
       ...(header?.id !== undefined ? { sessionId: String(header.id) } : {}),
@@ -97,10 +98,27 @@ export function createAgyRuntimeProjectionDefinition(
       }
 
       if (event.type === 'model/selection') {
-        if (state.locked) return state
-        const provider = event.data.provider
-        const model = event.data.model
+        const provider = typeof event.data.provider === 'string' ? event.data.provider.trim() : ''
+        const model = typeof event.data.model === 'string' ? event.data.model.trim() : ''
+        if (!provider || !model) return state
+        const selectionFamily = familyOfProvider(provider)
+        // Once an explicit engine hint or a turn has established `state.family`,
+        // a cross-family `model/selection` must never pollute pending or locked fields.
+        if (state.family !== null && state.family !== selectionFamily) return state
         const effort = normalizeEffort(event.data.reasoningEffort)
+        if (state.locked) {
+          if (state.family !== null && state.lockedModel !== null) return state
+          return {
+            ...state,
+            family: state.family ?? selectionFamily,
+            lockedProvider: provider,
+            lockedModel: model,
+            lockedReasoningEffort: state.lockedReasoningEffort ?? effort,
+            pendingProvider: provider,
+            pendingModel: model,
+            pendingReasoningEffort: effort,
+          }
+        }
         if (
           state.pendingProvider === provider
           && state.pendingModel === model
@@ -145,6 +163,12 @@ export function createAgyRuntimeProjectionDefinition(
 
       if (event.type === 'request/header') {
         const cfg = event.data.header.config
+        const provider = typeof cfg.provider === 'string' ? cfg.provider.trim() : ''
+        const model = typeof cfg.model === 'string' ? cfg.model.trim() : ''
+        if (!provider || !model) return state
+        const cfgFamily = familyOfProvider(provider)
+        const existingFamily = state.family ?? (state.pendingProvider ? familyOfProvider(state.pendingProvider) : null)
+        if (existingFamily !== null && existingFamily !== cfgFamily) return state
         if (state.locked && state.family !== null && state.lockedProvider !== null && state.lockedModel !== null) {
           return state
         }
@@ -153,10 +177,13 @@ export function createAgyRuntimeProjectionDefinition(
           ...state,
           locked: true,
           turnStarted: true,
-          family: state.family ?? familyOfProvider(cfg.provider),
-          lockedProvider: state.lockedProvider ?? cfg.provider,
-          lockedModel: state.lockedModel ?? cfg.model,
+          family: state.family ?? cfgFamily,
+          lockedProvider: state.lockedProvider ?? provider,
+          lockedModel: state.lockedModel ?? model,
           lockedReasoningEffort: state.lockedReasoningEffort ?? cfgEffort ?? state.pendingReasoningEffort ?? null,
+          pendingProvider: state.lockedProvider ?? provider,
+          pendingModel: state.lockedModel ?? model,
+          pendingReasoningEffort: state.lockedReasoningEffort ?? cfgEffort ?? state.pendingReasoningEffort ?? null,
         }
       }
 
@@ -165,7 +192,8 @@ export function createAgyRuntimeProjectionDefinition(
     wire: {
       viewSchema,
       view: (state) => {
-        const family = state.family ?? (state.pendingProvider ? familyOfProvider(state.pendingProvider) : null)
+        const family = state.family
+          ?? (state.pendingProvider ? familyOfProvider(state.pendingProvider) : (state.turnStarted ? 'dsh' : null))
         if ((state.locked || state.turnStarted) && family === 'agy-acp' && state.sessionId) {
           onAgySessionObserved?.(state.sessionId)
         }

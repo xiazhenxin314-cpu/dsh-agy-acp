@@ -84,6 +84,27 @@ for (const [file, text] of srcText) {
   if (file === 'src/host/approval/permission-bridge.ts' && /['"]allow_always['"]/.test(code)) errors.push(`[ONE-SHOT-GRANT] ${file} may widen a grant; only allow_once is permitted`)
 }
 
+// 7. Structural lessons encoded as deterministic gates (pstack: Encode Lessons in Structure).
+const SYNC_FS_RE = /\b(?:readFileSync|statSync|lstatSync|fstatSync|openSync|closeSync|readSync|readdirSync|realpathSync|existsSync)\b/
+for (const [file, text] of srcText) {
+  if (!file.startsWith('src/host/workbench/')) continue
+  const match = SYNC_FS_RE.exec(codeOnly(text))
+  if (match) errors.push(`[NO-SYNC-WORKBENCH] ${file} calls synchronous fs I/O (${match[0]}); use async node:fs/promises instead`)
+}
+
+const agentLinkText = srcText.get('src/host/acp/agent-link.ts')
+if (agentLinkText !== undefined) {
+  const code = codeOnly(agentLinkText)
+  for (const match of code.matchAll(/\bcancellationSignal\b/g)) {
+    const idx = match.index ?? 0
+    const window = code.slice(Math.max(0, idx - 60), idx + 120)
+    if (!/\bstopWaitingOnCancel\s*:\s*true\b/.test(window)) {
+      errors.push('[ACP-CANCEL-STOP-WAITING] src/host/acp/agent-link.ts passes cancellationSignal without stopWaitingOnCancel: true')
+      break
+    }
+  }
+}
+
 if (errors.length > 0) {
   console.error(`Invariant check FAILED (${errors.length} error(s)):`)
   for (const err of errors) console.error(`  - ${err}`)
