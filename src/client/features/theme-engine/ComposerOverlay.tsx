@@ -66,39 +66,25 @@ interface ComposerBinding {
   readonly cleanups: Array<() => void>
 }
 
-interface ThemeVisualState {
-  readonly active: boolean
-  readonly preset: ThemePresetId
-  readonly scheme: 'light' | 'dark'
-}
+type ThemeVisualState = Readonly<{ active: boolean; preset: ThemePresetId; scheme: 'light' | 'dark' }>
 
 const SSR_THEME_STATE: ThemeVisualState = { active: false, preset: 'dsh-native', scheme: 'dark' }
 
 function readThemeVisualState(themes?: ThemeController): ThemeVisualState {
   if (themes) {
     const snap = themes.getSnapshot()
-    return {
-      active: snap.available && snap.active !== 'dsh-native',
-      preset: snap.active,
-      scheme: snap.colorScheme === 'light' ? 'light' : 'dark',
-    }
+    return { active: snap.available && snap.active !== 'dsh-native', preset: snap.active, scheme: snap.colorScheme === 'light' ? 'light' : 'dark' }
   }
-  const attrPreset = typeof document !== 'undefined'
-    ? (document.documentElement.getAttribute('data-agy-theme') as ThemePresetId | null)
-    : null
-  const attrScheme = typeof document !== 'undefined'
-    ? document.documentElement.getAttribute('data-agy-scheme')
-    : null
+  const root = typeof document !== 'undefined' ? document.documentElement : null
   return {
     active: readDocumentThemeActive(),
-    preset: attrPreset ?? 'gemini-optical',
-    scheme: attrScheme === 'light' ? 'light' : 'dark',
+    preset: (root?.getAttribute('data-agy-theme') as ThemePresetId | null) ?? 'gemini-optical',
+    scheme: root?.getAttribute('data-agy-scheme') === 'light' ? 'light' : 'dark',
   }
 }
 
 function useThemeVisualState(themes?: ThemeController): ThemeVisualState {
-  // useSyncExternalStore compares snapshots with Object.is, so the object must be
-  // memoized field-by-field or every store read looks like a brand-new state.
+  // useSyncExternalStore compares snapshots with Object.is: memoize field-by-field, or every read looks new.
   const cache = useRef<ThemeVisualState>(SSR_THEME_STATE)
   return useSyncExternalStore(
     themes ? themes.subscribe : subscribeDocumentThemeAttr,

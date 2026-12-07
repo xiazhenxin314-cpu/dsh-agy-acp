@@ -52,7 +52,7 @@ export function buildOuterCometDots(cw: number, ch: number, radius = 24): Perime
       const dx = x - COMET_PAD - hw
       const dy = y - COMET_PAD - hh
       const d = sdRoundedBox(dx, dy, hw, hh, r)
-      if (d < -1 || d > COMET_MAX_OUT) continue
+      if (d < 1.5 || d > COMET_MAX_OUT) continue
       let ang = Math.atan2(dy, dx) / (Math.PI * 2)
       if (ang < 0) ang += 1
       const hash = Math.abs(Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1
@@ -165,7 +165,7 @@ export function mountOuterCometCanvas(
     canvas.width = Math.round(w * dpr)
     canvas.height = Math.round(h * dpr)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    dots = buildOuterCometDots(w - COMET_PAD * 2, h - COMET_PAD * 2, 24)
+    dots = buildOuterCometDots(w - COMET_PAD * 2, h - COMET_PAD * 2, 28)
   }
 
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncSize) : null
@@ -181,10 +181,12 @@ export function mountOuterCometCanvas(
     const snap = readSnapshot()
     const working = snap.state === 'model-working' || snap.state === 'submitting'
     const msSinceType = now - snap.lastTypeTime
-    if (working || snap.state === 'typing-active') {
-      energy += (1.0 - energy) * 0.16
-    } else if (msSinceType < 900) {
-      energy += (1.0 - energy) * 0.18
+    const recentlyTyped = snap.lastTypeTime > 0 && msSinceType < 900
+    if (working || recentlyTyped) {
+      energy += (1.0 - energy) * 0.17
+    } else if (snap.state === 'typing-active') {
+      // Draft present but the caret went quiet: cool down instead of staying pinned at full charge.
+      energy += (0.34 - energy) * 0.05
     } else {
       const rest = snap.editorFocused ? 0.20 : 0.12
       energy += (rest - energy) * 0.035
