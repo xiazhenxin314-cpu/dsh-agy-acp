@@ -2,6 +2,12 @@
 
 All notable changes to `@xiaoxia/dsh-agy-acp` are documented in this file.
 
+## [Unreleased] — Hero and theme engine
+
+- **Theme ownership:** Settings → Antigravity has Main and Theme tabs. The theme engine owns skins, Gemini_ASCII, Hero text and static visuals; the account and engine controls remain in Main. The Theme tab and its visual effects are unavailable when the theme component is off.
+- **Configuration:** Theme writes persist under `agy-acp-themes`. The old config URL still accepts theme-only writes and delegates them to that component. Existing theme values remain readable from the pre-split row until overridden.
+- **Hero:** Fix the ASCII preview crash on first sizing and prevent long repaint frames from skipping the title or particle transition. Static mode also unmounts the host’s native decorative whale canvas in profiles that provide it.
+
 ## [Unreleased] — v3 architecture remediation
 
 Remediates the audit findings in `审查报告/审查报告1205-1.md`; see `审查报告/修复报告1205-1.md` for the per-finding evidence. Live behaviour (real `agy acp`, running instances, browser) is not verified by this change.

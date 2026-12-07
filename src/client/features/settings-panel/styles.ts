@@ -14,6 +14,22 @@ export const settingsPanelCss = `
 .agy-acp-settings-header { display: grid; gap: 4px; }
 .agy-acp-settings-title { margin: 0; font-size: 16px; font-weight: 500; line-height: 24px; color: var(--dsw-alias-label-primary); }
 .agy-acp-settings-subtitle { margin: 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-tertiary); }
+.agy-acp-settings-tabs {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px; max-width: 100%;
+  border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.agy-acp-settings-tab {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px;
+  border: 0; border-radius: 999px; background: transparent; cursor: pointer;
+  color: var(--dsw-alias-label-secondary); font: inherit; font-size: 13px; line-height: 18px;
+}
+.agy-acp-settings-tab:hover { color: var(--dsw-alias-label-primary); }
+.agy-acp-settings-tab[data-active="true"] {
+  background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); font-weight: 500;
+}
+.agy-acp-settings-tab:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+.agy-acp-settings-tabpanel, .agy-acp-theme-panel { display: grid; gap: 16px; }
 .agy-acp-settings-card {
   display: grid; gap: 14px; padding: 16px 18px;
   background: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1));

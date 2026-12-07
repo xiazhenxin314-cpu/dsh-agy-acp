@@ -44,7 +44,7 @@ import { themeCss } from '../../src/client/features/theme-engine/styles.ts'
 import { surfaceCss } from '../../src/client/features/theme-engine/surface-css.ts'
 import { WORKBENCH_STYLES } from '../../src/client/features/workbench/styles.ts'
 import { THEME_IDS, type ThemePresetId } from '../../src/shared/constants.ts'
-import { createFixture, findAllElements, findElement, status } from './bundle-fixture.ts'
+import { createFixture, createThemesStatus, findAllElements, findElement, status } from './bundle-fixture.ts'
 import { createAgyFileMentionsResolver, parseAssistantFileMention } from '../../src/client/features/chat-file-mentions/register.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -305,6 +305,8 @@ function baseFacts(overrides: Partial<ComposerStateFacts> = {}): ComposerStateFa
 
 function loadBundledClient(globals: object = {}) {
   const declarations: { id: string; factory: (load: (id: string) => unknown) => unknown }[] = []
+  const stateSlots: unknown[] = []
+  let cursor = 0
   const ALLOWED = new Set(['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis'])
   const jsx = (type: unknown, props: unknown) => ({ type, props })
   const extraWindow = (globals as { window?: object }).window
@@ -321,12 +323,18 @@ function loadBundledClient(globals: object = {}) {
     },
   }, { filename: 'lib/client.js', timeout: 1000 })
   assert.equal(declarations.length, 1)
-  return declarations[0].factory(id => {
+  const client = declarations[0].factory(id => {
     assert.ok(ALLOWED.has(id), `Unexpected runtime require: ${id}`)
     if (id === 'react') {
       return {
         useSyncExternalStore: (_: unknown, get: () => unknown) => get(),
-        useState: <T,>(init: T | (() => T)) => [typeof init === 'function' ? (init as () => T)() : init, () => {}] as const,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = cursor++
+          if (!(idx in stateSlots)) stateSlots[idx] = typeof init === 'function' ? (init as () => T)() : init
+          return [stateSlots[idx] as T, (next: T | ((prev: T) => T)) => {
+            stateSlots[idx] = typeof next === 'function' ? (next as (prev: T) => T)(stateSlots[idx] as T) : next
+          }] as const
+        },
         useRef: <T,>(init: T) => ({ current: init }),
         useId: () => 'bundle-test-id',
         useMemo: <T,>(fn: () => T) => fn(),
@@ -337,6 +345,7 @@ function loadBundledClient(globals: object = {}) {
     if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: Symbol('Fragment') }
     return {}
   }) as { apply: (context: unknown) => void; inject: string[] }
+  return { ...client, render: (fn: () => unknown) => { cursor = 0; return fn() } }
 }
 
 // ============================================================================
@@ -506,19 +515,12 @@ test('controller.ts prioritizes authoritative getTheme().active.colorScheme over
   let activeLayerTokenRef: object | null = null
   const themeEventListeners = new Set<(snap?: unknown) => void>()
 
-  let liveStatus = {
-    ...structuredClone(status),
-    staticVisualMode: false,
-    themesEnabled: true,
-    themeConfig: {
-      dshTheme: 'editorial-warm' as ThemePresetId,
-      agyTheme: 'prism-titanium' as ThemePresetId,
-      activeTheme: 'editorial-warm' as ThemePresetId,
-      agyAutoLink: true,
-      agyAutoTheme: 'gemini-optical' as ThemePresetId,
-      manualOverride: false,
-    },
-  }
+  const liveStatus = structuredClone(status)
+  let liveThemes = createThemesStatus({
+    dshTheme: 'editorial-warm' as ThemePresetId,
+    agyTheme: 'prism-titanium' as ThemePresetId,
+    activeTheme: 'editorial-warm' as ThemePresetId,
+  })
   const postBodies: Array<Record<string, unknown>> = []
 
   const fixture = createFixture(
@@ -540,39 +542,33 @@ test('controller.ts prioritizes authoritative getTheme().active.colorScheme over
     liveStatus,
     async (path, init) => {
       if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => liveStatus }
+      if (path === '/api/agy-acp-themes/status') return { ok: true, status: 200, json: async () => liveThemes }
       if (path === '/api/agy-acp/config' && init.method === 'POST') {
         const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>
         postBodies.push(body)
-        liveStatus = {
-          ...liveStatus,
+        liveThemes = {
+          ...liveThemes,
+          ...(body.dshTheme ? { dshTheme: body.dshTheme as ThemePresetId, activeTheme: body.dshTheme as ThemePresetId } : {}),
+          ...(body.agyTheme ? { agyTheme: body.agyTheme as ThemePresetId } : {}),
           ...(typeof body.staticVisualMode === 'boolean' ? { staticVisualMode: body.staticVisualMode } : {}),
-          themeConfig: {
-            ...liveStatus.themeConfig,
-            ...(body.dshTheme ? { dshTheme: body.dshTheme as ThemePresetId, activeTheme: body.dshTheme as ThemePresetId } : {}),
-            ...(body.agyTheme ? { agyTheme: body.agyTheme as ThemePresetId } : {}),
-          },
         }
-        return { ok: true, status: 200, json: async () => ({
-          ...liveStatus.themeConfig,
-          staticVisualMode: liveStatus.staticVisualMode,
-        }) }
+        return { ok: true, status: 200, json: async () => liveThemes }
       }
       return { ok: false, status: 404, json: async () => ({}) }
     },
   )
   t.after(fixture.stop)
 
-  const originalOn = (fixture.context as { on?: unknown }).on
   ;(fixture.context as { on: (ev: string, fn: (snap?: unknown) => void) => () => void }).on = (ev, fn) => {
     if (ev === 'theme/change') themeEventListeners.add(fn)
     return () => { themeEventListeners.delete(fn) }
   }
-  void originalOn
 
   // Replace fixture globals documentElement & matchMedia so controller uses dom's window.matchMedia
   ;(fixture.globals as Record<string, unknown>).window = dom.win
 
-  loadBundledClient(fixture.globals).apply(fixture.context)
+  const client = loadBundledClient(fixture.globals)
+  client.apply(fixture.context)
   await drain()
 
   // 1. Contradictory OS dark media query is overridden by getTheme().active.colorScheme ('light')
@@ -592,10 +588,17 @@ test('controller.ts prioritizes authoritative getTheme().active.colorScheme over
   // Changing colorScheme only must NOT re-call overrideTokens
   assert.equal(overrideCallCount, 1)
 
+  const settingsSection = [...fixture.registrations].find(r => r.options.name === 'settings.section' && r.options.id === 'agy-acp')
+  assert.ok(settingsSection)
+  const renderTree = () => client.render(() => settingsSection.render({ close: () => {}, t: (k: string) => k }))
+  let tree = renderTree()
+  const themeTab = findElement(tree, el => el.type === 'button' && el.props.id === 'agy-acp-tab-theme')
+  assert.ok(themeTab && typeof themeTab.props.onClick === 'function')
+  ;(themeTab.props.onClick as () => void)()
+
   // 3. Switching to dsh-native disposes token layer cleanly
-  const settingsSlot = [...fixture.registrations].find(r => r.options.name === 'settings.general.group.display.item')
-  assert.ok(settingsSlot)
-  const pickerEl = findElement(settingsSlot.render({ t: (k: string) => k }), el => el.type === 'select')
+  tree = renderTree()
+  const pickerEl = findElement(tree, el => el.type === 'select' && el.props['aria-label'] === 'theme.dshSkin')
   assert.ok(pickerEl && typeof pickerEl.props.onChange === 'function')
   ;(pickerEl.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'dsh-native' } })
   await drain()
@@ -603,14 +606,14 @@ test('controller.ts prioritizes authoritative getTheme().active.colorScheme over
   assert.equal(activeLayerTokenRef, null)
   assert.equal(fixture.rootAttributes.has('data-agy-theme'), false)
 
-  // 4. P1-1 split-brain guard: choose preset via controller, then engine.updateConfig({ staticVisualMode }) must NOT revert it
-  const settingsSection = [...fixture.registrations].find(r => r.options.name === 'settings.section' && r.options.id === 'agy-acp-theme')
-  assert.ok(settingsSection)
+  // 4. P1-1 split-brain guard: choose preset via controller, then persist staticVisualMode through
+  // the theme controller (never engine.updateConfig) and confirm the chosen skin is not reverted.
   ;(pickerEl.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'prism-titanium' } })
   await drain()
   assert.equal(fixture.rootAttributes.get('data-agy-theme'), 'prism-titanium')
+  tree = renderTree()
   const staticSwitch = findAllElements(
-    settingsSection.render({ close: () => {}, t: (k: string) => k }),
+    tree,
     el => el.type === 'input' && el.props.role === 'switch' && el.props['aria-label'] === 'settings.runtime.staticVisualMode',
   )[0]
   assert.ok(staticSwitch && typeof staticSwitch.props.onChange === 'function')
@@ -618,39 +621,40 @@ test('controller.ts prioritizes authoritative getTheme().active.colorScheme over
   await drain()
   assert.equal(fixture.rootAttributes.get('data-agy-static'), 'true')
   assert.equal(fixture.rootAttributes.get('data-agy-theme'), 'prism-titanium')
+  assert.equal(postBodies.some(body => body.staticVisualMode === true), true)
 
-  // 5. resetDefaults() via Settings section Reset button resets { dshTheme: 'dsh-native', agyTheme: 'gemini-optical' }
-  const sectionTree = settingsSection.render({ close: () => {}, t: (k: string) => k })
-  const resetBtn = findElement(sectionTree, el => el.type === 'button' && el.props.children === 'theme.reset')
+  // 5. resetDefaults() via the Theme sub-panel Reset button resets { dshTheme: 'dsh-native', agyTheme: 'gemini-optical' }
+  tree = renderTree()
+  const resetBtn = findElement(tree, el => el.type === 'button' && el.props.children === 'theme.reset')
   assert.ok(resetBtn && typeof resetBtn.props.onClick === 'function')
   ;(resetBtn.props.onClick as () => void)()
   await drain()
   assert.deepEqual(postBodies.at(-1), { dshTheme: 'dsh-native', agyTheme: 'gemini-optical' })
-  assert.equal(liveStatus.themeConfig.dshTheme, 'dsh-native')
-  assert.equal(liveStatus.themeConfig.agyTheme, 'gemini-optical')
+  assert.equal(liveThemes.dshTheme, 'dsh-native')
+  assert.equal(liveThemes.agyTheme, 'gemini-optical')
 
-  // 6. themesEnabled: false disposes token layer cleanly, omits data-agy-scheme, and never overrides
+  // 6. A disabled `./themes` entry disposes the token layer, omits data-agy-scheme, and never overrides
   const disabledFixture = createFixture(
     {
       theme: {
         getTheme: () => ({ active: { colorScheme: 'light' } }),
         overrideTokens: () => {
-          throw new Error('overrideTokens must not be called when themesEnabled is false')
+          throw new Error('overrideTokens must not be called while ./themes is disabled')
         },
       },
     },
-    { ...liveStatus, themesEnabled: false },
+    liveStatus,
   )
   t.after(disabledFixture.stop)
   loadBundledClient(disabledFixture.globals).apply(disabledFixture.context)
   await drain()
   assert.equal(disabledFixture.rootAttributes.has('data-agy-theme'), false)
   assert.equal(disabledFixture.rootAttributes.has('data-agy-scheme'), false)
+  const disabledSection = [...disabledFixture.registrations].find(r => r.options.name === 'settings.section' && r.options.id === 'agy-acp')
+  assert.ok(disabledSection)
+  const disabledTree = disabledSection.render({ close: () => {}, t: (k: string) => k })
+  assert.equal(findAllElements(disabledTree, el => el.type === 'button' && el.props.id === 'agy-acp-tab-theme').length, 0)
 })
-
-// ============================================================================
-// 3. ThemePicker.tsx & ThemeSettings.tsx: ARIA quartet, keyboard nav, Reset wiring
-// ============================================================================
 
 test('ThemePicker.tsx enforces ARIA quartet, keyboard navigation, and selection persistence in happy-dom', async t => {
   const dom = createDomTestEnv()
@@ -1237,7 +1241,12 @@ test('GlyphMark.tsx isolates AGY 4-point star vs DSH whale, renders clean native
   })() } : { services: {}, defaultModel: {} }
   void defaultModel
 
-  const nativeHeroFix = createFixture(services, { ...status, themeConfig: { ...status.themeConfig, dshTheme: 'dsh-native', agyTheme: 'dsh-native' } })
+  const nativeThemes = createThemesStatus({ dshTheme: 'dsh-native', agyTheme: 'dsh-native' })
+  const nativeHeroFix = createFixture(services, status, async path => path === '/api/agy-acp/status'
+    ? { ok: true, status: 200, json: async () => status }
+    : path === '/api/agy-acp-themes/status'
+      ? { ok: true, status: 200, json: async () => nativeThemes }
+      : { ok: false, status: 404, json: async () => ({}) })
   t.after(nativeHeroFix.stop)
   loadBundledClient(nativeHeroFix.globals).apply(nativeHeroFix.context)
   await drain()
@@ -1245,7 +1254,12 @@ test('GlyphMark.tsx isolates AGY 4-point star vs DSH whale, renders clean native
   const nativeBrandTree = nativeBrandSlot?.render({ size: 34 })
   assert.equal(findElement(nativeBrandTree, el => el.props.className === 'agy-acp-hero-mark-halo'), undefined)
 
-  const customHeroFix = createFixture(services, { ...status, themeConfig: { ...status.themeConfig, agyTheme: 'gemini-optical' } })
+  const customThemes = createThemesStatus({ dshTheme: 'dsh-native', agyTheme: 'gemini-optical' })
+  const customHeroFix = createFixture(services, status, async path => path === '/api/agy-acp/status'
+    ? { ok: true, status: 200, json: async () => status }
+    : path === '/api/agy-acp-themes/status'
+      ? { ok: true, status: 200, json: async () => customThemes }
+      : { ok: false, status: 404, json: async () => ({}) })
   t.after(customHeroFix.stop)
   loadBundledClient(customHeroFix.globals).apply(customHeroFix.context)
   await drain()
@@ -1726,35 +1740,51 @@ test('file mentions preserve UNC authority and keep stock resolution authoritati
   assert.deepEqual(opened, [{ path: '//server/share/a.ts', line: 7 }])
 })
 
-test('AgySettingsPage keeps dirty hero drafts across status refreshes and reverts only explicitly', async t => {
+test('AgySettingsPage keeps dirty hero drafts across theme refreshes and reverts only explicitly', async t => {
   const dom = createDomTestEnv()
   t.after(dom.cleanup)
   const { AgySettingsPage } = loadClientModule<{ AgySettingsPage: React.FC<Record<string, unknown>> }>('src/client/features/settings-panel/AgySettingsPage.tsx')
 
-  let live = { ...status, staticVisualMode: false, heroTitle: 'Alpha', heroBadge: 'Beta', filterSidebarByEngine: true, hideHeroPresetInAgy: true, forwardWorkspaceInstructions: false, turboAutoApprove: false }
+  const live = { ...status, filterSidebarByEngine: true, hideHeroPresetInAgy: true, forwardWorkspaceInstructions: false, turboAutoApprove: false }
   const engineListeners = new Set<() => void>()
-  let engineSnap: Record<string, unknown> = {
+  const engineSnap: Record<string, unknown> = {
     family: 'dsh', switching: false, cordisSaving: false, cordisError: false,
     configSaving: false, configError: false, agySessionIds: new Set<string>(),
     imageGenPluginEnabled: false, telemetryPluginEnabled: false, swarmPluginEnabled: false,
     forwardWorkspaceInstructions: false, status: live,
   }
-  const posts: Array<Record<string, unknown>> = []
   const notifyEngine = () => { for (const fn of engineListeners) fn() }
   const engine = {
     subscribe: (fn: () => void) => { engineListeners.add(fn); return () => { engineListeners.delete(fn) } },
     getSnapshot: () => engineSnap,
     refreshStatus: async () => {},
+    updateConfig: async () => true,
+  }
+  const posts: Array<Record<string, unknown>> = []
+  let themeConfig = createThemesStatus({ heroTitle: 'Alpha', heroBadge: 'Beta' })
+  const themeListeners = new Set<() => void>()
+  let themesSnapshot = {
+    enabled: true, available: true, active: 'gemini-optical' as ThemePresetId, family: 'agy-acp' as const,
+    colorScheme: 'dark' as const, saving: false, saveFailed: false, config: themeConfig,
+  }
+  const notifyThemes = () => {
+    themesSnapshot = { ...themesSnapshot, config: themeConfig }
+    for (const fn of themeListeners) fn()
+  }
+  const themes = {
+    subscribe: (fn: () => void) => { themeListeners.add(fn); return () => { themeListeners.delete(fn) } },
+    getSnapshot: () => themesSnapshot,
+    refresh: async () => {},
     updateConfig: async (changes: Record<string, unknown>) => {
       posts.push(changes)
-      live = { ...live, ...changes } as typeof live
-      engineSnap = { ...engineSnap, status: live }
-      notifyEngine()
+      themeConfig = { ...themeConfig, ...changes } as typeof themeConfig
+      notifyThemes()
       return true
     },
+    choose: async () => true,
+    chooseFor: async () => true,
+    resetDefaults: async () => true,
   }
-  const themesSnap = { available: true, saving: false, saveFailed: false, active: 'gemini-optical', config: { dshTheme: 'dsh-native', agyTheme: 'gemini-optical', activeTheme: 'dsh-native', agyAutoTheme: 'gemini-optical', manualOverride: false } }
-  const themes = { subscribe: () => () => {}, getSnapshot: () => themesSnap, chooseFor: async () => {}, resetDefaults: async () => {} }
   const authSnap = {
     busyAction: 'idle', pollingActive: false, actionError: null, errorDetail: null,
     logoutConfirming: false, copiedCli: false, authStatus: live.authStatus,
@@ -1767,16 +1797,19 @@ test('AgySettingsPage keeps dirty hero drafts across status refreshes and revert
     login: async () => {},
     requestLogout: () => {},
     confirmLogout: async () => {},
-    cancelLogout: () => {},
+    cancelLogout: async () => {},
     copyLoginCommand: async () => {},
     submitCallback: async () => true,
   }
 
   const page = dom.mount(React.createElement(AgySettingsPage, { engine, themes, auth, t: (key: string) => key }))
+  assert.ok(page.container.querySelector('[data-agy-strict-lock][data-readonly="true"]'))
+  const themeTab = page.container.querySelector('#agy-acp-tab-theme') as unknown as HTMLButtonElement
+  assert.ok(themeTab)
+  await act(async () => { themeTab.click(); await drain() })
   const input = page.container.querySelector('#agy-acp-hero-title-input') as unknown as HTMLInputElement
   assert.ok(input)
   assert.equal(input.value, 'Alpha')
-  assert.ok(page.container.querySelector('[data-agy-strict-lock][data-readonly="true"]'))
 
   // React's per-node props mirror the real handler; happy-dom does not synthesize
   // React's onChange from a raw input event, so call the mounted handler directly.
@@ -1789,11 +1822,10 @@ test('AgySettingsPage keeps dirty hero drafts across status refreshes and revert
   assert.equal(input.value, 'Draft title')
   assert.ok(page.container.querySelector('[data-agy-revert="title"]'))
 
-  // A status refresh arrives while the field is dirty: the draft must survive.
+  // A theme-config refresh arrives while the field is dirty: the draft must survive.
   await act(async () => {
-    live = { ...live, heroTitle: 'Server title' }
-    engineSnap = { ...engineSnap, status: live }
-    notifyEngine()
+    themeConfig = { ...themeConfig, heroTitle: 'Server title' }
+    notifyThemes()
     await drain()
   })
   assert.equal(input.value, 'Draft title')
@@ -1806,7 +1838,7 @@ test('AgySettingsPage keeps dirty hero drafts across status refreshes and revert
   assert.equal(input.value, 'Server title')
   assert.equal(page.container.querySelector('[data-agy-revert="title"]'), null)
 
-  // Saving resets dirty only after the write succeeds.
+  // Saving resets dirty only after the theme write succeeds.
   await act(async () => { setInputValue('Saved title'); await drain() })
   const saveButton = [...page.container.querySelectorAll('button')].find(button => button.textContent === 'settings.runtime.heroSave') as unknown as HTMLButtonElement
   assert.ok(saveButton)

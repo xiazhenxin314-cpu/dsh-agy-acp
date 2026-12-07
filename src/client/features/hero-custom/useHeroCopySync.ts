@@ -205,11 +205,21 @@ export function useHeroCopySync(
   heroBadge: string,
   staticVisualMode: boolean,
   themeKey?: string,
+  enabled = true,
 ) {
   const lastTargetRef = useRef<HeroCopyTarget | null>(null)
   const prevSignatureRef = useRef<string | null>(null)
 
   useEffect(() => {
+    if (!enabled) {
+      const target = lastTargetRef.current
+      if (target?.groupEl) delete target.groupEl.dataset.agyHeroGroup
+      restoreElement(target?.titleSpan ?? null)
+      restoreElement(target?.badgeSpan ?? null)
+      lastTargetRef.current = null
+      prevSignatureRef.current = null
+      return
+    }
     let disposed = false
     const timers = new Set<ReturnType<typeof setTimeout>>()
     const rafs = new Set<number>()
@@ -295,7 +305,6 @@ export function useHeroCopySync(
 
       if (badgeEl) badgeEl.classList.add(FADING_CLASS)
       const caret = ensureFloatingCaret(target.groupEl)
-      if (caret) caret.dataset.active = 'true'
 
       titleEl.style.display = 'inline-block'
       titleEl.style.overflow = 'hidden'
@@ -305,12 +314,17 @@ export function useHeroCopySync(
       let phase: 'collapse' | 'expand' = 'collapse'
       let targetWidth = startWidth
       let badgeShown = false
-      let startTime: number | null = null
+      let lastFrame: number | null = null
+      let elapsed = 0
 
       const tick = (now: number) => {
         if (disposed) return
-        if (startTime === null) startTime = now
-        const elapsed = now - startTime
+        // Keep the collapse/expand phases visible even after a stalled theme repaint.
+        if (lastFrame !== null) {
+          elapsed += Math.min(40, Math.max(0, now - lastFrame))
+          if (caret && elapsed <= 40) caret.dataset.active = 'true'
+        }
+        lastFrame = now
 
         if (elapsed < COLLAPSE_MS) {
           const p = easeInOutCubic(Math.max(0, elapsed / COLLAPSE_MS))
@@ -411,7 +425,7 @@ export function useHeroCopySync(
       observer.disconnect()
       cancelPending(true)
     }
-  }, [markRef, family, heroTitle, heroBadge, staticVisualMode, themeKey])
+  }, [markRef, family, heroTitle, heroBadge, staticVisualMode, themeKey, enabled])
 
   useEffect(() => () => {
     const target = findHeroCopyAnchor(markRef.current)?.target ?? lastTargetRef.current

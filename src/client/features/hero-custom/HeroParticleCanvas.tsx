@@ -107,12 +107,15 @@ export function HeroParticleCanvas({
 
     let cancelled = false
     let rafId = 0
-    let start: number | null = null
+    let lastFrame: number | null = null
+    let elapsed = 0
 
     const tick = (now: number) => {
       if (cancelled) return
-      if (start === null) start = now
-      const rawT = Math.min(1, Math.max(0, (now - start) / MORPH_DURATION_MS))
+      // A theme repaint can stall the first frames. Don’t skip the morph on recovery.
+      if (lastFrame !== null) elapsed += Math.min(40, Math.max(0, now - lastFrame))
+      lastFrame = now
+      const rawT = Math.min(1, elapsed / MORPH_DURATION_MS)
       ctx.clearRect(0, 0, CANVAS_CSS_SIZE, CANVAS_CSS_SIZE)
 
       for (const pt of particles) {

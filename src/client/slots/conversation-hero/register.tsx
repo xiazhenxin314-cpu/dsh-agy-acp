@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { AGY_PROJECTION_KEY, PLUGIN_ID } from '../../../shared/constants.js'
 import { HeroAuroraFrame, HeroBrandMark } from '../../features/hero-custom/HeroBrandViews.js'
+import { registerNativeWhaleFrameGuard } from '../../features/hero-custom/native-whale-frame-guard.js'
 import { HeroCordisToggle } from '../../features/hero-cordis/HeroCordisToggle.js'
 import { mainSessionId } from '../../features/engine-toggle/session.js'
 import type { EngineStore } from '../../features/engine-toggle/store.js'
@@ -22,6 +23,7 @@ type OptionsProps = Omit<OptionsRuntime, 'sessionId' | 'useSessions' | 'useProje
   & PropsLocale<typeof LOCALE_NS>
 
 export function registerHeroSlot(ctx: Context, engine: EngineStore, themes?: ThemeController): void {
+  if (themes) registerNativeWhaleFrameGuard(ctx, themes)
   const translate = typeof ctx.locale?.bind === 'function' ? ctx.locale.bind(LOCALE_NS) : ((key: string) => key)
 
   function ProjectedHeroCordis({ useProjection, sessionId, t }: {

@@ -15,27 +15,31 @@ import { HeroParticleCanvas } from './HeroParticleCanvas.js'
 import { useHeroCopySync } from './useHeroCopySync.js'
 
 const STAR_SPIN_MS = 2000
-type ThemeViewSnapshot = Pick<ReturnType<ThemeController['getSnapshot']>, 'available' | 'active' | 'colorScheme'>
+type ThemeViewSnapshot = Pick<ReturnType<ThemeController['getSnapshot']>, 'available' | 'active' | 'colorScheme' | 'config'>
 const noopSubscribe = () => () => {}
-const inactiveThemeSnapshot = (): ThemeViewSnapshot => ({
+const inactiveThemeSnapshot: ThemeViewSnapshot = {
   available: false,
   active: 'dsh-native',
   colorScheme: 'dark',
-})
+  config: undefined,
+}
+const getInactiveThemeSnapshot = () => inactiveThemeSnapshot
 
 function useThemeSnap(themes?: ThemeController): {
   customThemeActive: boolean
   activeTheme: ThemePresetId
   colorScheme: 'light' | 'dark'
+  themeConfig: ThemeViewSnapshot['config']
 } {
   const snap = useSyncExternalStore<ThemeViewSnapshot>(
     themes ? themes.subscribe : noopSubscribe,
-    themes ? themes.getSnapshot : inactiveThemeSnapshot,
+    themes ? themes.getSnapshot : getInactiveThemeSnapshot,
   )
   return {
     customThemeActive: snap.available && snap.active !== 'dsh-native',
     activeTheme: snap.available ? snap.active : 'dsh-native',
     colorScheme: snap.colorScheme,
+    themeConfig: snap.available ? snap.config : undefined,
   }
 }
 
@@ -57,10 +61,10 @@ export function HeroBrandMark({
   dshLabel: string
 }) {
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
-  const { customThemeActive, activeTheme } = useThemeSnap(themes)
+  const { customThemeActive, activeTheme, themeConfig } = useThemeSnap(themes)
+  const themeEnabled = themeConfig !== undefined
   const mediaStatic = useMotionMediaStatic()
-  const status = snap.status
-  const effectiveStatic = Boolean(status?.staticVisualMode) || mediaStatic
+  const effectiveStatic = Boolean(themeConfig?.staticVisualMode) || mediaStatic
   const sessionKey = snap.sessionId ?? ''
   const markRef = useRef<HTMLSpanElement>(null)
   const spinTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -70,10 +74,11 @@ export function HeroBrandMark({
   useHeroCopySync(
     markRef,
     snap.family,
-    status?.heroTitle ?? '',
-    status?.heroBadge ?? '',
+    themeConfig?.heroTitle ?? '',
+    themeConfig?.heroBadge ?? '',
     effectiveStatic,
     activeTheme,
+    themeEnabled,
   )
 
   const clearSpinTimer = () => {
@@ -85,14 +90,14 @@ export function HeroBrandMark({
 
   useEffect(() => clearSpinTimer, [])
   useEffect(() => {
-    if (snap.family !== 'agy-acp' || effectiveStatic) {
+    if (snap.family !== 'agy-acp' || effectiveStatic || !themeEnabled) {
       clearSpinTimer()
       setSpinning(false)
     }
-  }, [snap.family, effectiveStatic, sessionKey])
+  }, [snap.family, effectiveStatic, sessionKey, themeEnabled])
 
   const triggerSpin = () => {
-    if (effectiveStatic) return
+    if (effectiveStatic || !themeEnabled) return
     clearSpinTimer()
     const startSpin = () => {
       setSpinning(true)
@@ -122,9 +127,9 @@ export function HeroBrandMark({
         className="agy-acp-hero-mark"
         data-engine="AGY"
         data-spinning={spinning ? 'true' : undefined}
-        role="button"
-        tabIndex={0}
-        aria-label={starLabel}
+        role={themeEnabled ? 'button' : undefined}
+        tabIndex={themeEnabled ? 0 : undefined}
+        aria-label={themeEnabled ? starLabel : undefined}
         onClick={triggerSpin}
         onKeyDown={e => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -133,11 +138,9 @@ export function HeroBrandMark({
           }
         }}
       >
-        <HeroParticleCanvas
-          engineFamily="agy-acp"
-          activeTheme={activeTheme}
-          staticMode={effectiveStatic}
-        />
+        {themeEnabled && (
+          <HeroParticleCanvas engineFamily="agy-acp" activeTheme={activeTheme} staticMode={effectiveStatic} />
+        )}
         <GlyphMark
           engineFamily="agy-acp"
           size={size}
@@ -167,12 +170,9 @@ export function HeroBrandMark({
           }
         }}
       >
-        <HeroParticleCanvas
-          engineFamily="dsh"
-          activeTheme={activeTheme}
-          staticMode={effectiveStatic}
-          replayNonce={whaleReplayNonce}
-        />
+        {customThemeActive && (
+          <HeroParticleCanvas engineFamily="dsh" activeTheme={activeTheme} staticMode={effectiveStatic} replayNonce={whaleReplayNonce} />
+        )}
         <GlyphMark
           engineFamily="dsh"
           size={size}
@@ -187,11 +187,9 @@ export function HeroBrandMark({
 
   return (
     <span ref={markRef} className="agy-acp-hero-whale-wrap">
-      <HeroParticleCanvas
-        engineFamily="dsh"
-        activeTheme={activeTheme}
-        staticMode={effectiveStatic}
-      />
+      {themeEnabled && (
+        <HeroParticleCanvas engineFamily="dsh" activeTheme={activeTheme} staticMode={effectiveStatic} />
+      )}
       <GlyphMark
         engineFamily="dsh"
         size={size}
@@ -215,12 +213,11 @@ export function HeroAuroraFrame({
   children?: ReactNode
 }) {
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
-  const { customThemeActive, activeTheme, colorScheme } = useThemeSnap(themes)
+  const { customThemeActive, activeTheme, colorScheme, themeConfig } = useThemeSnap(themes)
   const mediaStatic = useMotionMediaStatic()
-  const status = snap.status
-  const effectiveStatic = Boolean(status?.staticVisualMode) || mediaStatic
+  const effectiveStatic = Boolean(themeConfig?.staticVisualMode) || mediaStatic
   const active = hero && customThemeActive && !effectiveStatic
-  const asciiActive = active && snap.family === 'agy-acp' && (status?.heroAsciiEnabled ?? true)
+  const asciiActive = active && snap.family === 'agy-acp' && (themeConfig?.heroAsciiEnabled ?? true)
   return (
     <div className="agy-acp-hero-frame" data-agy-hero-active={active ? 'true' : undefined}>
       {active && <div className="agy-acp-hero-aurora" aria-hidden="true" />}
@@ -229,9 +226,9 @@ export function HeroAuroraFrame({
           active={asciiActive}
           preset={activeTheme}
           scheme={colorScheme}
-          layout={status?.heroAsciiLayout ?? 'twins-diagonal'}
-          colorMode={status?.heroAsciiColorMode ?? 'mono-tint'}
-          cellSize={status?.heroAsciiCellSize ?? 10}
+          layout={themeConfig?.heroAsciiLayout ?? 'twins-diagonal'}
+          colorMode={themeConfig?.heroAsciiColorMode ?? 'mono-tint'}
+          cellSize={themeConfig?.heroAsciiCellSize ?? 10}
         />
       )}
       {children}

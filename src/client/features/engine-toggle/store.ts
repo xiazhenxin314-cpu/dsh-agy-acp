@@ -29,7 +29,6 @@ import {
   syncDocumentRootAttributes,
   withDefaultAgySelection,
   type EngineSnapshot,
-  type ExtendedStatusFields,
   type OptimisticSessionEngine,
   type SessionEngineReply,
 } from './store-helpers.js'
@@ -63,8 +62,8 @@ export function createEngineStore(ctx: Context) {
   // One in-flight switch per session: a second click is a no-op, never a mirrored POST.
   const switchesInFlight = new Set<SessionId>()
   let committedStatus: AgyStatusResponse | undefined
-  let inFlightConfigPatch: Partial<AgyConfigSnapshot> & ExtendedStatusFields = {}
-  let pendingConfigPatch: Partial<AgyConfigSnapshot> & ExtendedStatusFields = {}
+  let inFlightConfigPatch: Partial<AgyConfigSnapshot> = {}
+  let pendingConfigPatch: Partial<AgyConfigSnapshot> = {}
   let pendingWaiters: Array<(ok: boolean) => void> = []
   let configFlush: Promise<void> | undefined
   const patch = (next: Partial<EngineSnapshot>) => {
@@ -206,7 +205,7 @@ export function createEngineStore(ctx: Context) {
     if (!lifetime.signal.aborted && state.getSnapshot().configSaving) patch({ configSaving: false })
   }
 
-  async function updateConfig(changes: UpdateAgyConfigRequest & ExtendedStatusFields): Promise<boolean> {
+  async function updateConfig(changes: UpdateAgyConfigRequest): Promise<boolean> {
     const snap = state.getSnapshot()
     const base = committedStatus ?? snap.status
     if (!base || lifetime.signal.aborted) return false
@@ -485,14 +484,10 @@ export function createEngineStore(ctx: Context) {
     }
   }
 
-  function patchThemeConfig(themeConfig: AgyStatusResponse['themeConfig']) {
-    if (!lifetime.signal.aborted) applyStatusMutation(base => ({ ...base, themeConfig }))
-  }
-
   return {
     getSnapshot: state.getSnapshot, subscribe: state.subscribe,
     viewOf: (sessionId?: SessionId) => engineSessionView(state.getSnapshot(), sessionId),
-    refreshStatus, patchAuthStatus, patchThemeConfig, fetchSessionCordis, updateSessionCordis, updateConfig, switchEngine, selectAgyModel,
+    refreshStatus, patchAuthStatus, fetchSessionCordis, updateSessionCordis, updateConfig, switchEngine, selectAgyModel,
   }
 }
 

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { setImmediate as drain } from 'node:timers/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { createFixture, createNavigation, findAllElements, findElement, status, type Element } from './bundle-fixture.ts'
+import { createFixture, createNavigation, createThemesStatus, findAllElements, findElement, status, type Element } from './bundle-fixture.ts'
 
 const code = await readFile(new URL('../../lib/client.js', import.meta.url), 'utf8')
 const ALLOWED = new Set(['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis'])
@@ -212,7 +212,6 @@ test('Figure 2 Settings tab renders 3 clean cards, 2-step logout, OAuth drawer, 
           ...(typeof body.accountRemark === 'string' ? { accountRemark: body.accountRemark } : {}),
         }
         return { ok: true, status: 200, json: async () => ({
-          ...liveStatus.themeConfig,
           soulMemoryEnabled: liveStatus.soulMemoryEnabled,
           cordisDefaultEnabled: liveStatus.cordisDefaultEnabled,
           presentEnabled: liveStatus.presentEnabled,
@@ -415,34 +414,24 @@ test('Settings hides Resets label for epoch or past quota reset dates while show
   assert.match(String(resets[0].props.children), /^Resets 3h 2\dm$|^Resets 3h 19m$/)
 })
 
-test('staticVisualMode syncs data-agy-static, opaque composer card CSS, and Settings Hero custom fields', async t => {
+test('staticVisualMode syncs data-agy-static, shadows the native whale frame, and moves Hero copy into the Theme sub-panel', async t => {
   const { load, renderTree } = createStatefulHarness()
-  let liveStatus = { ...structuredClone(status), staticVisualMode: false, heroTitle: '', heroBadge: '' }
+  let liveThemes = createThemesStatus()
   const fixture = createFixture(
     { theme: { overrideTokens: () => () => {} } },
-    liveStatus,
+    status,
     async (path, init) => {
-      if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => liveStatus }
+      if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => status }
+      if (path === '/api/agy-acp-themes/status') return { ok: true, status: 200, json: async () => liveThemes }
       if (path === '/api/agy-acp/config' && init.method === 'POST') {
         const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>
-        liveStatus = {
-          ...liveStatus,
+        liveThemes = {
+          ...liveThemes,
           ...(typeof body.staticVisualMode === 'boolean' ? { staticVisualMode: body.staticVisualMode } : {}),
           ...(typeof body.heroTitle === 'string' ? { heroTitle: body.heroTitle } : {}),
           ...(typeof body.heroBadge === 'string' ? { heroBadge: body.heroBadge } : {}),
         }
-        return { ok: true, status: 200, json: async () => ({
-          ...liveStatus.themeConfig,
-          soulMemoryEnabled: liveStatus.soulMemoryEnabled,
-          cordisDefaultEnabled: liveStatus.cordisDefaultEnabled,
-          presentEnabled: liveStatus.presentEnabled,
-          hideHeroPresetInAgy: liveStatus.hideHeroPresetInAgy,
-          filterSidebarByEngine: liveStatus.filterSidebarByEngine,
-          staticVisualMode: liveStatus.staticVisualMode,
-          heroTitle: liveStatus.heroTitle,
-          heroBadge: liveStatus.heroBadge,
-          accountRemark: liveStatus.accountRemark,
-        }) }
+        return { ok: true, status: 200, json: async () => liveThemes }
       }
       return { ok: false, status: 404, json: async () => ({}) }
     },
@@ -460,19 +449,33 @@ test('staticVisualMode syncs data-agy-static, opaque composer card CSS, and Sett
   ))
 
   const section = [...fixture.registrations].find(r => r.options.name === 'settings.section' && r.options.id === 'agy-acp')
-  const themeSection = [...fixture.registrations].find(r => r.options.name === 'settings.section' && r.options.id === 'agy-acp-theme')
-  assert.ok(section && themeSection)
+  assert.ok(section)
   const renderPage = () => renderTree(() => section.render({ close: () => {}, t: (k: string) => k }))
-  const themeTree = renderTree(() => themeSection.render({ close: () => {}, t: (k: string) => k }))
   let tree = renderPage()
+  const themeTab = findAllElements(tree, el => el.type === 'button' && el.props.id === 'agy-acp-tab-theme')[0]
+  assert.ok(themeTab, 'the theme sub-tab is reachable from the single Antigravity page')
+  if (typeof themeTab.props.onClick === 'function') themeTab.props.onClick()
+  tree = renderPage()
 
-  const staticSwitch = findAllElements(themeTree, el => el.type === 'input' && el.props.role === 'switch')
+  const staticSwitch = findAllElements(tree, el => el.type === 'input' && el.props.role === 'switch')
     .find(el => el.props['aria-label'] === 'settings.runtime.staticVisualMode')
   assert.ok(staticSwitch)
   if (typeof staticSwitch.props.onChange === 'function') staticSwitch.props.onChange({ currentTarget: { checked: true } })
   await drain()
   assert.equal(fixture.rootAttributes.get('data-agy-static'), 'true')
+  assert.ok([...fixture.registrations].some(r => r.options.name === 'conversation.hero.frame' && r.options.id === 'pixel-whale'),
+    'static mode shadows the native whale frame HOC')
 
+  tree = renderPage()
+  const offSwitch = findAllElements(tree, el => el.type === 'input' && el.props.role === 'switch')
+    .find(el => el.props['aria-label'] === 'settings.runtime.staticVisualMode')
+  if (typeof offSwitch?.props.onChange === 'function') offSwitch.props.onChange({ currentTarget: { checked: false } })
+  await drain()
+  assert.equal(fixture.rootAttributes.get('data-agy-static'), 'false')
+  assert.equal([...fixture.registrations].some(r => r.options.name === 'conversation.hero.frame' && r.options.id === 'pixel-whale'), false,
+    'turning static mode off disposes the shadow so the native frame restores')
+
+  tree = renderPage()
   const titleInput = findElement(tree, el => el.type === 'input' && el.props.id === 'agy-acp-hero-title-input')
   const badgeInput = findElement(tree, el => el.type === 'input' && el.props.id === 'agy-acp-hero-badge-input')
   assert.ok(titleInput && badgeInput)
@@ -488,10 +491,36 @@ test('staticVisualMode syncs data-agy-static, opaque composer card CSS, and Sett
   saveButtons = findAllElements(tree, el => el.type === 'button' && el.props.children === 'settings.runtime.heroSave')
   if (typeof saveButtons[1].props.onClick === 'function') saveButtons[1].props.onClick()
   await drain()
-  assert.equal(liveStatus.heroTitle, 'Antigravity Studio')
-  assert.equal(liveStatus.heroBadge, 'Alpha')
+  assert.equal(liveThemes.heroTitle, 'Antigravity Studio')
+  assert.equal(liveThemes.heroBadge, 'Alpha')
 })
 
+test('a disabled ./themes entry hides the theme sub-tab and all theme decoration while Main stays', async t => {
+  const { load, renderTree } = createStatefulHarness()
+  const fixture = createFixture(
+    { theme: { overrideTokens: () => { throw new Error('overrideTokens must not run while ./themes is disabled') } } },
+    status,
+    async path => path === '/api/agy-acp/status'
+      ? { ok: true, status: 200, json: async () => status }
+      : { ok: false, status: 404, json: async () => ({}) },
+  )
+  t.after(fixture.stop)
+  load(fixture.globals).apply(fixture.context)
+  await drain()
+
+  assert.equal(fixture.rootAttributes.has('data-agy-theme'), false)
+  assert.equal(fixture.rootAttributes.has('data-agy-scheme'), false)
+  assert.equal(fixture.rootAttributes.get('data-agy-static'), 'false')
+
+  const section = [...fixture.registrations].find(r => r.options.name === 'settings.section' && r.options.id === 'agy-acp')
+  assert.ok(section)
+  const tree = renderTree(() => section.render({ close: () => {}, t: (k: string) => k }))
+  const mainTab = findAllElements(tree, el => el.type === 'button' && el.props.id === 'agy-acp-tab-main')[0]
+  assert.ok(mainTab)
+  assert.equal(mainTab.props['aria-selected'], true)
+  assert.equal(findAllElements(tree, el => el.type === 'button' && el.props.id === 'agy-acp-tab-theme').length, 0)
+  assert.ok(findElement(tree, el => el.props['data-agy-card'] === 'account'))
+})
 function createHeroDomMock(nativeTitle: string, nativeBadge: string) {
   const makeEl = (text: string) => {
     const classes = new Set<string>()
@@ -522,15 +551,16 @@ function createHeroDomMock(nativeTitle: string, nativeBadge: string) {
 test('rapid sequential heroTitle and heroBadge saves queue without dropping while configSaving is active', async t => {
   const { load, renderTree, flushEffects } = createStatefulHarness()
   const { services, defaultModel } = createNavigation(false)
-  let liveStatus = { ...structuredClone(status), heroTitle: '', heroBadge: '', staticVisualMode: false }
+  let liveThemes = createThemesStatus()
   const postBodies: Array<Record<string, unknown>> = []
   let releaseFirstPost!: () => void
   let postIndex = 0
   const fixture = createFixture(
-    services,
-    liveStatus,
+    { ...services, theme: { overrideTokens: () => () => {} } },
+    status,
     async (path, init) => {
-      if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => liveStatus }
+      if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => status }
+      if (path === '/api/agy-acp-themes/status') return { ok: true, status: 200, json: async () => liveThemes }
       if (path === '/api/agy-acp/config' && init.method === 'POST') {
         const index = ++postIndex
         const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>
@@ -538,23 +568,12 @@ test('rapid sequential heroTitle and heroBadge saves queue without dropping whil
         if (index === 1) {
           await new Promise<void>(resolve => { releaseFirstPost = resolve })
         }
-        liveStatus = {
-          ...liveStatus,
+        liveThemes = {
+          ...liveThemes,
           ...(typeof body.heroTitle === 'string' ? { heroTitle: body.heroTitle } : {}),
           ...(typeof body.heroBadge === 'string' ? { heroBadge: body.heroBadge } : {}),
         }
-        return { ok: true, status: 200, json: async () => ({
-          ...liveStatus.themeConfig,
-          soulMemoryEnabled: liveStatus.soulMemoryEnabled,
-          cordisDefaultEnabled: liveStatus.cordisDefaultEnabled,
-          presentEnabled: liveStatus.presentEnabled,
-          hideHeroPresetInAgy: liveStatus.hideHeroPresetInAgy,
-          filterSidebarByEngine: liveStatus.filterSidebarByEngine,
-          staticVisualMode: liveStatus.staticVisualMode,
-          heroTitle: liveStatus.heroTitle,
-          heroBadge: liveStatus.heroBadge,
-          accountRemark: liveStatus.accountRemark,
-        }) }
+        return { ok: true, status: 200, json: async () => liveThemes }
       }
       return { ok: false, status: 404, json: async () => ({}) }
     },
@@ -563,9 +582,13 @@ test('rapid sequential heroTitle and heroBadge saves queue without dropping whil
   load(fixture.globals).apply(fixture.context)
   await drain()
 
-  const section = [...fixture.registrations].find(r => r.options.name === 'settings.section')
+  const section = [...fixture.registrations].find(r => r.options.name === 'settings.section' && r.options.id === 'agy-acp')
   const renderPage = () => renderTree(() => section?.render({ close: () => {}, t: (k: string) => k }))
   let tree = renderPage()
+  const themeTab = findAllElements(tree, el => el.type === 'button' && el.props.id === 'agy-acp-tab-theme')[0]
+  assert.ok(themeTab)
+  if (typeof themeTab.props.onClick === 'function') themeTab.props.onClick()
+  tree = renderPage()
   const titleInput = findElement(tree, el => el.type === 'input' && el.props.id === 'agy-acp-hero-title-input')
   const badgeInput = findElement(tree, el => el.type === 'input' && el.props.id === 'agy-acp-hero-badge-input')
   assert.ok(titleInput && badgeInput)
@@ -592,10 +615,10 @@ test('rapid sequential heroTitle and heroBadge saves queue without dropping whil
   await drain()
   await drain()
   assert.equal(postBodies.length, 2)
-  assert.equal(liveStatus.heroTitle, 'Antigravity Studio')
-  assert.equal(liveStatus.heroBadge, 'Alpha')
+  assert.equal(liveThemes.heroTitle, 'Antigravity Studio')
+  assert.equal(liveThemes.heroBadge, 'Alpha')
 
-  // Verify live Hero DOM sync renders both updated headline & badge from Settings state.
+  // Verify live Hero DOM sync renders both updated headline & badge from the theme-owned config.
   const { titleSpan, badgeSpan, markEl } = createHeroDomMock('DeepSeek', 'Preview')
   defaultModel.set({ next: { provider: 'agy-acp', model: 'gemini' } })
   const brandSlot = [...fixture.registrations].find(r => r.options.name === 'conversation.hero.brand.mark')
@@ -633,8 +656,12 @@ test('modelSelectorCss isolates AGY vs DSH models on [data-model-menu] without c
 test('Hero star triggers 2s spin on click and useHeroCopySync cross-fades and restores copy', async t => {
   const { load, renderTree, flushEffects, runCleanups } = createStatefulHarness()
   const { services, defaultModel } = createNavigation(false)
-  const customStatus = { ...status, heroTitle: 'Custom Gemini', heroBadge: 'Lab', staticVisualMode: false }
-  const fixture = createFixture(services, customStatus)
+  const customThemes = createThemesStatus({ heroTitle: 'Custom Gemini', heroBadge: 'Lab' })
+  const fixture = createFixture({ ...services, theme: { overrideTokens: () => () => {} } }, status, async path => {
+    if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => status }
+    if (path === '/api/agy-acp-themes/status') return { ok: true, status: 200, json: async () => customThemes }
+    return { ok: false, status: 404, json: async () => ({}) }
+  })
   t.after(() => { runCleanups(); fixture.stop() })
   load(fixture.globals).apply(fixture.context)
   await drain()

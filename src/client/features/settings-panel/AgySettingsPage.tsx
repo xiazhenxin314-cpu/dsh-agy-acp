@@ -1,12 +1,14 @@
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from 'react'
-import { THEME_IDS } from '../../../shared/constants.js'
+import { type KeyboardEvent, type ReactNode, useEffect, useState, useSyncExternalStore } from 'react'
 import type { AgyAuthQuotaBucket, AgyStatusResponse } from '../../../shared/contracts.js'
 import type { AgyTranslate } from '../../messages.js'
+import { GeminiAuroraIcon } from '../brand-marks/BrandIcons.js'
 import type { EngineStore } from '../engine-toggle/store.js'
 import type { ThemeController } from '../theme-engine/controller.js'
+import { ThemeGlyph } from '../theme-engine/ThemeGlyph.js'
+import { ThemeSettingsPanel } from '../theme-engine/ThemeSettingsPage.js'
 import type { AuthStore } from './auth-store.js'
 
-interface SettingsPageProps { engine: EngineStore; auth: AuthStore; t: AgyTranslate }
+interface SettingsPageProps { engine: EngineStore; auth: AuthStore; themes: ThemeController; t: AgyTranslate }
 
 function formatResetTime(raw: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw || null
@@ -75,25 +77,6 @@ function QuotaBucketRow({ bucket, t }: { bucket: AgyAuthQuotaBucket; t: AgyTrans
   )
 }
 
-export function AgyGeneralThemeRow({ themes, t }: { themes: ThemeController; t: AgyTranslate }) {
-  const { config, active, available, saving, saveFailed } = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
-  return (
-    <div className="agy-acp-general-row" aria-busy={saving}>
-      <div className="agy-acp-general-copy">
-        <span className="agy-acp-general-title">{t('theme.title')}</span>
-        <span className={saveFailed ? 'agy-acp-error' : 'agy-acp-general-hint'} role={saveFailed ? 'alert' : undefined}>
-          {saveFailed ? t('theme.saveFailed') : !available ? t('theme.unavailable') : t('settings.generalHint')}
-        </span>
-      </div>
-      {available && config && (
-        <select className="agy-acp-settings-select" aria-label={t('theme.preset')} disabled={saving} value={active}
-          onChange={e => { const p = THEME_IDS.find(id => id === e.target.value); if (p) void themes.choose(p) }}>
-          {THEME_IDS.map(id => <option key={id} value={id}>{t(`theme.${id}`)}</option>)}
-        </select>
-      )}
-    </div>
-  )
-}
 
 function AccountCard({ status, auth, t }: {
   status: AgyStatusResponse; auth: AuthStore; t: AgyTranslate
@@ -232,82 +215,12 @@ function AccountCard({ status, auth, t }: {
 function RuntimeCard({ engine, status, t }: {
   status: AgyStatusResponse; engine: EngineStore; t: AgyTranslate
 }) {
-  const savedTitle = status.heroTitle
-  const savedBadge = status.heroBadge
-  // Hero copy is optional; an unconfigured status must not crash the settings page.
-  const [titleDraft, setTitleDraft] = useState(savedTitle ?? '')
-  const [badgeDraft, setBadgeDraft] = useState(savedBadge ?? '')
-  const [titleDirty, setTitleDirty] = useState(false)
-  const [badgeDirty, setBadgeDirty] = useState(false)
-
-  // Status refreshes must never overwrite an unsaved draft: only adopt the
-  // server value while the field is clean (or after an explicit revert).
-  useEffect(() => {
-    if (!titleDirty) setTitleDraft(savedTitle)
-  }, [savedTitle, titleDirty])
-  useEffect(() => {
-    if (!badgeDirty) setBadgeDraft(savedBadge)
-  }, [savedBadge, badgeDirty])
-
-  const trimmedTitle = titleDraft.trim()
-  const trimmedBadge = badgeDraft.trim()
-  const saveTitle = async () => {
-    if (trimmedTitle === savedTitle) { setTitleDirty(false); setTitleDraft(savedTitle); return }
-    const ok = await engine.updateConfig({ heroTitle: trimmedTitle }).catch(() => false)
-    if (ok) setTitleDirty(false)
-  }
-  const saveBadge = async () => {
-    if (trimmedBadge === savedBadge) { setBadgeDirty(false); setBadgeDraft(savedBadge); return }
-    const ok = await engine.updateConfig({ heroBadge: trimmedBadge }).catch(() => false)
-    if (ok) setBadgeDirty(false)
-  }
-  const revertTitle = () => { setTitleDraft(savedTitle); setTitleDirty(false) }
-  const revertBadge = () => { setBadgeDraft(savedBadge); setBadgeDirty(false) }
 
   return (
     <section className="agy-acp-settings-card" data-agy-card="runtime">
       <div className="agy-acp-settings-card-head"><h3 className="agy-acp-settings-card-title">{t('settings.runtime.title')}</h3></div>
       <div className="agy-acp-settings-rows">
-        <SettingRow title={t('settings.runtime.heroTitle')} description={t('settings.runtime.heroCustomHint')}>
-          <input id="agy-acp-hero-title-input" type="text" maxLength={80} className="agy-acp-settings-input agy-acp-settings-input-hero"
-            aria-label={t('settings.runtime.heroTitle')} value={titleDraft} placeholder={t('settings.runtime.heroTitlePlaceholder')}
-            onChange={e => { setTitleDraft(e.currentTarget.value); setTitleDirty(true) }}
-            onKeyDown={e => {
-              if (e.nativeEvent?.isComposing || e.keyCode === 229) return
-              if (e.key === 'Enter') void saveTitle()
-              else if (e.key === 'Escape') revertTitle()
-            }} />
-          <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary"
-            disabled={trimmedTitle === savedTitle} onClick={() => { void saveTitle() }}>
-            {t('settings.runtime.heroSave')}
-          </button>
-          {titleDirty && (
-            <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary" data-agy-revert="title"
-              aria-label={t('settings.runtime.revertDraft')} title={t('settings.runtime.revertDraft')} onClick={revertTitle}>
-              ↺
-            </button>
-          )}
-        </SettingRow>
-        <SettingRow title={t('settings.runtime.heroBadge')}>
-          <input id="agy-acp-hero-badge-input" type="text" maxLength={32} className="agy-acp-settings-input agy-acp-settings-input-hero"
-            aria-label={t('settings.runtime.heroBadge')} value={badgeDraft} placeholder={t('settings.runtime.heroBadgePlaceholder')}
-            onChange={e => { setBadgeDraft(e.currentTarget.value); setBadgeDirty(true) }}
-            onKeyDown={e => {
-              if (e.nativeEvent?.isComposing || e.keyCode === 229) return
-              if (e.key === 'Enter') void saveBadge()
-              else if (e.key === 'Escape') revertBadge()
-            }} />
-          <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary"
-            disabled={trimmedBadge === savedBadge} onClick={() => { void saveBadge() }}>
-            {t('settings.runtime.heroSave')}
-          </button>
-          {badgeDirty && (
-            <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary" data-agy-revert="badge"
-              aria-label={t('settings.runtime.revertDraft')} title={t('settings.runtime.revertDraft')} onClick={revertBadge}>
-              ↺
-            </button>
-          )}
-        </SettingRow>
+
         <SettingRow title={t('settings.runtime.filterSidebar')} description={t('settings.runtime.filterSidebarDesc')}>
           <SwitchControl checked={Boolean(status.filterSidebarByEngine)}
             label={t('settings.runtime.filterSidebar')} onChange={next => { void engine.updateConfig({ filterSidebarByEngine: next }) }} />
@@ -334,13 +247,33 @@ function RuntimeCard({ engine, status, t }: {
   )
 }
 
-export function AgySettingsPage({ engine, auth, t }: SettingsPageProps) {
+export function AgySettingsPage({ engine, auth, themes, t }: SettingsPageProps) {
   const engineSnap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const authSnap = useSyncExternalStore(auth.subscribe, auth.getSnapshot)
+  const themeSnap = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
+  const [tab, setTab] = useState<'main' | 'theme'>('main')
   const status = engineSnap.status
   const loginState = (authSnap.authStatus ?? status?.authStatus)?.loginState
+  // The theme entry exists only while the `./themes` subpath plugin answers enabled:true.
+  const themeTabVisible = themeSnap.enabled
+  const activeTab = tab === 'theme' && themeTabVisible ? 'theme' : 'main'
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    let nextTab: 'main' | 'theme'
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      nextTab = activeTab === 'main' && themeTabVisible ? 'theme' : 'main'
+    } else if (event.key === 'Home') {
+      nextTab = 'main'
+    } else if (event.key === 'End' && themeTabVisible) {
+      nextTab = 'theme'
+    } else return
+    event.preventDefault()
+    setTab(nextTab)
+    event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`#agy-acp-tab-${nextTab}`)?.focus()
+  }
 
   useEffect(() => { void engine.refreshStatus() }, [engine])
+  // Re-read the theme entry once on open: a plugin enable/disable then shows up without polling.
+  useEffect(() => { void themes.refresh() }, [themes])
   useEffect(() => {
     auth.setPollingActive(loginState === 'pending')
     return () => auth.setPollingActive(false)
@@ -381,10 +314,30 @@ export function AgySettingsPage({ engine, auth, t }: SettingsPageProps) {
           </div>
         </div>
       ) : <>
-        {engineSnap.configError && (
-          <div className="agy-acp-banner-error" role="alert">{t('settings.saveFailed')}</div>
-        )}
-        <AccountCard status={status} auth={auth} t={t} />
+        <div className="agy-acp-settings-tabs" role="tablist" aria-label={t('settings.subTabsLabel')}>
+          <button type="button" role="tab" id="agy-acp-tab-main" className="agy-acp-settings-tab"
+            aria-selected={activeTab === 'main'} aria-controls="agy-acp-main-panel"
+            tabIndex={activeTab === 'main' ? 0 : -1} data-active={activeTab === 'main' ? 'true' : undefined}
+            onClick={() => setTab('main')} onKeyDown={onTabKeyDown}>
+            <GeminiAuroraIcon size={15} />
+            <span>{t('settings.subTab.main')}</span>
+          </button>
+          {themeTabVisible && (
+            <button type="button" role="tab" id="agy-acp-tab-theme" className="agy-acp-settings-tab"
+              aria-selected={activeTab === 'theme'} aria-controls="agy-acp-theme-panel"
+              tabIndex={activeTab === 'theme' ? 0 : -1} data-active={activeTab === 'theme' ? 'true' : undefined}
+              onClick={() => setTab('theme')} onKeyDown={onTabKeyDown}>
+              <ThemeGlyph size={15} />
+              <span>{t('settings.subTab.theme')}</span>
+            </button>
+          )}
+        </div>
+        {activeTab === 'main' ? (
+          <div className="agy-acp-settings-tabpanel" role="tabpanel" id="agy-acp-main-panel" aria-labelledby="agy-acp-tab-main">
+            {engineSnap.configError && (
+              <div className="agy-acp-banner-error" role="alert">{t('settings.saveFailed')}</div>
+            )}
+            <AccountCard status={status} auth={auth} t={t} />
         <section className="agy-acp-settings-card" data-agy-card="modules">
           <div className="agy-acp-settings-card-head"><h3 className="agy-acp-settings-card-title">{t('settings.modules.title')}</h3></div>
           <div className="agy-acp-settings-rows">
@@ -428,7 +381,13 @@ export function AgySettingsPage({ engine, auth, t }: SettingsPageProps) {
             </SettingRow>
           </div>
         </section>
-        <RuntimeCard status={status} engine={engine} t={t} />
+            <RuntimeCard status={status} engine={engine} t={t} />
+          </div>
+        ) : (
+          <div className="agy-acp-settings-tabpanel" role="tabpanel" id="agy-acp-theme-panel" aria-labelledby="agy-acp-tab-theme">
+            <ThemeSettingsPanel themes={themes} t={t} />
+          </div>
+        )}
       </>}
     </section>
   )

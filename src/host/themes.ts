@@ -45,5 +45,5 @@ export function apply(ctx: Context, config: AgyThemesPluginConfig): void {
       'dsh-agy-acp-themes: theme web routes',
     )
   })
-  ctx.effect(() => () => { void scope?.dispose?.() }, 'dsh-agy-acp-themes: theme web routes teardown')
+  ctx.effect(() => () => scope?.dispose?.(), 'dsh-agy-acp-themes: theme web routes teardown')
 }

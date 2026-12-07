@@ -20,9 +20,11 @@ import {
   HERO_ASCII_LAYOUTS,
   THEME_IDS,
 } from '../../src/shared/constants.ts'
-import { createFixture, findAllElements, findElement, status, type Element } from './bundle-fixture.ts'
+import { createFixture, createThemesStatus, findAllElements, findElement, status, type Element } from './bundle-fixture.ts'
 
 const clientCode = await readFile(new URL('../../lib/client.js', import.meta.url), 'utf8')
+const stateSlots: unknown[] = []
+let renderCursor = 0
 
 function loadClient(globals: object = {}) {
   const declarations: { id: string; factory: (load: (id: string) => unknown) => unknown }[] = []
@@ -44,7 +46,13 @@ function loadClient(globals: object = {}) {
     if (id === 'react') {
       return {
         useSyncExternalStore: (_: unknown, get: () => unknown) => get(),
-        useState: <T,>(init: T | (() => T)) => [typeof init === 'function' ? (init as () => T)() : init, () => {}] as const,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = renderCursor++
+          if (!(idx in stateSlots)) stateSlots[idx] = typeof init === 'function' ? (init as () => T)() : init
+          return [stateSlots[idx] as T, (next: T | ((prev: T) => T)) => {
+            stateSlots[idx] = typeof next === 'function' ? (next as (prev: T) => T)(stateSlots[idx] as T) : next
+          }] as const
+        },
         useRef: <T,>(init: T) => ({ current: init }),
         useId: () => 'ascii-test-id',
         useMemo: <T,>(fn: () => T) => fn(),
@@ -55,6 +63,11 @@ function loadClient(globals: object = {}) {
     if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: Symbol('Fragment') }
     return {}
   }) as { apply: (context: unknown) => void }
+}
+
+function renderRoot(renderFn: () => unknown): unknown {
+  renderCursor = 0
+  return expand(renderFn())
 }
 
 function expand(node: unknown): unknown {
@@ -128,33 +141,27 @@ test('property invariants: buildAsciiStarfield and stepAsciiStarfield stay finit
   }
 })
 
-test('Antigravity_Theme settings slot consolidates Gemini_Theme preview, Gemini_ASCII controls, and 0-GPU toggle', async t => {
-  let liveStatus = {
-    ...structuredClone(status),
-    staticVisualMode: false,
-    heroAsciiEnabled: true,
-    heroAsciiLayout: 'twins-diagonal' as const,
-    heroAsciiColorMode: 'mono-tint' as const,
-    heroAsciiCellSize: 10 as const,
-  }
+test('the Theme sub-panel consolidates Gemini_Theme preview, Gemini_ASCII controls, and 0-GPU toggle', async t => {
+  let liveThemes = createThemesStatus()
   const postBodies: Array<Record<string, unknown>> = []
   const fixture = createFixture(
     { theme: { overrideTokens: () => () => {} } },
-    liveStatus,
+    status,
     async (path, init) => {
-      if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => liveStatus }
+      if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => status }
+      if (path === '/api/agy-acp-themes/status') return { ok: true, status: 200, json: async () => liveThemes }
       if (path === '/api/agy-acp/config' && init.method === 'POST') {
         const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>
         postBodies.push(body)
-        liveStatus = {
-          ...liveStatus,
+        liveThemes = {
+          ...liveThemes,
           ...(typeof body.staticVisualMode === 'boolean' ? { staticVisualMode: body.staticVisualMode } : {}),
           ...(typeof body.heroAsciiEnabled === 'boolean' ? { heroAsciiEnabled: body.heroAsciiEnabled } : {}),
-          ...(typeof body.heroAsciiLayout === 'string' ? { heroAsciiLayout: body.heroAsciiLayout as typeof liveStatus.heroAsciiLayout } : {}),
-          ...(typeof body.heroAsciiColorMode === 'string' ? { heroAsciiColorMode: body.heroAsciiColorMode as typeof liveStatus.heroAsciiColorMode } : {}),
-          ...(typeof body.heroAsciiCellSize === 'number' ? { heroAsciiCellSize: body.heroAsciiCellSize as typeof liveStatus.heroAsciiCellSize } : {}),
+          ...(typeof body.heroAsciiLayout === 'string' ? { heroAsciiLayout: body.heroAsciiLayout as typeof liveThemes.heroAsciiLayout } : {}),
+          ...(typeof body.heroAsciiColorMode === 'string' ? { heroAsciiColorMode: body.heroAsciiColorMode as typeof liveThemes.heroAsciiColorMode } : {}),
+          ...(typeof body.heroAsciiCellSize === 'number' ? { heroAsciiCellSize: body.heroAsciiCellSize as typeof liveThemes.heroAsciiCellSize } : {}),
         }
-        return { ok: true, status: 200, json: async () => ({ ...liveStatus.themeConfig, ...liveStatus }) }
+        return { ok: true, status: 200, json: async () => liveThemes }
       }
       return { ok: false, status: 404, json: async () => ({}) }
     },
@@ -163,22 +170,24 @@ test('Antigravity_Theme settings slot consolidates Gemini_Theme preview, Gemini_
   loadClient(fixture.globals).apply(fixture.context)
   await drain()
 
-  const themeSection = [...fixture.registrations].find(
-    r => r.options.name === 'settings.section' && r.options.id === 'agy-acp-theme',
+  const section = [...fixture.registrations].find(
+    r => r.options.name === 'settings.section' && r.options.id === 'agy-acp',
   )
-  const themeIcon = [...fixture.registrations].find(
-    r => r.options.name === 'settings.section.icon' && r.options.id === 'agy-acp-theme',
-  )
-  assert.ok(themeSection && themeIcon)
-  assert.equal((themeSection.options.label as () => string)(), 'settings.themeTabLabel')
+  assert.ok(section)
+  const renderPage = () => renderRoot(() => section.render({ close: () => {}, t: (k: string) => k }))
+  let tree = renderPage()
+  const themeTab = findElement(tree, el => el.type === 'button' && el.props.id === 'agy-acp-tab-theme')
+  assert.ok(themeTab)
+  assert.ok(findElement(themeTab, el => el.props.className === 'agy-acp-theme-glyph'), 'the Theme sub-tab uses the new glyph')
+  assert.ok(findElement(themeTab, el => el.props.children === 'settings.subTab.theme'))
+  if (typeof themeTab.props.onClick === 'function') themeTab.props.onClick()
+  tree = renderPage()
 
-  const renderThemePage = () => expand(themeSection.render({ close: () => {}, t: (k: string) => k }))
-  const tree = renderThemePage()
-
-  // Contains all 3 requested cards: Gemini_Theme, Gemini_ASCII, 0-GPU
+  // Contains all requested cards: Gemini_Theme, Gemini_ASCII, 0-GPU, Hero copy
   assert.ok(findElement(tree, el => el.props['data-agy-card'] === 'gemini-theme'))
   assert.ok(findElement(tree, el => el.props['data-agy-card'] === 'gemini-ascii'))
   assert.ok(findElement(tree, el => el.props['data-agy-card'] === 'zero-gpu'))
+  assert.ok(findElement(tree, el => el.props['data-agy-card'] === 'hero-copy'))
 
   // 4 theme preview radio cards
   const previewCards = findAllElements(tree, el => el.props.className === 'agy-acp-theme-preview-card')
@@ -187,22 +196,24 @@ test('Antigravity_Theme settings slot consolidates Gemini_Theme preview, Gemini_
   // Live ASCII preview canvas renders when enabled and not static
   assert.ok(findElement(tree, el => el.type === 'canvas' && el.props.className === 'agy-acp-hero-ascii'))
 
-  // Switch ASCII layout to twins-orbit -> posts to /api/agy-acp/config
+  // Switch ASCII layout to twins-orbit -> posts the theme payload to the compatible config route
   const orbitBtn = findElement(tree, el => el.type === 'button' && el.props.children === 'settings.ascii.layout.twins-orbit')
   assert.ok(orbitBtn && typeof orbitBtn.props.onClick === 'function')
   ;(orbitBtn.props.onClick as () => void)()
   await drain()
-  assert.equal(liveStatus.heroAsciiLayout, 'twins-orbit')
+  assert.equal(liveThemes.heroAsciiLayout, 'twins-orbit')
+  assert.equal(fixture.requests.some(req => req.path === '/api/agy-acp/config' && req.method === 'POST'), true)
 
   // Toggle 0-GPU staticVisualMode ON -> persists and removes ASCII canvas completely (0-GPU guarantee)
+  tree = renderPage()
   const staticSwitch = findAllElements(tree, el => el.type === 'input' && el.props.role === 'switch')
     .find(el => el.props['aria-label'] === 'settings.runtime.staticVisualMode')
   assert.ok(staticSwitch && typeof staticSwitch.props.onChange === 'function')
   ;(staticSwitch.props.onChange as (e: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } })
   await drain()
-  assert.equal(liveStatus.staticVisualMode, true)
+  assert.equal(liveThemes.staticVisualMode, true)
 
-  const staticTree = renderThemePage()
+  const staticTree = renderPage()
   assert.equal(findElement(staticTree, el => el.type === 'canvas' && el.props.className === 'agy-acp-hero-ascii'), undefined)
 })
 
@@ -222,10 +233,16 @@ test('regression P0#3: stepAsciiStarfield handles negative, NaN, and large epoch
   }
 })
 
-test('regression P0#1 & P1#4: HeroBrandMark keeps HeroParticleCanvas at stable child index 0 and ThemeSettingsPage honors prefers-reduced-motion', async t => {
+test('regression P0#1 & P1#4: the native whale frame stays first and the Theme sub-panel honors prefers-reduced-motion', async t => {
+  const reducedThemes = createThemesStatus({ dshTheme: 'editorial-warm', activeTheme: 'editorial-warm', agyTheme: 'gemini-optical' })
   const reducedFixture = createFixture(
     { theme: { overrideTokens: () => () => {} } },
-    { ...structuredClone(status), staticVisualMode: false, heroAsciiEnabled: true },
+    status,
+    async path => path === '/api/agy-acp/status'
+      ? { ok: true, status: 200, json: async () => status }
+      : path === '/api/agy-acp-themes/status'
+        ? { ok: true, status: 200, json: async () => reducedThemes }
+        : { ok: false, status: 404, json: async () => ({}) },
   )
   ;(reducedFixture.globals as Record<string, unknown>).window = {
     matchMedia: (q: string) => ({
@@ -238,14 +255,19 @@ test('regression P0#1 & P1#4: HeroBrandMark keeps HeroParticleCanvas at stable c
   loadClient(reducedFixture.globals).apply(reducedFixture.context)
   await drain()
 
-  const themeSection = [...reducedFixture.registrations].find(
-    r => r.options.name === 'settings.section' && r.options.id === 'agy-acp-theme',
+  const section = [...reducedFixture.registrations].find(
+    r => r.options.name === 'settings.section' && r.options.id === 'agy-acp',
   )
-  assert.ok(themeSection)
-  const reducedTree = expand(themeSection.render({ close: () => {}, t: (k: string) => k }))
+  assert.ok(section)
+  const renderPage = () => renderRoot(() => section.render({ close: () => {}, t: (k: string) => k }))
+  let tree = renderPage()
+  const themeTab = findElement(tree, el => el.type === 'button' && el.props.id === 'agy-acp-tab-theme')
+  assert.ok(themeTab && typeof themeTab.props.onClick === 'function')
+  ;(themeTab.props.onClick as () => void)()
+  tree = renderPage()
   assert.equal(
-    findElement(reducedTree, el => el.type === 'canvas' && el.props.className === 'agy-acp-hero-ascii'),
+    findElement(tree, el => el.type === 'canvas' && el.props.className === 'agy-acp-hero-ascii'),
     undefined,
-    'ThemeSettingsPage must not mount ASCII canvas when prefers-reduced-motion is active',
+    'the Theme sub-panel must not mount the ASCII canvas when prefers-reduced-motion is active',
   )
 })

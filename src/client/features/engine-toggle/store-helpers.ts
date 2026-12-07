@@ -7,7 +7,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
-import { AGY_PROVIDER_ID, API_CONFIG_PATH, API_SESSION_ENGINE_PATH, API_SESSION_OPTIONS_PATH, API_STATUS_PATH, type HeroAsciiCellSize, type HeroAsciiColorMode, type HeroAsciiLayout } from '../../../shared/constants.js'
+import { AGY_PROVIDER_ID, API_CONFIG_PATH, API_SESSION_ENGINE_PATH, API_SESSION_OPTIONS_PATH, API_STATUS_PATH } from '../../../shared/constants.js'
 import type {
   AgyConfigSnapshot, AgyRuntimeProjectionView, AgyStatusResponse, ModelRouteRef, SessionOptionsResponse,
 } from '../../../shared/contracts.js'
@@ -67,39 +67,13 @@ export function statusFlags(status?: AgyStatusResponse) {
   }
 }
 
-export type ExtendedStatusFields = {
-  readonly staticVisualMode?: boolean
-  readonly heroAsciiEnabled?: boolean
-  readonly heroAsciiLayout?: HeroAsciiLayout
-  readonly heroAsciiColorMode?: HeroAsciiColorMode
-  readonly heroAsciiCellSize?: HeroAsciiCellSize
-  readonly heroTitle?: string
-  readonly heroBadge?: string
-}
-
 export function mergeConfigIntoStatus(
   status: AgyStatusResponse,
-  patch: Partial<AgyConfigSnapshot> & ExtendedStatusFields,
+  patch: Partial<AgyConfigSnapshot>,
 ): AgyStatusResponse {
-  const prevExt = status as AgyStatusResponse & ExtendedStatusFields
   const accountRemark = patch.accountRemark ?? status.accountRemark
-  const hasThemePatch = patch.dshTheme !== undefined
-    || patch.activeTheme !== undefined
-    || patch.agyTheme !== undefined
-    || patch.agyAutoTheme !== undefined
-  const themeConfig = hasThemePatch
-    ? {
-        dshTheme: patch.dshTheme ?? patch.activeTheme ?? status.themeConfig.dshTheme ?? status.themeConfig.activeTheme ?? 'dsh-native',
-        agyTheme: patch.agyTheme ?? patch.agyAutoTheme ?? status.themeConfig.agyTheme ?? status.themeConfig.agyAutoTheme ?? 'gemini-optical',
-        activeTheme: patch.dshTheme ?? patch.activeTheme ?? status.themeConfig.dshTheme ?? status.themeConfig.activeTheme ?? 'dsh-native',
-        agyAutoLink: true,
-        agyAutoTheme: patch.agyTheme ?? patch.agyAutoTheme ?? status.themeConfig.agyTheme ?? status.themeConfig.agyAutoTheme ?? 'gemini-optical',
-        manualOverride: false,
-      }
-    : status.themeConfig
-  const merged: AgyStatusResponse & ExtendedStatusFields = {
+  const merged: AgyStatusResponse = {
     ...status,
-    themeConfig,
     soulMemoryEnabled: patch.soulMemoryEnabled ?? status.soulMemoryEnabled,
     cordisDefaultEnabled: patch.cordisDefaultEnabled ?? status.cordisDefaultEnabled,
     presentEnabled: patch.presentEnabled ?? status.presentEnabled,
@@ -112,13 +86,6 @@ export function mergeConfigIntoStatus(
       : {}),
     hideHeroPresetInAgy: patch.hideHeroPresetInAgy ?? status.hideHeroPresetInAgy,
     filterSidebarByEngine: patch.filterSidebarByEngine ?? status.filterSidebarByEngine,
-    staticVisualMode: patch.staticVisualMode ?? prevExt.staticVisualMode ?? false,
-    heroAsciiEnabled: patch.heroAsciiEnabled ?? prevExt.heroAsciiEnabled ?? true,
-    heroAsciiLayout: patch.heroAsciiLayout ?? prevExt.heroAsciiLayout ?? 'twins-diagonal',
-    heroAsciiColorMode: patch.heroAsciiColorMode ?? prevExt.heroAsciiColorMode ?? 'mono-tint',
-    heroAsciiCellSize: patch.heroAsciiCellSize ?? prevExt.heroAsciiCellSize ?? 10,
-    heroTitle: patch.heroTitle ?? prevExt.heroTitle ?? '',
-    heroBadge: patch.heroBadge ?? prevExt.heroBadge ?? '',
     accountRemark,
     authStatus: status.authStatus ? { ...status.authStatus, remark: accountRemark } : status.authStatus,
   }
@@ -354,7 +321,6 @@ export function syncDocumentRootAttributes(
   setAttr('data-agy-engine', family)
   setAttr('data-agy-hide-preset', String(status?.hideHeroPresetInAgy ?? true))
   setAttr('data-agy-filter-sidebar', String(status?.filterSidebarByEngine ?? false))
-  setAttr('data-agy-static', String(Boolean((status as ExtendedStatusFields | undefined)?.staticVisualMode)))
 }
 
 export function clearDocumentRootAttributes(root: HTMLElement | undefined): void {
@@ -362,7 +328,6 @@ export function clearDocumentRootAttributes(root: HTMLElement | undefined): void
   root.removeAttribute('data-agy-engine')
   root.removeAttribute('data-agy-hide-preset')
   root.removeAttribute('data-agy-filter-sidebar')
-  root.removeAttribute('data-agy-static')
 }
 
 export async function postConfigBatch(signal: AbortSignal, batch: Record<string, unknown>) {
@@ -371,7 +336,7 @@ export async function postConfigBatch(signal: AbortSignal, batch: Record<string,
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(batch),
   })
   if (!response.ok) throw new Error(`AGY config HTTP ${response.status}`)
-  return response.json() as Promise<Partial<AgyConfigSnapshot> & ExtendedStatusFields>
+  return response.json() as Promise<Partial<AgyConfigSnapshot>>
 }
 
 export async function resolveLockedTargetSession(
