@@ -148,3 +148,77 @@ test('a session with no durable row but the legacy non-ignorable event refuses t
     assert.throws(() => store.stateOf(session), IncompatibleEngineHistory)
   } finally { await store.close() }
 })
+
+test('turn/start before request/header(agy-acp) recovers agy-acp instead of failing as invalid-engine-history', () => {
+  const history = classifyEngineHistory([
+    { type: 'turn/start', data: { turn: 1 } },
+    {
+      type: 'request/header',
+      data: { header: { config: { provider: 'agy-acp', model: 'gemini-3-pro', reasoningEffort: 'high' } } },
+    },
+  ])
+  assert.deepEqual(history, {
+    kind: 'compatible',
+    state: {
+      family: 'agy-acp',
+      turnStarted: true,
+      provider: 'agy-acp',
+      model: 'gemini-3-pro',
+      reasoningEffort: 'high',
+    },
+  })
+  // A bare turn/start with no family signal still defaults to dsh after the scan completes.
+  assert.deepEqual(classifyEngineHistory([{ type: 'turn/start', data: { turn: 1 } }]), {
+    kind: 'compatible',
+    state: { family: 'dsh', turnStarted: true },
+  })
+})
+
+test('AcpSessionStore invalidates its classified cache when new events are appended after hydrateEngine', async () => {
+  const store = await openStore()
+  try {
+    const session = Session.create(SessionId('engine-cache-invalidation'))
+    await store.hydrateEngine(session)
+    assert.deepEqual(store.stateOf(session), { family: 'dsh', turnStarted: false })
+    session.append('model/selection', { provider: 'agy-acp', model: 'gemini-3-pro' } as never)
+    assert.deepEqual(store.stateOf(session), {
+      family: 'agy-acp',
+      turnStarted: false,
+      provider: 'agy-acp',
+      model: 'gemini-3-pro',
+    })
+  } finally { await store.close() }
+})
+
+test('AcpSessionStore.init preserves pre-init in-memory session mappings instead of discarding them', async () => {
+  const media = new Map<string, Record<string, Record<string, unknown>>>()
+  const unit = (name: string) => {
+    const tables = media.get(name) ?? Object.create(null) as Record<string, Record<string, unknown>>
+    media.set(name, tables)
+    return {
+      loadAll: async () => ({ tables: structuredClone(tables), global: null }),
+      putRecord: async (table: string, key: string, value: unknown) => {
+        (tables[table] ??= Object.create(null))[key] = structuredClone(value)
+      },
+      close: async () => {},
+    }
+  }
+  const storage = {
+    storage: { backend: { get: () => ({ kv: { open: async (spec: { name: string }) => unit(spec.name) } }) } },
+    emit() {},
+  }
+  const store = new AcpSessionStore({
+    storageDomain: new DomainFacility(storage as never, { backend: 'memory-fixture' }),
+  } as never)
+  const preInitRecord = {
+    acpSessionId: 'acp-pre-init',
+    cwd: '/repo',
+    syncedMessageCount: 1,
+    lastSurfaceReplaceGeneration: 0,
+  }
+  await store.set('pre-init-session', preInitRecord)
+  await store.init()
+  try {
+    assert.deepEqual(store.get('pre-init-session'), preInitRecord)
+  } finally { await store.close() }
+})

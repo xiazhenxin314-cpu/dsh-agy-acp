@@ -77,7 +77,7 @@ export class AcpSessionStore {
   private table: KvTable<string, AcpSessionRecord> | undefined
   private engineDomain: Domain<typeof ENGINE_DOMAIN> | undefined
   private engineTable: KvTable<string, EngineState> | undefined
-  private readonly classified = new WeakMap<Session, ReturnType<typeof classifyEngineHistory>>()
+  private readonly classified = new WeakMap<Session, { readonly count: number; readonly lastSeq: number | undefined; readonly history: EngineHistory }>()
   private readonly lanes = new Map<string, Promise<unknown>>()
   private readonly changing = new Set<string>()
   private closed = false
@@ -100,12 +100,23 @@ export class AcpSessionStore {
       const engines = await storage.open(ENGINE_DOMAIN)
       try {
         const sessions = await storage.open(AGY_DOMAIN_SPEC)
-        if (this.closed) { await sessions.close(); throw new EngineStoreUnavailable('ACP session storage is closing.') }
-        this.domain = sessions
-        this.table = sessions.table('sessions')
-        this.engineDomain = engines
-        this.engineTable = engines.table('engines')
-        this.memory.clear() // the durable table replaces any test/minimal-host cache
+        try {
+          if (this.closed) throw new EngineStoreUnavailable('ACP session storage is closing.')
+          const sessionsTable = sessions.table('sessions')
+          for (const [id, record] of this.memory.entries()) {
+            if (sessionsTable.get(id) === undefined) {
+              await sessionsTable.put(id, record)
+            }
+          }
+          if (this.closed) throw new EngineStoreUnavailable('ACP session storage is closing.')
+          this.domain = sessions
+          this.table = sessionsTable
+          this.engineDomain = engines
+          this.engineTable = engines.table('engines')
+        } catch (error) {
+          await sessions.close()
+          throw error
+        }
       } catch (error) {
         // A failed open leaves the store not ready: no half-open domain, no table.
         this.domain = this.engineDomain = undefined
@@ -140,18 +151,22 @@ export class AcpSessionStore {
   }
 
   private engineHistory(session: Session): EngineHistory {
-    let history = this.classified.get(session)
-    if (!history) {
-      history = classifyEngineHistory(
-        session.snapshotEvents(),
-        (message) => {
-          try { this.ctx.logger?.warn?.(message) } catch {
-            // A logging failure must never turn a readable log into a refusal.
-          }
-        },
-      )
-      this.classified.set(session, history)
+    const events = session.snapshotEvents()
+    const count = events.length
+    const lastSeq = events.at(-1)?.seq
+    const cached = this.classified.get(session)
+    if (cached && cached.count === count && cached.lastSeq === lastSeq) {
+      return cached.history
     }
+    const history = classifyEngineHistory(
+      events,
+      (message) => {
+        try { this.ctx.logger?.warn?.(message) } catch {
+          // A logging failure must never turn a readable log into a refusal.
+        }
+      },
+    )
+    this.classified.set(session, { count, lastSeq, history })
     return history
   }
 

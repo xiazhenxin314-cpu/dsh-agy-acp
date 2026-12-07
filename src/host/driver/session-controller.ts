@@ -2,6 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionController } from '@deepseek-ai/dsh-api-session-controller'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
 import { stateWithTurn } from '../gate/engine-control.js'
 import type { AcpAgentDriver } from './acp-agent-driver.js'
@@ -19,12 +20,22 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
     if (uninstalled) return prompt.call(this, request, signal)
     if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
     const result = await this.resolveAgent(request.sessionId)
+    if (uninstalled) return prompt.call(this, request, signal)
     if ('error' in result) throw result.error
     await store.hydrateEngine(result.agent.session)
     signal.throwIfAborted()
+    if (uninstalled) return prompt.call(this, request, signal)
     driver.watchAgent(result.agent)
     if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
     if (driver.isAgySession(result.agent)) return driver.admitPrompt(result.agent, request, signal, this.ctx.invocation)
+    const currentModel = result.agent.model?.current?.()
+    if (currentModel?.provider === AGY_PROVIDER_ID) {
+      throw new RemoteError(
+        'session/model-unavailable',
+        'This DSH session still has an Antigravity model selected; switch to a DSH model before sending a prompt.',
+        { provider: currentModel.provider, model: currentModel.model },
+      )
+    }
     return prompt.call(this, request, signal)
   }
   const wrappedCancel: SessionController['cancel'] = function (this: SessionController, request) {
@@ -34,10 +45,11 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
     if (uninstalled) return selectModel.call(this, request)
     if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
     const result = await this.resolveAgent(request.sessionId)
+    if (uninstalled) return selectModel.call(this, request)
     if ('error' in result) throw result.error
-    return store.mutateEngine(request.sessionId, async () => {
+    const assertDshSelectable = () => {
       const state = stateWithTurn(ctx, store, result.agent)
-      if (request.provider === 'agy-acp' || state.family === 'agy-acp') {
+      if (request.provider === AGY_PROVIDER_ID || state.family === AGY_PROVIDER_ID) {
         throw new RemoteError('session/model-unavailable', 'This session uses the Antigravity engine; choose its model in the Antigravity picker next to the composer.', {
           provider: request.provider, model: request.model,
         })
@@ -47,6 +59,14 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
           provider: request.provider, model: request.model,
         })
       }
+    }
+    if (!strict && (result.agent.status === 'running' || driver.isActive(result.agent))) {
+      if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
+      assertDshSelectable()
+      return selectModel.call(this, request)
+    }
+    return store.mutateEngine(request.sessionId, async () => {
+      assertDshSelectable()
       return selectModel.call(this, request)
     })
   }

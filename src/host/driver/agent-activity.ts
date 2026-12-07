@@ -141,10 +141,21 @@ export class StandaloneActivity {
       record.restoreWhenIdle = installWhenIdleBridge(agent, record)
     }
     let restoreOverlay: (() => void) | undefined
-    const maintenance = agent.runMaintenance((signal) => {
-      restoreOverlay = this.beginOverlay(record)
-      return this.enter(agent, task, signal)
-    })
+    let maintenance: Promise<T>
+    try {
+      maintenance = agent.runMaintenance((signal) => {
+        restoreOverlay = this.beginOverlay(record)
+        try {
+          return this.enter(agent, task, signal)
+        } catch (error) {
+          restoreOverlay?.()
+          throw error
+        }
+      })
+    } catch (error) {
+      restoreOverlay?.()
+      throw error
+    }
     return maintenance.finally(() => { restoreOverlay?.() })
   }
 

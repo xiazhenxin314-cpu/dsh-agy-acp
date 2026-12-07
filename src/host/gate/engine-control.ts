@@ -342,13 +342,14 @@ async function applyDsh(
   current: EngineState, ports: EngineControlPorts, agent: Agent,
 ): Promise<EngineChangeResult> {
   const live = readAgentSelection(agent)
+  const dshLive: RouteChoice = live.provider !== undefined && familyOfProvider(live.provider) === 'dsh' ? live : {}
   const base: RouteChoice = current.family === 'dsh'
     ? {
-      provider: current.provider ?? live.provider,
-      model: current.model ?? live.model,
-      reasoningEffort: current.reasoningEffort ?? live.reasoningEffort,
+      provider: current.provider ?? dshLive.provider,
+      model: current.model ?? dshLive.model,
+      reasoningEffort: current.reasoningEffort ?? dshLive.reasoningEffort,
     }
-    : live
+    : dshLive
   const choice = pickChoice(input, base, ports.defaults.getDshDefault())
   if (choice.provider === undefined || choice.model === undefined) {
     return { status: 400, error: 'Select the DSH model before switching the engine.' }

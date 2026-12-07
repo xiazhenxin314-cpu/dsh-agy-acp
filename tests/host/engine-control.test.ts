@@ -422,3 +422,22 @@ test('CE-8: a replaced link keeps a cold mapping untouched when the effort is cl
   assert.equal(writes[SESSION], undefined)
   assert.deepEqual(records[SESSION], saved)
 })
+
+test('switching an AGY session back to DSH with no explicit model falls back to getDshDefault() instead of 400', async () => {
+  const { agent, selections } = makeAgent({ live: { provider: AGY, model: 'gemini-3-pro' } })
+  const { store, saves } = makeStore({
+    rows: { [SESSION]: { family: AGY, turnStarted: false, provider: AGY, model: 'gemini-3-pro' } },
+  })
+  const { ctx, savedDefaults } = makeCtx(agent)
+  const defaults = new FamilyDefaultTracker()
+  defaults.record({ provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'medium' })
+  const result = await changeEngine(ctx as never, store as never, SESSION,
+    { engine: 'dsh' }, false, ports(undefined, defaults) as never)
+  assert.equal(result.status, 200)
+  assert.equal(result.applied, 'live')
+  assert.deepEqual(saves, [{
+    family: 'dsh', turnStarted: false, provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'medium',
+  }])
+  assert.deepEqual(selections, [{ provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'medium' }])
+  assert.deepEqual(savedDefaults, [{ provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'medium' }])
+})

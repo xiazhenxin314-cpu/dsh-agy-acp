@@ -51,6 +51,7 @@ export function classifyEngineHistory(
 ): EngineHistory {
   let state: EngineState | undefined
   let hasEngineHint = false
+  let turnStarted = false
   for (const event of events) {
     if (event.type === AGY_ENGINE_EVENT_TYPE || event.type === ENGINE_RECORD) {
       if (event.ignorable !== true) {
@@ -65,11 +66,13 @@ export function classifyEngineHistory(
         warn?.(`dsh-agy-acp: ignored an unreadable engine hint (${event.type})`)
         continue
       }
-      if (state?.turnStarted && state.family !== next.family) return { kind: 'invalid-engine-history' }
+      if (state && (state.turnStarted || turnStarted) && state.family !== next.family) return { kind: 'invalid-engine-history' }
       hasEngineHint = true
-      state = { ...next, turnStarted: next.turnStarted || state?.turnStarted === true }
+      turnStarted = turnStarted || next.turnStarted
+      state = { ...next, turnStarted }
     } else if (event.type === 'turn/start') {
-      state = { ...state, family: state?.family ?? 'dsh', turnStarted: true }
+      turnStarted = true
+      if (state) state = { ...state, turnStarted: true }
     } else if (event.type === 'model/selection' || event.type === 'request/header') {
       const data = event.type === 'model/selection' ? event.data
         : (event.data as { header?: { config?: unknown } } | null)?.header?.config
@@ -80,11 +83,13 @@ export function classifyEngineHistory(
         if (event.type === 'request/header') return { kind: 'invalid-engine-history' }
         // Legacy sessions recorded only selections: the last pre-turn choice wins.
         // Once a readable engine hint or a turn exists, a selector cannot change its family.
-        if (hasEngineHint || state.turnStarted) continue
+        if (hasEngineHint || turnStarted) continue
       }
       if (state?.turnStarted && state.model && event.type === 'model/selection') continue
-      state = { ...selection.data, family, turnStarted: state?.turnStarted === true || event.type === 'request/header' }
+      turnStarted = turnStarted || event.type === 'request/header'
+      state = { ...selection.data, family, turnStarted }
     }
   }
+  if (!state && turnStarted) state = { family: 'dsh', turnStarted: true }
   return state ? { kind: 'compatible', state } : { kind: 'compatible' }
 }

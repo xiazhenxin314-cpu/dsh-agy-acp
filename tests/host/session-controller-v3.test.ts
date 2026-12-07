@@ -71,3 +71,99 @@ test('AGY sessions are directed to the Antigravity picker instead of native mode
     assert.deepEqual(f.calls, [{ name: 'native', args: [f.request, signal] }])
   } finally { f.dispose() }
 })
+
+test('DSH-routed prompt rejects a residual agy-acp model selection instead of forwarding to native', async () => {
+  const f = setup()
+  try {
+    f.setDsh()
+    ;(f.agent as { model?: { current: () => { provider: string; model: string } } }).model = {
+      current: () => ({ provider: 'agy-acp', model: 'gemini-3-pro' }),
+    }
+    const signal = new AbortController().signal
+    await assert.rejects(f.controller.prompt(f.request, signal), /Antigravity model selected/)
+    assert.deepEqual(f.calls, [])
+  } finally { f.dispose() }
+})
+
+test('uninstalling while resolveAgent is pending falls through to host prompt and selectModel without touching store', async () => {
+  const id = SessionId('controller-uninstall-race')
+  const agent = { id, session: Session.create(id), status: 'idle' }
+  const calls: string[] = []
+  let releasePrompt!: () => void
+  let releaseSelect!: () => void
+  let resolveCount = 0
+  const controller = {
+    ctx: {},
+    async resolveAgent() {
+      resolveCount += 1
+      await new Promise<void>((resolve) => {
+        if (resolveCount === 1) releasePrompt = resolve
+        else releaseSelect = resolve
+      })
+      return { agent }
+    },
+    async prompt() { calls.push('host-prompt'); return { accepted: true } },
+    cancel() { return { accepted: true } },
+    async selectModel() { calls.push('host-select'); return {} },
+  }
+  let uninstalled = false
+  const store = {
+    isChanging: () => false,
+    hydrateEngine: async () => { if (uninstalled) throw new Error('EngineStoreUnavailable') },
+    stateOf: () => { if (uninstalled) throw new Error('EngineStoreUnavailable'); return { family: 'dsh', turnStarted: false } },
+    mutateEngine: async (_id: string, fn: () => Promise<unknown>) => {
+      if (uninstalled) throw new Error('EngineStoreUnavailable')
+      return fn()
+    },
+  }
+  const driver = {
+    watchAgent: () => { if (uninstalled) throw new Error('EngineStoreUnavailable') },
+    isAgySession: () => false,
+    admitPrompt: async () => ({ accepted: true }),
+    cancelSession: () => false,
+    isActive: () => false,
+  }
+  const dispose = installAcpAgentDriver({ sessionController: controller } as never, driver as never, store as never, false)
+  const promptPromise = controller.prompt({ sessionId: id } as never, new AbortController().signal)
+  const selectPromise = controller.selectModel({ sessionId: id, provider: 'deepseek', model: 'deepseek-chat' } as never)
+  uninstalled = true
+  dispose()
+  releasePrompt()
+  releaseSelect()
+  assert.deepEqual(await promptPromise, { accepted: true })
+  assert.deepEqual(await selectPromise, {})
+  assert.deepEqual(calls, ['host-prompt', 'host-select'])
+})
+
+test('non-strict selectModel on a running DSH session bypasses mutateEngine so isChanging never blocks pre-step', async () => {
+  const id = SessionId('controller-running-select')
+  const agent = { id, session: Session.create(id), status: 'running' }
+  const calls: string[] = []
+  let mutateCalls = 0
+  const controller = {
+    ctx: {},
+    async resolveAgent() { return { agent } },
+    async prompt() { return { accepted: true } },
+    cancel() { return { accepted: true } },
+    async selectModel(req: { model: string }) { calls.push(req.model); return {} },
+  }
+  const store = {
+    isChanging: () => false,
+    hydrateEngine: async () => {},
+    stateOf: () => ({ family: 'dsh', turnStarted: true }),
+    mutateEngine: async (_id: string, fn: () => Promise<unknown>) => { mutateCalls += 1; return fn() },
+  }
+  const driver = {
+    watchAgent: () => {},
+    isAgySession: () => false,
+    admitPrompt: async () => ({ accepted: true }),
+    cancelSession: () => false,
+    isActive: () => false,
+  }
+  const dispose = installAcpAgentDriver({ sessionController: controller } as never, driver as never, store as never, false)
+  try {
+    await controller.selectModel({ sessionId: id, provider: 'deepseek', model: 'deepseek-reasoner' } as never)
+    assert.deepEqual(calls, ['deepseek-reasoner'])
+    assert.equal(mutateCalls, 0)
+  } finally { dispose() }
+})
