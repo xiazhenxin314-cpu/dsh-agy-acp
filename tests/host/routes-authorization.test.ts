@@ -666,3 +666,29 @@ test('the exported auth handler denies on its own without an owner peer', async 
   assert.equal(admitted.status, 200)
   assert.equal(admitted.json().signedIn, false)
 })
+
+test('config POST persists via root getConfigEntry even when scoped ctx.fiber.entry is absent', async () => {
+  const rootEntry = { id: 'agy-acp', options: { name: '@xiaoxia/dsh-agy-acp' } }
+  const edits: Array<{ entry: unknown; next: Record<string, unknown> }> = []
+  const configEditor = {
+    async edit(entry: unknown, fn: (current: Record<string, unknown>) => Record<string, unknown>) {
+      const next = fn({ turboAutoApprove: false })
+      edits.push({ entry, next })
+    },
+  }
+  const h = register({
+    services: { configEditor },
+    deps: {
+      getConfigEntry: () => rootEntry,
+      config: {
+        turboAutoApprove: { get: () => true, set: () => { throw new Error('should persist via configEditor') } },
+      },
+    },
+  })
+  const res = await h.invoke('POST', '/api/agy-acp/config', OWNER, { turboAutoApprove: true })
+  assert.equal(res.status, 200)
+  assert.equal(edits.length, 1)
+  assert.equal(edits[0]!.entry, rootEntry)
+  assert.equal(edits[0]!.next.turboAutoApprove, true)
+  h.unregister()
+})

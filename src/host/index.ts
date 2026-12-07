@@ -121,18 +121,19 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
     },
   })
 
+  const disposers: Array<() => void | Promise<void>> = []
+  const observedAgySessions = new Set<string>()
+  let disposed = false
+
   // Warm binary probe, model discovery & auth cache asynchronously without blocking Fiber activation.
   void pool.probeBinary().then((info) => {
+    if (disposed) return undefined
     if (info.installed) {
       void authManager.getStatus().catch(() => {})
       return pool.discoverModels(process.cwd()).catch(() => {})
     }
     return undefined
   })
-
-  const disposers: Array<() => void | Promise<void>> = []
-  const observedAgySessions = new Set<string>()
-  let disposed = false
   let projectionHandle: ProjectionHandle<AgyRuntimeProjectionState> | undefined
   let telemetryProjectionHandle: ProjectionHandle<AgyTelemetryProjectionState> | undefined
 
@@ -225,6 +226,7 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
     scopedCtx.effect(
       () => registerAgyWebRoutes({
         ctx: scopedCtx,
+        getConfigEntry: () => ctx.fiber?.entry,
         config,
         pool,
         defaultsTracker,

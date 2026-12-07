@@ -36,49 +36,55 @@ export function computeSwarmFingerprint(input: {
   readonly readRosterIds: (coordinator: BrainConversationContext) => readonly string[]
 }): string {
   const { dir, acpSessionId, liveVersion } = input
-  if (!dir || !acpSessionId) return `${acpSessionId ?? ''}:${liveVersion}`
-  const swarmDir = join(dir, '.system_generated', 'swarm')
-  let fp = `${acpSessionId}:${liveVersion}`
-  let membersStat = '-'
-  for (const rel of ['members.json', 'plan.json', 'board.jsonl']) {
-    try {
-      const stamp = statStamp(statSync(join(swarmDir, rel)))
-      fp += `|${rel}:${stamp}`
-      if (rel === 'members.json') membersStat = stamp
-    } catch {
-      fp += `|${rel}:-`
+  let fp = `${acpSessionId ?? ''}:${liveVersion}`
+  if (dir && acpSessionId) {
+    const swarmDir = join(dir, '.system_generated', 'swarm')
+    let membersStat = '-'
+    for (const rel of ['members.json', 'plan.json', 'board.jsonl']) {
+      try {
+        const stamp = statStamp(statSync(join(swarmDir, rel)))
+        fp += `|${rel}:${stamp}`
+        if (rel === 'members.json') membersStat = stamp
+      } catch {
+        fp += `|${rel}:-`
+      }
     }
-  }
 
-  // Roster cache key: reuse the parsed member conversation ids while the
-  // members.json stat string is unchanged, so a poll never re-reads the roster.
-  const rosterCtx = input.openConversation(acpSessionId)
-  if (!rosterCtx || membersStat === '-') return `${fp}|roster:-`
-  if (input.rosterMemo.key !== membersStat) {
-    input.rosterMemo.key = membersStat
-    input.rosterMemo.ids = [...input.readRosterIds(rosterCtx)].sort()
-  }
-  fp += `|roster:${membersStat}`
+    // Roster cache key: reuse the parsed member conversation ids while the
+    // members.json stat string is unchanged, so a poll never re-reads the roster.
+    const rosterCtx = input.openConversation(acpSessionId)
+    if (!rosterCtx || membersStat === '-') {
+      input.rosterMemo.key = ''
+      input.rosterMemo.ids = []
+      fp += '|roster:-'
+    } else {
+      if (input.rosterMemo.key !== membersStat) {
+        input.rosterMemo.key = membersStat
+        input.rosterMemo.ids = [...input.readRosterIds(rosterCtx)].sort()
+      }
+      fp += `|roster:${membersStat}`
 
-  // Member transcripts: any append or rewrite of a member conversation's own
-  // transcript changes the fingerprint even when the coordinator is silent.
-  for (const convId of input.rosterMemo.ids) {
-    const ctx = input.openConversation(convId)
-    if (!ctx?.dir) {
-      // Never stat a CWD-relative path when the conversation cannot be resolved.
-      fp += `|member:${convId}:-`
-      continue
-    }
-    try {
-      const st = statSync(join(ctx.dir, '.system_generated', 'logs', 'transcript.jsonl'))
-      fp += `|member:${convId}:${statStamp(st)}`
-    } catch {
-      fp += `|member:${convId}:-`
+      // Member transcripts: any append or rewrite of a member conversation's own
+      // transcript changes the fingerprint even when the coordinator is silent.
+      for (const convId of input.rosterMemo.ids) {
+        const ctx = input.openConversation(convId)
+        if (!ctx?.dir) {
+          // Never stat a CWD-relative path when the conversation cannot be resolved.
+          fp += `|member:${convId}:-`
+          continue
+        }
+        try {
+          const st = statSync(join(ctx.dir, '.system_generated', 'logs', 'transcript.jsonl'))
+          fp += `|member:${convId}:${statStamp(st)}`
+        } catch {
+          fp += `|member:${convId}:-`
+        }
+      }
     }
   }
 
   // Live subagent conversation directories: a directory mutation (new artifact,
-  // new log) invalidates the snapshot for that DSH session.
+  // new log) invalidates the snapshot for that DSH session even without members.json.
   const liveIds = input.liveSubagents
     .map(sub => sub.conversationId)
     .filter((id): id is string => typeof id === 'string' && id.length > 0)

@@ -7,20 +7,31 @@
  */
 import type { ThemesConfigWriter, ThemesWriteResult } from './themes-config.js'
 
-let activeThemesRegistrations = 0
+const activeRegistrations = new Map<symbol, ThemesConfigWriter | undefined>()
 let activeWriter: ThemesConfigWriter | undefined
 
+function syncActiveWriter(): void {
+  activeWriter = undefined
+  for (const writer of activeRegistrations.values()) {
+    if (writer) activeWriter = writer
+  }
+}
+
 export function registerThemesActivation(writer?: ThemesConfigWriter): () => void {
-  activeThemesRegistrations += 1
-  if (writer) activeWriter = writer
+  const token = Symbol('themes-activation')
+  activeRegistrations.set(token, writer)
+  syncActiveWriter()
+  let released = false
   return () => {
-    activeThemesRegistrations = Math.max(0, activeThemesRegistrations - 1)
-    if (activeThemesRegistrations === 0) activeWriter = undefined
+    if (released) return
+    released = true
+    activeRegistrations.delete(token)
+    syncActiveWriter()
   }
 }
 
 export function isThemesPluginEnabled(): boolean {
-  return activeThemesRegistrations > 0
+  return activeRegistrations.size > 0
 }
 
 /**

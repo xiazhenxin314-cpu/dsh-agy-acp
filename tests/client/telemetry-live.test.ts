@@ -219,3 +219,80 @@ test('unmount aborts an in-flight live poll', async () => {
     dom.restore()
   }
 })
+
+test('telemetry skips subscriber notifications when polled snapshot is unchanged and pauses when document is hidden', async () => {
+  const dom = installDom()
+  const timer = installFakeInterval()
+  let renders = 0
+  let totalTokens = 42
+  const net = stubFetch(() => ({
+    totalTokens,
+    inputTokens: 30,
+    outputTokens: 12,
+    turns: 1,
+    steps: 2,
+    llmMs: 500,
+    ttftMs: 100,
+    ttftSteps: 1,
+    decodeMs: 400,
+    decodeOutputTokens: 12,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    thoughtTokens: 0,
+    contextUsed: 42,
+    contextSize: 1000,
+    lastUpdatedAt: 1000,
+    turnUsageByTurn: {},
+  }))
+
+  function CountingProbe() {
+    renders += 1
+    const telemetry = useAgyTelemetry('sess-stable', undefined, true, true)
+    return React.createElement('div', { 'data-total': String(telemetry?.totalTokens ?? -1) })
+  }
+
+  let hidden = false
+  Object.defineProperty(dom.win.document, 'hidden', { configurable: true, get: () => hidden })
+
+  try {
+    dom.mount(React.createElement(CountingProbe))
+    await flush()
+    assert.equal(net.calls.length, 1)
+    const rendersAfterInitial = renders
+
+    // Unchanged poll payloads must not re-render subscribers.
+    timer.tick()
+    await flush()
+    timer.tick()
+    await flush()
+    assert.equal(net.calls.length, 3)
+    assert.equal(renders, rendersAfterInitial)
+
+    // Changing a field must notify subscribers.
+    totalTokens = 99
+    timer.tick()
+    await flush()
+    assert.equal(net.calls.length, 4)
+    assert.equal(renders, rendersAfterInitial + 1)
+    assert.equal(dom.container.querySelector('[data-total]')?.getAttribute('data-total'), '99')
+
+    // Hiding the document pauses the polling timer.
+    hidden = true
+    dom.win.document.dispatchEvent(new dom.win.Event('visibilitychange'))
+    assert.equal(timer.tasks.size, 0)
+    timer.tick()
+    await flush()
+    assert.equal(net.calls.length, 4)
+
+    // Showing the document resumes polling and triggers an immediate refresh.
+    hidden = false
+    dom.win.document.dispatchEvent(new dom.win.Event('visibilitychange'))
+    await flush()
+    assert.equal(timer.tasks.size, 1)
+    assert.equal(net.calls.length, 5)
+  } finally {
+    net.restore()
+    timer.restore()
+    dom.restore()
+  }
+})

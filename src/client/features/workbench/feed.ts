@@ -1,10 +1,10 @@
 /**
-* One polling owner per session for the workbench snapshot.
-*
+ * One polling owner per session for the workbench snapshot.
+ *
  * Every workbench surface of one session shares this store, so a remount or a
  * second mounted panel issues a single `/workbench` poll instead of two
  * competing poll loops (the route reads brain state synchronously).
-* Consumers only demand polling while their surface is visible; the last
+ * Consumers only demand polling while their surface is visible; the last
  * subscriber unmount drops the entry.
  *
  * @module client/features/workbench/feed
@@ -28,16 +28,28 @@ interface FeedEntry {
   view: WorkbenchFeedView
   subscribers: Set<() => void>
   pollOwners: number
-  timer: ReturnType<typeof setInterval> | undefined
+  timer: ReturnType<typeof setTimeout> | undefined
   controller: AbortController | undefined
+  visibilityCleanup: (() => void) | undefined
 }
 
 const feeds = new Map<string, FeedEntry>()
 
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.hidden === true
+}
+
 function getEntry(sessionId: string): FeedEntry {
   let entry = feeds.get(sessionId)
   if (!entry) {
-    entry = { view: EMPTY_VIEW, subscribers: new Set(), pollOwners: 0, timer: undefined, controller: undefined }
+    entry = {
+      view: EMPTY_VIEW,
+      subscribers: new Set(),
+      pollOwners: 0,
+      timer: undefined,
+      controller: undefined,
+      visibilityCleanup: undefined,
+    }
     feeds.set(sessionId, entry)
   }
   return entry
@@ -67,7 +79,25 @@ function publish(entry: FeedEntry, patch: FeedPatch): void {
   for (const listener of [...entry.subscribers]) listener()
 }
 
+function clearPollTimer(entry: FeedEntry): void {
+  if (entry.timer !== undefined) {
+    clearTimeout(entry.timer)
+    entry.timer = undefined
+  }
+}
+
+function scheduleNextPoll(sessionId: string, entry: FeedEntry): void {
+  clearPollTimer(entry)
+  if (entry.pollOwners <= 0 || isDocumentHidden()) return
+  entry.timer = setTimeout(() => {
+    entry.timer = undefined
+    if (entry.pollOwners <= 0 || isDocumentHidden()) return
+    void refreshEntry(sessionId, entry)
+  }, POLL_INTERVAL_MS)
+}
+
 async function refreshEntry(sessionId: string, entry: FeedEntry): Promise<void> {
+  clearPollTimer(entry)
   entry.controller?.abort()
   const controller = new AbortController()
   entry.controller = controller
@@ -81,6 +111,7 @@ async function refreshEntry(sessionId: string, entry: FeedEntry): Promise<void> 
     const patch: FeedPatch = { loading: false, error: null, loaded: true }
     if (!workbenchSnapshotsEqual(entry.view.snapshot, next)) patch.snapshot = next
     publish(entry, patch)
+    scheduleNextPoll(sessionId, entry)
   } catch (error) {
     if (entry.controller !== controller || controller.signal.aborted) return
     entry.controller = undefined
@@ -88,14 +119,31 @@ async function refreshEntry(sessionId: string, entry: FeedEntry): Promise<void> 
       loading: false,
       error: error instanceof Error ? error.message : String(error),
     })
+    scheduleNextPoll(sessionId, entry)
+  }
+}
+
+function ensureVisibilityListener(sessionId: string, entry: FeedEntry): void {
+  if (entry.visibilityCleanup || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
+  const onVisibilityChange = () => {
+    if (entry.pollOwners <= 0) return
+    if (isDocumentHidden()) {
+      clearPollTimer(entry)
+    } else {
+      clearPollTimer(entry)
+      if (!entry.controller) void refreshEntry(sessionId, entry)
+    }
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  entry.visibilityCleanup = () => {
+    document.removeEventListener?.('visibilitychange', onVisibilityChange)
   }
 }
 
 function stopPolling(entry: FeedEntry): void {
-  if (entry.timer !== undefined) {
-    clearInterval(entry.timer)
-    entry.timer = undefined
-  }
+  clearPollTimer(entry)
+  entry.visibilityCleanup?.()
+  entry.visibilityCleanup = undefined
   entry.controller?.abort()
   entry.controller = undefined
 }
@@ -143,15 +191,16 @@ export function useWorkbenchFeed(
     return () => releaseEntry(key)
   }, [key, polling])
 
-  // Polling is refcounted across consumers; only one interval per session.
+  // Polling is refcounted across consumers; schedule the next tick only after
+  // the previous request settles, and pause while the tab is hidden.
   useEffect(() => {
     if (!key || !polling) return undefined
     const entry = getEntry(key)
     entry.pollOwners += 1
-    if (entry.timer === undefined) {
-      entry.timer = setInterval(() => { void refreshEntry(key, entry) }, POLL_INTERVAL_MS)
+    ensureVisibilityListener(key, entry)
+    if (!isDocumentHidden() && !entry.controller) {
+      void refreshEntry(key, entry)
     }
-    void refreshEntry(key, entry)
     return () => {
       entry.pollOwners = Math.max(0, entry.pollOwners - 1)
       if (entry.pollOwners === 0) stopPolling(entry)

@@ -81,9 +81,21 @@ export function buildWorkbenchArtifactUrl(
   artifact: AgyArtifactRef,
 ): string | null {
   const rawUri = artifact.uri?.trim() ?? ''
+  if (rawUri.startsWith(API_WORKBENCH_ARTIFACT_PATH)) {
+    const trimmedSession = sessionId?.trim() ?? ''
+    if (!trimmedSession) return rawUri
+    try {
+      const parsed = new URL(rawUri, 'http://localhost')
+      if (!parsed.searchParams.get('sessionId')?.trim()) {
+        parsed.searchParams.set('sessionId', trimmedSession)
+      }
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`
+    } catch {
+      return rawUri
+    }
+  }
   if (
-    rawUri.startsWith(API_WORKBENCH_ARTIFACT_PATH)
-    || rawUri.startsWith('/api/')
+    rawUri.startsWith('/api/')
     || rawUri.startsWith('data:')
     || rawUri.startsWith('http://')
     || rawUri.startsWith('https://')

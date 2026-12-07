@@ -65,6 +65,7 @@ import {
 export type { ApiRouteDeps } from './helpers.js'
 
 export type WebRouteDeps = ApiRouteDeps & {
+  readonly getConfigEntry?: () => unknown
 }
 
 /** Longest accepted artifact path inside one conversation directory. */
@@ -287,7 +288,7 @@ async function handleConfigPost(req: IncomingMessage, res: ServerResponse, deps:
   const editor = getOptionalService<{
     edit(entry: unknown, fn: (c: Record<string, unknown>) => Record<string, unknown>): Promise<void>
   }>(deps.ctx, 'configEditor')
-  const entry = deps.ctx.fiber?.entry
+  const entry = deps.getConfigEntry?.() ?? deps.ctx.fiber?.entry
   if (editor && entry !== undefined) {
     try {
       await editor.edit(entry, (current) => ({ ...current, ...nextPatch }))

@@ -21,9 +21,56 @@ interface LiveTelemetryEntry {
   /** Components whose session is currently running; distinct from the subscriber count. */
   pollOwners: number
   abort: AbortController | undefined
+  visibilityCleanup: (() => void) | undefined
 }
 
 const liveCache = new Map<string, LiveTelemetryEntry>()
+
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.hidden === true
+}
+
+function telemetrySnapshotsEqual(
+  a: AgyTelemetryProjectionView | undefined,
+  b: AgyTelemetryProjectionView | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (
+    a.inputTokens !== b.inputTokens
+    || a.cachedReadTokens !== b.cachedReadTokens
+    || a.cachedWriteTokens !== b.cachedWriteTokens
+    || a.outputTokens !== b.outputTokens
+    || a.thoughtTokens !== b.thoughtTokens
+    || a.totalTokens !== b.totalTokens
+    || a.turns !== b.turns
+    || a.steps !== b.steps
+    || a.llmMs !== b.llmMs
+    || a.ttftMs !== b.ttftMs
+    || a.ttftSteps !== b.ttftSteps
+    || a.decodeMs !== b.decodeMs
+    || a.decodeOutputTokens !== b.decodeOutputTokens
+    || a.contextUsed !== b.contextUsed
+    || a.contextSize !== b.contextSize
+    || a.lastUpdatedAt !== b.lastUpdatedAt
+  ) {
+    return false
+  }
+  const turnsA = a.turnUsageByTurn
+  const turnsB = b.turnUsageByTurn
+  if (turnsA === turnsB) return true
+  if (!turnsA || !turnsB) return false
+  const keysA = Object.keys(turnsA)
+  if (keysA.length !== Object.keys(turnsB).length) return false
+  for (const k of keysA) {
+    const tA = turnsA[k]
+    const tB = turnsB[k]
+    if (!tA || !tB || tA.totalTokens !== tB.totalTokens || tA.steps !== tB.steps || tA.completedAt !== tB.completedAt || tA.llmMs !== tB.llmMs) {
+      return false
+    }
+  }
+  return true
+}
 
 function getOrCreateEntry(sessionId: string): LiveTelemetryEntry {
   let entry = liveCache.get(sessionId)
@@ -35,17 +82,49 @@ function getOrCreateEntry(sessionId: string): LiveTelemetryEntry {
       timer: undefined,
       pollOwners: 0,
       abort: undefined,
+      visibilityCleanup: undefined,
     }
     liveCache.set(sessionId, entry)
   }
   return entry
 }
 
-function stopPolling(entry: LiveTelemetryEntry): void {
+function clearPollingTimer(entry: LiveTelemetryEntry): void {
   if (entry.timer !== undefined) {
     clearInterval(entry.timer)
     entry.timer = undefined
   }
+}
+
+function startPollingTimer(key: string, entry: LiveTelemetryEntry): void {
+  if (entry.timer !== undefined || entry.pollOwners <= 0 || isDocumentHidden()) return
+  entry.timer = setInterval(() => {
+    if (isDocumentHidden()) return
+    void fetchLiveTelemetry(key)
+  }, LIVE_POLL_INTERVAL_MS)
+}
+
+function ensureVisibilityListener(key: string, entry: LiveTelemetryEntry): void {
+  if (entry.visibilityCleanup || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
+  const onVisibilityChange = () => {
+    if (entry.pollOwners <= 0) return
+    if (isDocumentHidden()) {
+      clearPollingTimer(entry)
+    } else {
+      startPollingTimer(key, entry)
+      void fetchLiveTelemetry(key)
+    }
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  entry.visibilityCleanup = () => {
+    document.removeEventListener?.('visibilitychange', onVisibilityChange)
+  }
+}
+
+function stopPolling(entry: LiveTelemetryEntry): void {
+  clearPollingTimer(entry)
+  entry.visibilityCleanup?.()
+  entry.visibilityCleanup = undefined
   entry.abort?.abort()
   entry.abort = undefined
 }
@@ -82,6 +161,7 @@ async function fetchLiveTelemetry(sessionId: string): Promise<void> {
         ? payload.telemetry
         : payload as AgyTelemetryProjectionView
       if (!candidate || typeof candidate !== 'object' || typeof candidate.totalTokens !== 'number' || controller.signal.aborted) return
+      if (telemetrySnapshotsEqual(entry.snapshot, candidate)) return
       entry.snapshot = candidate
       for (const listener of entry.subscribers) listener()
     } catch {
@@ -137,9 +217,8 @@ export function useAgyTelemetry(
     if (!key || !running) return undefined
     const entry = getOrCreateEntry(key)
     entry.pollOwners += 1
-    if (entry.timer === undefined) {
-      entry.timer = setInterval(() => { void fetchLiveTelemetry(key) }, LIVE_POLL_INTERVAL_MS)
-    }
+    ensureVisibilityListener(key, entry)
+    startPollingTimer(key, entry)
     return () => {
       entry.pollOwners = Math.max(0, entry.pollOwners - 1)
       if (entry.pollOwners === 0) stopPolling(entry)

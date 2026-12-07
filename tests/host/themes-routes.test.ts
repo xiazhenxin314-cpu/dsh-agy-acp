@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { registerThemesWebRoutes } from '../../lib/host/routes/themes-api.js'
 import { Config, apply as applyThemes, name as themesName } from '../../lib/host/themes.js'
-import { isThemesPluginEnabled } from '../../lib/host/theme-state.js'
+import { isThemesPluginEnabled, registerThemesActivation, writeThemesConfig } from '../../lib/host/theme-state.js'
 import { createThemesWriter } from '../../lib/host/themes-config.js'
 
 type Peer = { principal?: { kind?: string } }
@@ -403,4 +403,46 @@ test('the entry exports its own Config, which the loader can validate rows again
 
   assert.throws(() => Config({ dshTheme: 'neon-skin' }))
   assert.throws(() => Config({ heroAsciiCellSize: 9 }))
+})
+
+test('themes activation disposers are idempotent and survive overlapping hot reloads cleanly', async () => {
+  const calls: string[] = []
+  const makeWriter = (tag: string) => ({
+    snapshot: () => ({} as never),
+    write: async () => {
+      calls.push(tag)
+      return { status: 200 as const, snapshot: {} as never }
+    },
+  })
+
+  const dispose1 = registerThemesActivation(makeWriter('w1'))
+  const dispose2 = registerThemesActivation(makeWriter('w2'))
+  assert.equal(isThemesPluginEnabled(), true)
+
+  // Latest registration owns writes.
+  assert.equal((await writeThemesConfig({ staticVisualMode: true })).status, 200)
+  assert.deepEqual(calls, ['w2'])
+
+  // Disposing the older registration twice must not affect the newer registration.
+  dispose1()
+  dispose1()
+  assert.equal(isThemesPluginEnabled(), true)
+  assert.equal((await writeThemesConfig({ staticVisualMode: false })).status, 200)
+  assert.deepEqual(calls, ['w2', 'w2'])
+
+  // Re-registering a third writer and disposing it must fall back to remaining w2, not leak w3.
+  const dispose3 = registerThemesActivation(makeWriter('w3'))
+  assert.equal((await writeThemesConfig({})).status, 200)
+  assert.deepEqual(calls, ['w2', 'w2', 'w3'])
+  dispose3()
+  assert.equal(isThemesPluginEnabled(), true)
+  assert.equal((await writeThemesConfig({})).status, 200)
+  assert.deepEqual(calls, ['w2', 'w2', 'w3', 'w2'])
+
+  // Disposing the last remaining registration disables writes completely.
+  dispose2()
+  dispose2()
+  assert.equal(isThemesPluginEnabled(), false)
+  const refused = await writeThemesConfig({})
+  assert.equal(refused.status, 409)
 })

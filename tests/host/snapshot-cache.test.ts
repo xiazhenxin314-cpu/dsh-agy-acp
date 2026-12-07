@@ -4,7 +4,7 @@
  * bust the cache, while unchanged polls keep returning the same snapshot object.
  */
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -64,6 +64,38 @@ describe('snapshot cache: extended swarm fingerprint', () => {
       writeFileSync(join(root, LIVE, 'artifact.txt'), 'new artifact')
       const s6 = reader.getWorkbenchSnapshot('sess-1')
       assert.notEqual(s6, s5, 'subagent conversation directory mutation must bust the cache')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('invalidates cached snapshot on live subagent dir mutation even without members.json', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-subagents-snapcache-'))
+    try {
+      // Coordinator dir exists without any .system_generated/swarm/members.json (pure subagents mode).
+      mkdirSync(join(root, COORD, '.system_generated'), { recursive: true })
+      mkdirSync(join(root, LIVE, '.system_generated'), { recursive: true })
+
+      const reader = new AgyBrainReader({ get: () => ({ acpSessionId: COORD }) }, [root])
+      reader.recordToolUpdate({
+        dshSessionId: 'sess-pure',
+        acpSessionId: COORD,
+        state: {
+          acpToolCallId: 'tc-pure-1', kind: 'tool', title: 'Pure subagent', name: 'invoke_subagent',
+          status: 'in_progress', rawInput: { TypeName: 'researcher' }, rawOutput: { conversationId: LIVE },
+        },
+        meta: {},
+      })
+      const s1 = reader.getWorkbenchSnapshot('sess-pure')
+      const s2 = reader.getWorkbenchSnapshot('sess-pure')
+      assert.equal(s1, s2, 'unchanged poll must hit cache')
+
+      // Mutate live subagent dir (new artifact) -> must bust cache despite absent members.json.
+      writeFileSync(join(root, LIVE, 'report.md'), '# report')
+      const bumped = new Date(Date.now() + 2000)
+      utimesSync(join(root, LIVE), bumped, bumped)
+      const s3 = reader.getWorkbenchSnapshot('sess-pure')
+      assert.notEqual(s3, s2, 'live subagent dir mutation must bust cache without members.json')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

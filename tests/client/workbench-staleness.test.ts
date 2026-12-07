@@ -363,3 +363,96 @@ test('a superseded workbench response never overwrites the newer snapshot', asyn
     dom.restore()
   }
 })
+
+test('artifact URLs append sessionId when rawUri targets workbench artifact path without sessionId', () => {
+  const missingSession = buildWorkbenchArtifactUrl('sess-1', 'conv-A', {
+    id: 'art-1',
+    name: 'shot.png',
+    mimeType: 'image/png',
+    uri: '/api/agy-acp/workbench/artifact?convId=conv-A&file=shot.png',
+  })
+  assert.ok(missingSession)
+  const parsed = new URL(missingSession!, 'http://localhost')
+  assert.equal(parsed.pathname, '/api/agy-acp/workbench/artifact')
+  assert.equal(parsed.searchParams.get('sessionId'), 'sess-1')
+  assert.equal(parsed.searchParams.get('convId'), 'conv-A')
+  assert.equal(parsed.searchParams.get('file'), 'shot.png')
+
+  // Existing sessionId is preserved as-is.
+  const preserved = buildWorkbenchArtifactUrl('sess-2', 'conv-A', {
+    id: 'art-1',
+    name: 'shot.png',
+    mimeType: 'image/png',
+    uri: '/api/agy-acp/workbench/artifact?sessionId=sess-orig&convId=conv-A&file=shot.png',
+  })
+  assert.equal(new URL(preserved!, 'http://localhost').searchParams.get('sessionId'), 'sess-orig')
+})
+
+test('workbench feed schedules next poll only after settle and pauses while document is hidden', async () => {
+  const { useWorkbenchFeed } = loadClientModule<{
+    useWorkbenchFeed: (sessionId: string | undefined, polling: boolean, enabled?: boolean) => { loaded: boolean }
+  }>('src/client/features/workbench/feed.ts')
+  const dom = installDom()
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  const scheduled = new Map<number, { fn: () => void; ms: number }>()
+  let nextTimerId = 1
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    // Let flush()'s 0ms timers run immediately via realSetTimeout.
+    if (!ms || ms < 100) return realSetTimeout(fn, ms)
+    const id = nextTimerId++
+    scheduled.set(id, { fn, ms })
+    return id
+  }) as unknown as typeof setTimeout
+  globalThis.clearTimeout = ((id: number) => {
+    if (scheduled.has(id)) scheduled.delete(id)
+    else realClearTimeout(id)
+  }) as unknown as typeof clearTimeout
+
+  let releaseSlow: ((value: unknown) => void) | undefined
+  let callIndex = 0
+  const net = stubFetch(() => {
+    callIndex += 1
+    if (callIndex === 1) return new Promise(resolve => { releaseSlow = resolve })
+    return snapshot({ swarmTitle: `SWARM-${callIndex}` })
+  })
+
+  function FeedProbe() {
+    useWorkbenchFeed('sess-poll', true, true)
+    return React.createElement('div')
+  }
+
+  let hidden = false
+  Object.defineProperty(dom.win.document, 'hidden', { configurable: true, get: () => hidden })
+
+  try {
+    dom.mount(React.createElement(FeedProbe))
+    await flush()
+    assert.equal(net.calls.length, 1)
+    // While the slow request is in flight, no poll timer is scheduled (prevents self-cancel storm).
+    assert.equal(scheduled.size, 0)
+    assert.equal(net.calls[0]?.signal?.aborted, false)
+
+    // Once the slow request settles, exactly one post-settle timeout is scheduled.
+    releaseSlow?.(snapshot({ swarmTitle: 'SWARM-1' }))
+    await flush()
+    assert.equal(scheduled.size, 1)
+
+    // Hiding the document clears the pending timer and pauses polling.
+    hidden = true
+    dom.win.document.dispatchEvent(new dom.win.Event('visibilitychange'))
+    assert.equal(scheduled.size, 0)
+
+    // Becoming visible again triggers an immediate refresh and reschedules after settle.
+    hidden = false
+    dom.win.document.dispatchEvent(new dom.win.Event('visibilitychange'))
+    await flush()
+    assert.equal(net.calls.length, 2)
+    assert.equal(scheduled.size, 1)
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    globalThis.clearTimeout = realClearTimeout
+    net.restore()
+    dom.restore()
+  }
+})
