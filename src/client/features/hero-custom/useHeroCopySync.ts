@@ -221,6 +221,10 @@ export function useHeroCopySync(
       return
     }
     let disposed = false
+    // Effect-local in-flight state for the Plan A collapse/expand. The observer path must
+    // never restart it: that churn re-arms the observer and starves the microtask queue.
+    let animating = false
+    let pendingResync = false
     const timers = new Set<ReturnType<typeof setTimeout>>()
     const rafs = new Set<number>()
     const instant = staticVisualMode || prefersReducedMotion()
@@ -232,6 +236,8 @@ export function useHeroCopySync(
     prevSignatureRef.current = signature
 
     const cancelPending = (cleanDom = false) => {
+      animating = false
+      pendingResync = false
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
       for (const id of rafs) {
@@ -298,6 +304,7 @@ export function useHeroCopySync(
       const titleEl = target.titleSpan
       const badgeEl = target.badgeSpan
       cancelPending(true)
+      animating = true
       const startWidth = titleEl.getBoundingClientRect().width
       const nextTitleText = titleRes?.targetText ?? (titleEl.textContent ?? '')
       const chars = Array.from(nextTitleText)
@@ -369,6 +376,7 @@ export function useHeroCopySync(
           const id = requestAnimationFrame(tick)
           rafs.add(id)
         } else {
+          animating = false
           resetInlineMotionStyles(titleEl)
           badgeEl?.classList.remove(FADING_CLASS)
           const t1 = setTimeout(() => {
@@ -382,6 +390,10 @@ export function useHeroCopySync(
             timers.add(t2)
           }, CARET_LINGER_MS)
           timers.add(t1)
+          if (pendingResync) {
+            pendingResync = false
+            apply(false)
+          }
         }
       }
 
@@ -412,6 +424,11 @@ export function useHeroCopySync(
           || !active?.badgeSpan
           || active.badgeSpan.textContent === customBadge
         if (activeConnected && titleApplied && badgeApplied) return
+        // Defer rather than drop host rewrites; the caret may disappear before cleanup.
+        if (animating) {
+          pendingResync = true
+          return
+        }
         apply(false)
       })
     })
