@@ -1,6 +1,7 @@
 /** Log-only record of the DSH-owned prompt material one ACP turn actually forwarded. */
 import type { Context } from '@deepseek-ai/cordis'
-import { appendPluginRecord, type Session } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '../session-record-compat.js'
 import { z } from 'zod'
 
 const schema = z.strictObject({

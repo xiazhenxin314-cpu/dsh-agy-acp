@@ -1,5 +1,6 @@
 /** Durable engine model, plus a read-only classifier for projection and legacy history. */
-import { appendPluginRecord, type Session } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '../session-record-compat.js'
 import { z } from 'zod'
 import { AGY_ENGINE_EVENT_TYPE, AGY_PROVIDER_ID } from '../../shared/constants.js'
 import { familyOfProvider } from '../../shared/family.js'
