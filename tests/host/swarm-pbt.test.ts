@@ -17,7 +17,7 @@ describe('PBT: swarm workbench boundaries, CE-5, CE-7 & mtime cache', () => {
     }
   })
 
-  it('CE-7: truncated plan.json reports degraded=true', () => {
+  it('CE-7: truncated plan.json reports degraded=true', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-swarm-ce7-'))
     try {
       const cid = '22222222-2222-3333-4444-555555555555'
@@ -25,15 +25,15 @@ describe('PBT: swarm workbench boundaries, CE-5, CE-7 & mtime cache', () => {
       mkdirSync(sdir, { recursive: true })
       const bigPlan = { title: 'Big', tasks: Array.from({ length: 3000 }, (_, i) => ({ id: `t${i}`, title: 'z'.repeat(80), status: 'pending' })) }
       writeFileSync(join(sdir, 'plan.json'), JSON.stringify(bigPlan))
-      const ctx = openBrainConversation([root], cid)
-      const snap = readSwarmSnapshot(ctx, createSnapshotReadBudget(), (id) => openBrainConversation([root], id))
+      const ctx = await openBrainConversation([root], cid)
+      const snap = await readSwarmSnapshot(ctx, createSnapshotReadBudget(), (id) => openBrainConversation([root], id))
       assert.equal(snap.degraded, true)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
   })
 
-  it('Perf: AgyBrainReader caches unchanged swarm snapshots and invalidates on disk write', () => {
+  it('Perf: AgyBrainReader caches unchanged swarm snapshots and invalidates on disk write', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-swarm-cache-'))
     try {
       const cid = '11111111-2222-3333-4444-555555555555'
@@ -41,11 +41,11 @@ describe('PBT: swarm workbench boundaries, CE-5, CE-7 & mtime cache', () => {
       mkdirSync(sdir, { recursive: true })
       writeFileSync(join(sdir, 'members.json'), JSON.stringify({ title: 'S1', members: {} }))
       const reader = new AgyBrainReader({ get: () => ({ acpSessionId: cid }) }, [root])
-      const s1 = reader.getWorkbenchSnapshot('sess-1')
-      const s2 = reader.getWorkbenchSnapshot('sess-1')
+      const s1 = await reader.getWorkbenchSnapshot('sess-1')
+      const s2 = await reader.getWorkbenchSnapshot('sess-1')
       assert.equal(s1, s2, 'unchanged poll must hit mtime cache')
       writeFileSync(join(sdir, 'members.json'), JSON.stringify({ title: 'S2-updated', members: {} }))
-      const s3 = reader.getWorkbenchSnapshot('sess-1')
+      const s3 = await reader.getWorkbenchSnapshot('sess-1')
       assert.notEqual(s3, s2, 'disk mutation must bust mtime cache')
       assert.equal(s3.swarmTitle, 'S2-updated')
     } finally {
@@ -53,7 +53,7 @@ describe('PBT: swarm workbench boundaries, CE-5, CE-7 & mtime cache', () => {
     }
   })
 
-  it('CE-7: plan.json at the exact 256 KiB limit parses; one byte over degrades', () => {
+  it('CE-7: plan.json at the exact 256 KiB limit parses; one byte over degrades', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-swarm-ce7-exact-'))
     try {
       const cid = '44444444-4444-4444-4444-555555555555'
@@ -66,14 +66,14 @@ describe('PBT: swarm workbench boundaries, CE-5, CE-7 & mtime cache', () => {
       const notesLen = 256 * 1024 - skeletonBytes
       writeFileSync(planPath, JSON.stringify(planOf(notesLen)))
       assert.equal(statSync(planPath).size, 256 * 1024, 'plan.json must be exactly 256 KiB')
-      const ctx = openBrainConversation([root], cid)
-      const snap = readSwarmSnapshot(ctx, createSnapshotReadBudget(), (id) => openBrainConversation([root], id))
+      const ctx = await openBrainConversation([root], cid)
+      const snap = await readSwarmSnapshot(ctx, createSnapshotReadBudget(), (id) => openBrainConversation([root], id))
       assert.equal(snap.degraded, false)
       assert.ok(snap.plan !== null, 'an exact-limit plan must still parse')
 
       writeFileSync(planPath, JSON.stringify(planOf(notesLen)) + ' ')
       assert.equal(statSync(planPath).size, 256 * 1024 + 1)
-      const over = readSwarmSnapshot(ctx, createSnapshotReadBudget(), (id) => openBrainConversation([root], id))
+      const over = await readSwarmSnapshot(ctx, createSnapshotReadBudget(), (id) => openBrainConversation([root], id))
       assert.equal(over.degraded, true)
       assert.equal(over.plan, null)
     } finally {
@@ -81,7 +81,7 @@ describe('PBT: swarm workbench boundaries, CE-5, CE-7 & mtime cache', () => {
     }
   })
 
-  it('CE-7: board.jsonl at the exact 2 MiB limit stays healthy; over degrades but keeps complete tail lines', () => {
+  it('CE-7: board.jsonl at the exact 2 MiB limit stays healthy; over degrades but keeps complete tail lines', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-swarm-ce7-board-'))
     try {
       const cid = '55555555-5555-5555-5555-555555555555'
@@ -96,13 +96,13 @@ describe('PBT: swarm workbench boundaries, CE-5, CE-7 & mtime cache', () => {
       lines.push(msg(999, 'y'.repeat(padLen)))
       writeFileSync(boardPath, lines.join(''))
       assert.equal(statSync(boardPath).size, LIMIT, 'board.jsonl must be exactly 2 MiB')
-      const ctx = openBrainConversation([root], cid)
-      const snap = readSwarmSnapshot(ctx, createSnapshotReadBudget(), (id) => openBrainConversation([root], id))
+      const ctx = await openBrainConversation([root], cid)
+      const snap = await readSwarmSnapshot(ctx, createSnapshotReadBudget(), (id) => openBrainConversation([root], id))
       assert.notEqual(snap.degraded, true)
 
       writeFileSync(boardPath, lines.join('') + ' ')
       assert.equal(statSync(boardPath).size, LIMIT + 1)
-      const over = readSwarmSnapshot(ctx, createSnapshotReadBudget(), (id) => openBrainConversation([root], id))
+      const over = await readSwarmSnapshot(ctx, createSnapshotReadBudget(), (id) => openBrainConversation([root], id))
       assert.equal(over.degraded, true)
       assert.ok(over.board.some(row => row.seq === 999), 'the final complete line must survive truncation')
     } finally {

@@ -1,6 +1,5 @@
 /** Security-hardened Antigravity brain directory reader (`~/.gemini/antigravity/brain/`). */
-import { statSync } from 'node:fs'
-import { basename, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
+import { basename, extname, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path'
 import type { AgyArtifactRef, AgySubagentItem, AgyTranscriptEntry, AgyWorkbenchSnapshot, SessionLookupLike, SwarmToolMetaLike, SwarmToolStateLike } from '../../shared/contracts.js'
 
 import {
@@ -24,31 +23,33 @@ import {
 } from './brain-parsers.js'
 import { type BrainConversationContext, openBrainConversation, readConversationBytes } from './brain-path.js'
 import { readSwarmSnapshot } from './brain-snapshot.js'
-import { computeSwarmFingerprint, createRosterMemo } from './swarm-fingerprint.js'
+import { computeSwarmFingerprint } from './swarm-fingerprint.js'
+import { WorkbenchSnapshotCache } from './workbench-cache.js'
 export { isValidConvId }
 
 export class AgyBrainReader {
   private readonly roots: readonly string[]
   private readonly liveSubagents = new Map<string, Map<string, AgySubagentItem>>()
-  private readonly snapshotCache = new Map<string, { readonly fingerprint: string; readonly snapshot: AgyWorkbenchSnapshot }>()
-  private readonly rosterMemo = createRosterMemo()
-  private liveVersion = 0
+  private readonly cache = new WorkbenchSnapshotCache<AgyWorkbenchSnapshot>()
 
   invalidateCache(dshSessionId?: string): void {
-    this.liveVersion += 1
-    if (dshSessionId) this.snapshotCache.delete(dshSessionId)
-    else this.snapshotCache.clear()
+    this.cache.invalidate(dshSessionId)
   }
 
-  private computeSwarmFingerprint(dir: string | null, acpSessionId: string | null, dshSessionId: string | null): string {
+  private computeSwarmFingerprint(
+    dir: string | null,
+    acpSessionId: string | null,
+    dshSessionId: string,
+    versionTag: string,
+  ): Promise<string> {
     return computeSwarmFingerprint({
       dir,
       acpSessionId,
-      liveVersion: this.liveVersion,
-      rosterMemo: this.rosterMemo,
-      liveSubagents: dshSessionId ? [...(this.liveSubagents.get(dshSessionId)?.values() ?? [])] : [],
+      versionTag,
+      rosterMemo: this.cache.getRosterMemo(dshSessionId),
+      liveSubagents: [...(this.liveSubagents.get(dshSessionId)?.values() ?? [])],
       openConversation: (convId) => this.conversationContext(convId),
-      readRosterIds: (coordinator) => [...this.rosterConversationIds(coordinator)],
+      readRosterIds: async (coordinator) => [...(await this.rosterConversationIds(coordinator))],
     })
   }
 
@@ -65,7 +66,7 @@ export class AgyBrainReader {
    * live tool updates, or members of its coordinator's canonical swarm roster.
    * Disk observation alone never grants ownership.
    */
-  ownsConversation(sessionId: string, convId: string): boolean {
+  async ownsConversation(sessionId: string, convId: string): Promise<boolean> {
     const dshSessionId = sessionId.trim()
     const targetConvId = convId.trim()
     if (!dshSessionId || !targetConvId || !isValidConvId(targetConvId)) return false
@@ -73,8 +74,8 @@ export class AgyBrainReader {
     if (!rootConvId || !isValidConvId(rootConvId)) return false
     if (rootConvId === targetConvId) return true
     if (this.childConversationIds(dshSessionId).has(targetConvId)) return true
-    const coordinator = this.conversationContext(rootConvId)
-    return coordinator ? this.rosterConversationIds(coordinator).has(targetConvId) : false
+    const coordinator = await this.conversationContext(rootConvId)
+    return coordinator ? (await this.rosterConversationIds(coordinator)).has(targetConvId) : false
   }
 
   private childConversationIds(dshSessionId: string): Set<string> {
@@ -85,9 +86,9 @@ export class AgyBrainReader {
     return out
   }
 
-  private rosterConversationIds(coordinator: BrainConversationContext): Set<string> {
+  private async rosterConversationIds(coordinator: BrainConversationContext): Promise<Set<string>> {
     const out = new Set<string>()
-    const roster = readConversationJson(coordinator, '.system_generated/swarm/members.json')
+    const roster = await readConversationJson(coordinator, '.system_generated/swarm/members.json')
     if (!roster || typeof roster !== 'object' || Array.isArray(roster)) return out
     const members = (roster as { members?: unknown }).members
     if (!members || typeof members !== 'object' || Array.isArray(members)) return out
@@ -101,7 +102,7 @@ export class AgyBrainReader {
 
   clearSession(dshSessionId: string): void {
     this.liveSubagents.delete(dshSessionId)
-    this.invalidateCache(dshSessionId)
+    this.cache.clearSession(dshSessionId)
   }
 
   recordToolUpdate(input: {
@@ -176,7 +177,7 @@ export class AgyBrainReader {
     }
 
     sessionMap.set(input.state.acpToolCallId, item)
-    this.invalidateCache(input.dshSessionId)
+    this.cache.invalidate(input.dshSessionId)
   }
 
   private buildArtifactRefs(meta: SwarmToolMetaLike): AgyArtifactRef[] {
@@ -243,8 +244,8 @@ export class AgyBrainReader {
    * Canonical, link-free conversation context. Every parser (members, plan, board,
    * transcript, artifacts) for one conversation open shares the value returned here.
    */
-  private conversationContext(convId: string): BrainConversationContext | null {
-    if (!isValidConvId(convId)) return null
+  private conversationContext(convId: string): Promise<BrainConversationContext | null> {
+    if (!isValidConvId(convId)) return Promise.resolve(null)
     return openBrainConversation(this.roots, convId)
   }
 
@@ -253,75 +254,81 @@ export class AgyBrainReader {
     return acpSessionId ? acpSessionId : null
   }
 
-  private scanConversationArtifacts(ctx: BrainConversationContext | null): AgyArtifactRef[] {
+  private scanConversationArtifacts(ctx: BrainConversationContext | null): Promise<AgyArtifactRef[]> {
     return scanConvDirArtifacts(ctx)
   }
 
-  getWorkbenchSnapshot(dshSessionId: string): AgyWorkbenchSnapshot {
-    const acpSessionId = this.sessionStore?.get(dshSessionId)?.acpSessionId ?? null
-    // One checked context per conversation open; every parser below reuses it.
-    const coordinator = acpSessionId ? this.conversationContext(acpSessionId) : null
-    const fingerprint = this.computeSwarmFingerprint(coordinator?.dir ?? null, acpSessionId, dshSessionId)
-    const cached = this.snapshotCache.get(dshSessionId)
-    if (cached && cached.fingerprint === fingerprint) return cached.snapshot
-    // One snapshot allowance with two byte pools: the plan and the board draw on the
-    // board pool, while member transcripts and live-subagent scans draw on the member
-    // pool. readSwarmSnapshot re-arms the wall clock when the member pass begins, so a
-    // slow plan or board read never spends the members' 200 ms.
-    const budget = createSnapshotReadBudget()
-    const swarm = readSwarmSnapshot(coordinator, budget, convId => this.conversationContext(convId))
-    let degraded = swarm.degraded
+  getWorkbenchSnapshot(dshSessionId: string): Promise<AgyWorkbenchSnapshot> {
+    return this.cache.runSingleFlight(dshSessionId, async (gen) => {
+      const acpSessionId = this.sessionStore?.get(dshSessionId)?.acpSessionId ?? null
+      // One checked context per conversation open; every parser below reuses it.
+      const coordinator = acpSessionId ? await this.conversationContext(acpSessionId) : null
+      const fingerprint = await this.computeSwarmFingerprint(coordinator?.dir ?? null, acpSessionId, dshSessionId, gen)
+      const cached = this.cache.get(dshSessionId, fingerprint)
+      if (cached) return { fingerprint, snapshot: cached }
+      // One snapshot allowance with two byte pools: the plan and the board draw on the
+      // board pool, while member transcripts and live-subagent scans draw on the member
+      // pool. readSwarmSnapshot re-arms the wall clock when the member pass begins, so a
+      // slow plan or board read never spends the members' 200 ms.
+      const budget = createSnapshotReadBudget()
+      const swarm = await readSwarmSnapshot(coordinator, budget, convId => this.conversationContext(convId))
+      let degraded = swarm.degraded
 
-    const subagentList = [...(this.liveSubagents.get(dshSessionId)?.values() ?? [])].map((sub) => {
-      // A snapshot inspects at most MAX_LIVE_SUBAGENT_SCANS live conversations and
-      // charges each scan to the member pool and the member pass's clock.
-      if (!sub.conversationId || (sub.artifacts && sub.artifacts.length > 0)) return sub
-      if (!chargeSnapshotScan(budget)) {
-        degraded = true
-        return sub
+      const subagentList: AgySubagentItem[] = []
+      for (const sub of this.liveSubagents.get(dshSessionId)?.values() ?? []) {
+        // A snapshot inspects at most MAX_LIVE_SUBAGENT_SCANS live conversations and
+        // charges each scan to the member pool and the member pass's clock.
+        if (!sub.conversationId || (sub.artifacts && sub.artifacts.length > 0)) {
+          subagentList.push(sub)
+          continue
+        }
+        if (!chargeSnapshotScan(budget)) {
+          degraded = true
+          subagentList.push(sub)
+          continue
+        }
+        const diskArtifacts = await this.scanConversationArtifacts(await this.conversationContext(sub.conversationId))
+        subagentList.push(diskArtifacts.length > 0 ? { ...sub, artifacts: diskArtifacts } : sub)
       }
-      const diskArtifacts = this.scanConversationArtifacts(this.conversationContext(sub.conversationId))
-      return diskArtifacts.length > 0 ? { ...sub, artifacts: diskArtifacts } : sub
+
+      const hasSwarm = swarm.members.length > 0 || swarm.board.length > 0 || swarm.plan !== null
+      const hasSubagents = subagentList.length > 0
+      const mode: AgyWorkbenchSnapshot['mode'] = hasSwarm && hasSubagents
+        ? 'mixed'
+        : hasSwarm
+          ? 'swarm'
+          : hasSubagents
+            ? 'subagents'
+            : 'idle'
+
+      const snapshot: AgyWorkbenchSnapshot = {
+        sessionId: dshSessionId,
+        acpSessionId,
+        coordinatorConversationId: hasSwarm ? acpSessionId : null,
+        mode,
+        swarmTitle: swarm.swarmTitle,
+        plan: swarm.plan,
+        members: swarm.members,
+        board: swarm.board,
+        subagents: subagentList,
+        updatedAt: Date.now(),
+        ...(swarm.omittedMembers > 0 ? { omittedMembers: swarm.omittedMembers } : {}),
+        ...(degraded ? { degraded: true } : {}),
+      }
+      return { fingerprint, snapshot }
     })
-
-    const hasSwarm = swarm.members.length > 0 || swarm.board.length > 0 || swarm.plan !== null
-    const hasSubagents = subagentList.length > 0
-    const mode: AgyWorkbenchSnapshot['mode'] = hasSwarm && hasSubagents
-      ? 'mixed'
-      : hasSwarm
-        ? 'swarm'
-        : hasSubagents
-          ? 'subagents'
-          : 'idle'
-
-    const snapshot: AgyWorkbenchSnapshot = {
-      sessionId: dshSessionId,
-      acpSessionId,
-      coordinatorConversationId: hasSwarm ? acpSessionId : null,
-      mode,
-      swarmTitle: swarm.swarmTitle,
-      plan: swarm.plan,
-      members: swarm.members,
-      board: swarm.board,
-      subagents: subagentList,
-      updatedAt: Date.now(),
-      ...(swarm.omittedMembers > 0 ? { omittedMembers: swarm.omittedMembers } : {}),
-      ...(degraded ? { degraded: true } : {}),
-    }
-    this.snapshotCache.set(dshSessionId, { fingerprint, snapshot })
-    return snapshot
   }
 
-  getTranscript(convId: string, maxEntries = MAX_TRANSCRIPT_ENTRIES): AgyTranscriptEntry[] {
-    const ctx = this.conversationContext(convId)
+  async getTranscript(convId: string, maxEntries = MAX_TRANSCRIPT_ENTRIES): Promise<AgyTranscriptEntry[]> {
+    const ctx = await this.conversationContext(convId)
     if (!ctx) return []
 
-    const tail = readConversationTail(ctx, '.system_generated/logs/transcript.jsonl', MAX_TRANSCRIPT_TAIL_BYTES)
+    const tail = await readConversationTail(ctx, '.system_generated/logs/transcript.jsonl', MAX_TRANSCRIPT_TAIL_BYTES)
     if (!tail) return []
 
     const rows = parseJsonLines(tail.text)
     const entries: AgyTranscriptEntry[] = []
-    const diskArtifacts = this.scanConversationArtifacts(ctx).slice(0, MAX_CONV_ARTIFACTS)
+    const diskArtifacts = (await this.scanConversationArtifacts(ctx)).slice(0, MAX_CONV_ARTIFACTS)
 
     let index = 0
     for (const step of rows) {
@@ -416,14 +423,14 @@ export class AgyBrainReader {
     return sliced
   }
 
-  readArtifactFile(
+  async readArtifactFile(
     convId: string,
     relFile: string,
-  ): { readonly buffer: Buffer; readonly mimeType: string; readonly filename: string } | 'forbidden' | null {
+  ): Promise<{ readonly buffer: Buffer; readonly mimeType: string; readonly filename: string } | 'forbidden' | null> {
     if (!isValidConvId(convId) || !relFile) return 'forbidden'
     if (isAbsolute(relFile) || relFile.includes('..') || relFile.includes('\0') || relFile.includes('\\') || relFile.includes('%')) return 'forbidden'
 
-    const ctx = this.conversationContext(convId)
+    const ctx = await this.conversationContext(convId)
     if (!ctx) return null
 
     const ext = extname(relFile).toLowerCase()
@@ -431,7 +438,7 @@ export class AgyBrainReader {
     const mimeType = MIME_BY_EXT[ext]
     if (!mimeType) return 'forbidden'
 
-    const read = readConversationBytes(ctx, relFile, MAX_ARTIFACT_BYTES)
+    const read = await readConversationBytes(ctx, relFile, MAX_ARTIFACT_BYTES)
     if (read.kind === 'forbidden') return 'forbidden'
     if (read.kind === 'missing') return null
     return { buffer: read.buffer, mimeType, filename: basename(relFile) }

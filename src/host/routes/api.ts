@@ -148,19 +148,19 @@ async function requireSessionAccess(
 
 /** Brain reader that may additionally bind a conversation to its owning session. */
 type ConversationOwnership = {
-  ownsConversation?(sessionId: string, convId: string): boolean
+  ownsConversation?(sessionId: string, convId: string): boolean | Promise<boolean>
 }
 
 /**
  * Conversation binding for workbench transcripts and artifacts. Fails closed:
  * an absent reader answers 404, a missing or throwing binding answers 403.
  */
-function requireConversationOwnership(
+async function requireConversationOwnership(
   res: ServerResponse,
   deps: WebRouteDeps,
   sessionId: string,
   convId: string,
-): boolean {
+): Promise<boolean> {
   const reader = deps.brainReader as ConversationOwnership | undefined
   if (!reader) {
     sendJson(res, 404, { error: 'Workbench reader unavailable' })
@@ -170,7 +170,7 @@ function requireConversationOwnership(
   let allowed = false
   if (typeof owns === 'function') {
     try {
-      allowed = owns.call(reader, sessionId, convId) === true
+      allowed = (await owns.call(reader, sessionId, convId)) === true
     } catch {
       allowed = false
     }
@@ -377,7 +377,7 @@ async function dispatchGet(
     if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
     if (!(await requireSessionAccess(res, deps, sessionId))) return
     const acpSessionId = deps.sessionStore?.get(sessionId)?.acpSessionId ?? null
-    return sendJson(res, 200, deps.brainReader ? deps.brainReader.getWorkbenchSnapshot(sessionId) : emptyWorkbenchSnapshot(sessionId, acpSessionId))
+    return sendJson(res, 200, deps.brainReader ? await deps.brainReader.getWorkbenchSnapshot(sessionId) : emptyWorkbenchSnapshot(sessionId, acpSessionId))
   }
   if (pathname === API_WORKBENCH_TRANSCRIPT_PATH) {
     const sessionId = readSessionId(url.searchParams.get('sessionId'))
@@ -385,8 +385,8 @@ async function dispatchGet(
     const convId = url.searchParams.get('convId')?.trim() ?? ''
     if (!convId || !isValidConvId(convId)) return sendJson(res, 400, { error: 'Valid convId is required' })
     if (!(await requireSessionAccess(res, deps, sessionId))) return
-    if (!requireConversationOwnership(res, deps, sessionId, convId)) return
-    return sendJson(res, 200, { convId, entries: deps.brainReader!.getTranscript(convId) })
+    if (!(await requireConversationOwnership(res, deps, sessionId, convId))) return
+    return sendJson(res, 200, { convId, entries: await deps.brainReader!.getTranscript(convId) })
   }
   if (pathname === API_WORKBENCH_ARTIFACT_PATH) {
     const sessionId = readSessionId(url.searchParams.get('sessionId'))
@@ -397,8 +397,8 @@ async function dispatchGet(
     if (!isValidConvId(convId)) return sendJson(res, 400, { error: 'Valid convId is required' })
     if (file.length > MAX_ARTIFACT_FILE_LEN || /[\u0000-\u001f\u007f]/.test(file)) return sendJson(res, 400, { error: 'Invalid file' })
     if (!(await requireSessionAccess(res, deps, sessionId))) return
-    if (!requireConversationOwnership(res, deps, sessionId, convId)) return
-    const result = deps.brainReader!.readArtifactFile(convId, file)
+    if (!(await requireConversationOwnership(res, deps, sessionId, convId))) return
+    const result = await deps.brainReader!.readArtifactFile(convId, file)
     if (result === 'forbidden') return sendJson(res, 403, { error: 'Forbidden artifact path' })
     if (result === null) return sendJson(res, 404, { error: 'Artifact not found' })
     // Brain artifacts are peer-supplied: never hand the browser active

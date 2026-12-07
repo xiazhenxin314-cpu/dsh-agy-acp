@@ -65,17 +65,17 @@ function roleRank(val: unknown): number {
  * charged to the board pool, so the member pass keeps its whole budget; a read
  * the spent pool can no longer pay for is skipped and reported as degraded.
  */
-function readPlanAndBoard(
+async function readPlanAndBoard(
   coordinator: BrainConversationContext,
   budget: TranscriptReadBudget,
   board: AgySwarmBoardMessage[],
-): { plan: AgySwarmPlanSnapshot | null; degraded: boolean } {
+): Promise<{ plan: AgySwarmPlanSnapshot | null; degraded: boolean }> {
   let plan: AgySwarmPlanSnapshot | null = null
   let degraded = false
 
   const planWindow = Math.min(MAX_JSON_FILE_BYTES, budget.remainingBoardBytes)
   if (planWindow <= 0) degraded = true
-  const planTail = planWindow > 0 ? readConversationTail(coordinator, PLAN_PATH, planWindow) : null
+  const planTail = planWindow > 0 ? await readConversationTail(coordinator, PLAN_PATH, planWindow) : null
   if (planTail) {
     chargeTail(budget, planTail, planWindow)
     if (planTail.truncated) degraded = true
@@ -91,7 +91,7 @@ function readPlanAndBoard(
 
   const boardWindow = Math.min(MAX_BOARD_FILE_BYTES, budget.remainingBoardBytes)
   if (boardWindow <= 0) degraded = true
-  const boardTail = boardWindow > 0 ? readConversationTail(coordinator, BOARD_PATH, boardWindow) : null
+  const boardTail = boardWindow > 0 ? await readConversationTail(coordinator, BOARD_PATH, boardWindow) : null
   if (boardTail) {
     chargeTail(budget, boardTail, boardWindow)
     if (boardTail.truncated) degraded = true
@@ -117,13 +117,13 @@ function readPlanAndBoard(
  * Roster reads for one snapshot: rank every entry before the cap slices it, then
  * summarize each surviving member inside the shared budget.
  */
-function readRoster(
+async function readRoster(
   coordinator: BrainConversationContext,
   budget: TranscriptReadBudget,
-  contextFor: (convId: string) => BrainConversationContext | null,
+  contextFor: (convId: string) => Promise<BrainConversationContext | null>,
   reads: { swarmTitle: string | null; members: AgySwarmMemberSnapshot[]; omittedMembers: number; degraded: boolean },
-): void {
-  const rosterRaw = readConversationJson(coordinator, MEMBERS_PATH)
+): Promise<void> {
+  const rosterRaw = await readConversationJson(coordinator, MEMBERS_PATH)
   if (!rosterRaw || typeof rosterRaw !== 'object' || Array.isArray(rosterRaw)) return
   const roster = rosterRaw as { title?: unknown; members?: unknown }
   if (typeof roster.title === 'string' && roster.title.trim()) reads.swarmTitle = roster.title.trim()
@@ -142,8 +142,8 @@ function readRoster(
     const memberConvId = typeof m.conversation_id === 'string' && isValidConvId(m.conversation_id)
       ? m.conversation_id
       : null
-    const memberCtx = memberConvId ? contextFor(memberConvId) : null
-    const tr = memberCtx ? summarizeConversationTranscript(memberCtx, budget) : null
+    const memberCtx = memberConvId ? await contextFor(memberConvId) : null
+    const tr = memberCtx ? await summarizeConversationTranscript(memberCtx, budget) : null
     if (memberCtx && tr === null) reads.degraded = true
     const wakeMode = typeof m.wake_mode === 'string' ? m.wake_mode : null
 
@@ -172,11 +172,11 @@ function readRoster(
 }
 
 /** Read every swarm file of one snapshot through the shared budget. */
-export function readSwarmSnapshot(
+export async function readSwarmSnapshot(
   coordinator: BrainConversationContext | null,
   budget: TranscriptReadBudget,
-  contextFor: (convId: string) => BrainConversationContext | null,
-): SwarmSnapshotReads {
+  contextFor: (convId: string) => Promise<BrainConversationContext | null>,
+): Promise<SwarmSnapshotReads> {
   const reads = {
     swarmTitle: null as string | null,
     members: [] as AgySwarmMemberSnapshot[],
@@ -186,13 +186,13 @@ export function readSwarmSnapshot(
   const board: AgySwarmBoardMessage[] = []
   let plan: AgySwarmPlanSnapshot | null = null
   if (coordinator) {
-    const planAndBoard = readPlanAndBoard(coordinator, budget, board)
+    const planAndBoard = await readPlanAndBoard(coordinator, budget, board)
     plan = planAndBoard.plan
     reads.degraded = planAndBoard.degraded
     // The member pass arms its own clock: the plan/board read above is charged to
     // the board pool and the snapshot clock, never to the members' window.
     startMemberClock(budget)
-    readRoster(coordinator, budget, contextFor, reads)
+    await readRoster(coordinator, budget, contextFor, reads)
   }
   return {
     swarmTitle: reads.swarmTitle,

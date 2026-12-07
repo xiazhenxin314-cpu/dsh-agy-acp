@@ -50,14 +50,14 @@ describe('P0-07 brain boundary', () => {
     return { tmp, brainRoot, reader }
   }
 
-  it('owns only the mapped root, its live child, and its roster members', () => {
+  it('owns only the mapped root, its live child, and its roster members', async () => {
     const { brainRoot, reader } = fixture()
-    assert.equal(reader.ownsConversation('sess-a', ROOT_CONV), true)
-    assert.equal(reader.ownsConversation('sess-a', OTHER_CONV), false)
-    assert.equal(reader.ownsConversation('sess-b', ROOT_CONV), false)
-    assert.equal(reader.ownsConversation('sess-not-mapped', ROOT_CONV), false)
-    assert.equal(reader.ownsConversation('sess-a', ''), false)
-    assert.equal(reader.ownsConversation('sess-a', '../outside'), false)
+    assert.equal(await reader.ownsConversation('sess-a', ROOT_CONV), true)
+    assert.equal(await reader.ownsConversation('sess-a', OTHER_CONV), false)
+    assert.equal(await reader.ownsConversation('sess-b', ROOT_CONV), false)
+    assert.equal(await reader.ownsConversation('sess-not-mapped', ROOT_CONV), false)
+    assert.equal(await reader.ownsConversation('sess-a', ''), false)
+    assert.equal(await reader.ownsConversation('sess-a', '../outside'), false)
 
     reader.recordToolUpdate({
       dshSessionId: 'sess-a',
@@ -75,8 +75,8 @@ describe('P0-07 brain boundary', () => {
       },
       meta: { title: 'delegate', status: 'completed', kind: 'other', toolName: 'invoke_subagent' },
     } as never)
-    assert.equal(reader.ownsConversation('sess-a', CHILD_CONV), true)
-    assert.equal(reader.ownsConversation('sess-b', CHILD_CONV), false)
+    assert.equal(await reader.ownsConversation('sess-a', CHILD_CONV), true)
+    assert.equal(await reader.ownsConversation('sess-b', CHILD_CONV), false)
 
     const swarmDir = join(brainRoot, ROOT_CONV, '.system_generated', 'swarm')
     mkdirSync(swarmDir, { recursive: true })
@@ -84,11 +84,11 @@ describe('P0-07 brain boundary', () => {
       title: 'boundary swarm',
       members: { worker: { conversation_id: MEMBER_CONV } },
     }))
-    assert.equal(reader.ownsConversation('sess-a', MEMBER_CONV), true)
-    assert.equal(reader.ownsConversation('sess-b', MEMBER_CONV), false)
+    assert.equal(await reader.ownsConversation('sess-a', MEMBER_CONV), true)
+    assert.equal(await reader.ownsConversation('sess-b', MEMBER_CONV), false)
   })
 
-  it('serves confined artifacts and refuses links, svg, and escaped subtrees', () => {
+  it('serves confined artifacts and refuses links, svg, and escaped subtrees', async () => {
     const { tmp, brainRoot, reader } = fixture()
     const convDir = join(brainRoot, ROOT_CONV)
     writeFileSync(join(convDir, 'diagram.png'), PNG)
@@ -98,19 +98,19 @@ describe('P0-07 brain boundary', () => {
     writeFileSync(join(outsideDir, 'secret.png'), PNG)
     symlinkSync(join(outsideDir, 'secret.png'), join(convDir, 'escape.png'))
 
-    const ok = reader.readArtifactFile(ROOT_CONV, 'diagram.png')
+    const ok = await reader.readArtifactFile(ROOT_CONV, 'diagram.png')
     assert.ok(ok && ok !== 'forbidden')
     assert.equal(ok.mimeType, 'image/png')
-    assert.equal(reader.readArtifactFile(ROOT_CONV, 'escape.png'), 'forbidden')
-    assert.equal(reader.readArtifactFile(ROOT_CONV, 'logo.svg'), 'forbidden')
-    assert.equal(reader.readArtifactFile(ROOT_CONV, '../outside/secret.png'), 'forbidden')
-    assert.equal(reader.readArtifactFile('../bad', 'diagram.png'), 'forbidden')
-    assert.equal(reader.readArtifactFile(OTHER_CONV, 'diagram.png'), null)
+    assert.equal(await reader.readArtifactFile(ROOT_CONV, 'escape.png'), 'forbidden')
+    assert.equal(await reader.readArtifactFile(ROOT_CONV, 'logo.svg'), 'forbidden')
+    assert.equal(await reader.readArtifactFile(ROOT_CONV, '../outside/secret.png'), 'forbidden')
+    assert.equal(await reader.readArtifactFile('../bad', 'diagram.png'), 'forbidden')
+    assert.equal(await reader.readArtifactFile(OTHER_CONV, 'diagram.png'), null)
 
     const logsDir = join(convDir, '.system_generated', 'logs')
     mkdirSync(logsDir, { recursive: true })
     writeFileSync(join(logsDir, 'transcript.jsonl'), JSON.stringify({ type: 'USER_INPUT', content: 'hello' }) + '\n')
-    const entries = reader.getTranscript(ROOT_CONV)
+    const entries = await reader.getTranscript(ROOT_CONV)
     assert.equal(entries.some((e) => e.type === 'user' && e.text === 'hello'), true)
     const artifacts = entries[entries.length - 1]?.artifacts ?? []
     assert.deepEqual(artifacts.map((a) => a.name).sort(), ['diagram.png'])
@@ -122,7 +122,7 @@ describe('P0-07 brain boundary', () => {
       JSON.stringify({ type: 'USER_INPUT', content: 'leak' }) + '\n',
     )
     symlinkSync(join(outsideDir, '.system_generated'), join(brainRoot, OTHER_CONV, '.system_generated'))
-    assert.deepEqual(reader.getTranscript(OTHER_CONV), [])
+    assert.deepEqual(await reader.getTranscript(OTHER_CONV), [])
 
     // A transcript larger than the tail window is still tailed, not refused.
     const filler = Array.from({ length: 60000 }, (_, i) => JSON.stringify({ type: 'GENERIC', output: 'row' + i }))
@@ -130,29 +130,29 @@ describe('P0-07 brain boundary', () => {
       join(logsDir, 'transcript.jsonl'),
       filler.join('\n') + '\n' + JSON.stringify({ type: 'USER_INPUT', content: 'tail-visible' }) + '\n',
     )
-    assert.equal(reader.getTranscript(ROOT_CONV).some((e) => e.text === 'tail-visible'), true)
+    assert.equal((await reader.getTranscript(ROOT_CONV)).some((e) => e.text === 'tail-visible'), true)
   })
-  it('fails closed when the conversation directory is swapped after open', () => {
+  it('fails closed when the conversation directory is swapped after open', async () => {
     // Benign race fixture: rename the checked directory and put a fresh one in its place.
     const swapped = fixture()
     const convDir = join(swapped.brainRoot, ROOT_CONV)
     writeFileSync(join(convDir, 'diagram.png'), PNG)
-    const ctxBeforeSwap = openBrainConversation([swapped.brainRoot], ROOT_CONV)
+    const ctxBeforeSwap = await openBrainConversation([swapped.brainRoot], ROOT_CONV)
     assert.ok(ctxBeforeSwap)
     renameSync(convDir, join(swapped.tmp, 'moved-conv'))
     mkdirSync(convDir)
     writeFileSync(join(convDir, 'diagram.png'), Buffer.from('not the checked image'))
-    assert.equal(readConversationBytes(ctxBeforeSwap, 'diagram.png', 1024).kind, 'forbidden')
+    assert.equal((await readConversationBytes(ctxBeforeSwap, 'diagram.png', 1024)).kind, 'forbidden')
 
     // Same inode behind a fresh symlink: the path checks pass, the descriptor target does not.
     const aliased = fixture()
     const aliasedDir = join(aliased.brainRoot, ROOT_CONV)
     writeFileSync(join(aliasedDir, 'diagram.png'), PNG)
-    const ctxBeforeAlias = openBrainConversation([aliased.brainRoot], ROOT_CONV)
+    const ctxBeforeAlias = await openBrainConversation([aliased.brainRoot], ROOT_CONV)
     assert.ok(ctxBeforeAlias)
     const movedDir = join(aliased.tmp, 'aliased-conv')
     renameSync(aliasedDir, movedDir)
     symlinkSync(movedDir, aliasedDir)
-    assert.equal(readConversationBytes(ctxBeforeAlias, 'diagram.png', 1024).kind, 'forbidden')
+    assert.equal((await readConversationBytes(ctxBeforeAlias, 'diagram.png', 1024)).kind, 'forbidden')
   })
 })

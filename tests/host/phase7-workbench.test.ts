@@ -161,7 +161,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
       meta: { title: 'Delegate worker', status: 'completed', kind: 'other', toolName: 'invoke_subagent' },
     })
 
-    const snap = reader.getWorkbenchSnapshot('dsh-wb-1')
+    const snap = await reader.getWorkbenchSnapshot('dsh-wb-1')
     assert.equal(snap.mode, 'mixed')
     assert.equal(snap.swarmTitle, 'Phase 7 Swarm')
     assert.equal(snap.plan?.goal, 'Ship Phase 7 cleanly')
@@ -174,24 +174,24 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
     assert.equal(snap.subagents.length, 1)
     assert.equal(snap.subagents[0]?.artifacts?.[0]?.name, 'diagram.png')
 
-    const tr = reader.getTranscript(workerId)
+    const tr = await reader.getTranscript(workerId)
     assert.equal(tr.some((e) => e.type === 'user' && e.text === 'Please write tests'), true)
     assert.equal(tr.some((e) => e.type === 'planner' && e.thinking?.includes('Writing suite')), true)
     assert.equal(tr.some((e) => e.type === 'tool_call' && e.toolName === 'swarm_wait'), true)
     assert.equal(tr.some((e) => e.type === 'tool_result' && e.text === 'waited'), true)
 
     // Artifact resolution security tests
-    const okArtifact = reader.readArtifactFile(workerId, 'diagram.png')
+    const okArtifact = await reader.readArtifactFile(workerId, 'diagram.png')
     assert.ok(okArtifact && okArtifact !== 'forbidden')
     assert.equal(okArtifact.mimeType, 'image/png')
     assert.equal(okArtifact.filename, 'diagram.png')
 
-    assert.equal(reader.readArtifactFile(workerId, '../outside/secret.png'), 'forbidden')
-    assert.equal(reader.readArtifactFile(workerId, '%2e%2e/outside/secret.png'), 'forbidden')
-    assert.equal(reader.readArtifactFile(workerId, 'sub\\..\\secret.png'), 'forbidden')
-    assert.equal(reader.readArtifactFile(workerId, '/etc/passwd'), 'forbidden')
-    assert.equal(reader.readArtifactFile(workerId, 'escape-link.png'), 'forbidden')
-    assert.equal(reader.readArtifactFile('../bad', 'diagram.png'), 'forbidden')
+    assert.equal(await reader.readArtifactFile(workerId, '../outside/secret.png'), 'forbidden')
+    assert.equal(await reader.readArtifactFile(workerId, '%2e%2e/outside/secret.png'), 'forbidden')
+    assert.equal(await reader.readArtifactFile(workerId, 'sub\\..\\secret.png'), 'forbidden')
+    assert.equal(await reader.readArtifactFile(workerId, '/etc/passwd'), 'forbidden')
+    assert.equal(await reader.readArtifactFile(workerId, 'escape-link.png'), 'forbidden')
+    assert.equal(await reader.readArtifactFile('../bad', 'diagram.png'), 'forbidden')
 
     // HTTP routes for workbench, transcript, and artifact
     let handler: ((req: any, res: any, peer?: unknown) => Promise<void>) | undefined
@@ -279,7 +279,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
     })
     const reader = new AgyBrainReader(sessionStore, [brainRoot])
 
-    const snap = reader.getWorkbenchSnapshot('dsh-cap-1')
+    const snap = await reader.getWorkbenchSnapshot('dsh-cap-1')
     // 80 < 1000 members: one 3 s poll describes at most 64 of them and says so.
     assert.equal(snap.members.length, 64)
     assert.equal(snap.omittedMembers, 16)
@@ -307,7 +307,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
 
     const sessionStore = new AcpSessionStore({ logger: { warn() {} } } as any)
     const reader = new AgyBrainReader(sessionStore, [brainRoot])
-    const entries = reader.getTranscript(convId)
+    const entries = await reader.getTranscript(convId)
     assert.equal(entries.length, 1)
     // Transcript attachments honor the same cap as the disk scan.
     assert.equal(entries[0]?.artifacts?.length, 32)
@@ -348,7 +348,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
       lastSurfaceReplaceGeneration: 0,
     })
     const reader = new AgyBrainReader(sessionStore, [brainRoot])
-    const snap = reader.getWorkbenchSnapshot('dsh-budget-1')
+    const snap = await reader.getWorkbenchSnapshot('dsh-budget-1')
     // 12 x 256 KB exceeds the 2 MB pass budget: the snapshot says so instead of lying.
     assert.equal(snap.members.length, 12)
     assert.equal(snap.degraded, true)
@@ -400,7 +400,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
       lastSurfaceReplaceGeneration: 0,
     })
     const reader = new AgyBrainReader(sessionStore, [brainRoot])
-    const snap = reader.getWorkbenchSnapshot('dsh-boardbudget-1')
+    const snap = await reader.getWorkbenchSnapshot('dsh-boardbudget-1')
 
     // The last board row survives the bounded tail read; the torn first row does not.
     assert.equal(snap.board.length, 1)
@@ -455,9 +455,9 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
     const baseNow = realNow()
     let calls = 0
     Date.now = () => baseNow + (calls++ === 0 ? 0 : 60_000)
-    let snap: ReturnType<AgyBrainReader['getWorkbenchSnapshot']> | undefined
+    let snap: Awaited<ReturnType<AgyBrainReader['getWorkbenchSnapshot']>> | undefined
     try {
-      snap = reader.getWorkbenchSnapshot('dsh-clock-1')
+      snap = await reader.getWorkbenchSnapshot('dsh-clock-1')
     } finally {
       Date.now = realNow
     }
@@ -498,7 +498,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
       lastSurfaceReplaceGeneration: 0,
     })
     const reader = new AgyBrainReader(sessionStore, [brainRoot])
-    const snap = reader.getWorkbenchSnapshot('dsh-rank-1')
+    const snap = await reader.getWorkbenchSnapshot('dsh-rank-1')
 
     assert.equal(snap.members.length, 64)
     assert.equal(snap.omittedMembers, 17)
@@ -514,7 +514,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
     assert.equal(snap.mode, 'swarm')
   })
 
-  it('caps live subagent directory scans per snapshot and says the pass degraded', () => {
+  it('caps live subagent directory scans per snapshot and says the pass degraded', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'agy-brain-live-'))
     tempDirs.push(tmp)
 
@@ -544,7 +544,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
       })
     }
 
-    const snap = reader.getWorkbenchSnapshot('dsh-live-1')
+    const snap = await reader.getWorkbenchSnapshot('dsh-live-1')
     assert.equal(snap.subagents.length, 40)
     // 40 live conversations, at most 16 directory scans per snapshot: the other
     // 24 keep their item and are reported as a degraded pass instead of walked.
@@ -553,7 +553,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
     assert.equal(snap.mode, 'subagents')
   })
 
-  it('keeps the newest artifacts when one scan meets the 32-entry cap', () => {
+  it('keeps the newest artifacts when one scan meets the 32-entry cap', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'agy-brain-newest-'))
     tempDirs.push(tmp)
 
@@ -573,7 +573,7 @@ describe('Module 3: Subagents, Artifacts, BrainReader traversal security, and ./
     }
 
     const reader = new AgyBrainReader(new AcpSessionStore({ logger: { warn() {} } } as any), [brainRoot])
-    const artifacts = reader.getTranscript(convId)[0]?.artifacts ?? []
+    const artifacts = (await reader.getTranscript(convId))[0]?.artifacts ?? []
     assert.equal(artifacts.length, 32)
     assert.deepEqual(
       artifacts.map((item) => item.name),

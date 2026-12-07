@@ -1,5 +1,5 @@
 /** Pure filesystem, JSONL, transcript, and plan parsers for AgyBrainReader. */
-import { lstatSync, readdirSync } from 'node:fs'
+import { lstat, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, join, relative, sep } from 'node:path'
 import { API_WORKBENCH_ARTIFACT_PATH } from '../../shared/constants.js'
@@ -190,13 +190,13 @@ export function extractConvIdFromTextOrRecord(val: unknown): string | null {
 }
 
 /** Read JSON through a checked conversation context, never an independently derived path. */
-export function readConversationJson(
+export async function readConversationJson(
   ctx: BrainConversationContext | null,
   relPath: string,
   maxBytes = MAX_JSON_FILE_BYTES,
-): unknown | null {
+): Promise<unknown | null> {
   if (!ctx) return null
-  const read = readConversationBytes(ctx, relPath, maxBytes)
+  const read = await readConversationBytes(ctx, relPath, maxBytes)
   if (read.kind !== 'ok') return null
   try {
     return JSON.parse(read.buffer.toString('utf8')) as unknown
@@ -206,13 +206,13 @@ export function readConversationJson(
 }
 
 /** Read a bounded tail through a checked conversation context. */
-export function readConversationTail(
+export async function readConversationTail(
   ctx: BrainConversationContext | null,
   relPath: string,
   maxBytes: number,
-): { text: string; truncated: boolean; mtimeMs: number } | null {
+): Promise<{ text: string; truncated: boolean; mtimeMs: number } | null> {
   if (!ctx) return null
-  const read = readConversationTailBytes(ctx, relPath, maxBytes)
+  const read = await readConversationTailBytes(ctx, relPath, maxBytes)
   return read.kind === 'ok' ? { text: read.text, truncated: read.truncated, mtimeMs: read.mtimeMs } : null
 }
 
@@ -295,21 +295,21 @@ function summarizeRows(rows: readonly Record<string, unknown>[], mtimeMs: number
  * Returns null when the context is absent or the caller's snapshot budget is
  * spent, so a large roster degrades instead of reading every transcript.
  */
-export function summarizeConversationTranscript(
+export async function summarizeConversationTranscript(
   ctx: BrainConversationContext | null,
   budget?: TranscriptReadBudget,
-): {
+): Promise<{
   steps: number
   lastActivity: string | null
   error: string | null
   idle: boolean | null
   mtimeMs: number
-} | null {
+} | null> {
   if (!ctx || (budget && transcriptBudgetExhausted(budget))) return null
   const maxBytes = budget ? Math.min(MEMBER_TRANSCRIPT_BYTES, budget.remainingBytes) : MEMBER_TRANSCRIPT_BYTES
   // A budget-clipped tail would understate a member's steps: spend only full reads.
   if (maxBytes < MEMBER_TRANSCRIPT_BYTES) return null
-  const tail = readConversationTail(ctx, '.system_generated/logs/transcript.jsonl', maxBytes)
+  const tail = await readConversationTail(ctx, '.system_generated/logs/transcript.jsonl', maxBytes)
   if (budget && tail) budget.remainingBytes -= Buffer.byteLength(tail.text, 'utf8')
   return tail ? summarizeRows(parseJsonLines(tail.text), tail.mtimeMs) : EMPTY_TRANSCRIPT_SUMMARY
 }
@@ -402,31 +402,31 @@ export function parsePlanJson(raw: unknown, mtimeMs?: number): AgySwarmPlanSnaps
  * The newest artifacts win: a directory's entries are ranked by mtime before the cap
  * applies, so a busy conversation never hides the file that was just produced.
  */
-export function scanConvDirArtifacts(ctx: BrainConversationContext | null): AgyArtifactRef[] {
+export async function scanConvDirArtifacts(ctx: BrainConversationContext | null): Promise<AgyArtifactRef[]> {
   if (!ctx) return []
   const out: AgyArtifactRef[] = []
   let idx = 0
   let visited = 0
 
-  const walk = (dir: string, depth: number): void => {
+  const walk = async (dir: string, depth: number): Promise<void> => {
     if (depth > 2 || out.length >= MAX_CONV_ARTIFACTS || visited >= MAX_SCAN_ENTRIES) return
-    if (!isConversationDirIntact(ctx)) return
+    if (!(await isConversationDirIntact(ctx))) return
     let before
     try {
-      before = lstatSync(dir)
+      before = await lstat(dir)
     } catch {
       return
     }
     if (!before.isDirectory() || before.isSymbolicLink()) return
     let entries: string[]
     try {
-      entries = readdirSync(dir)
+      entries = await readdir(dir)
     } catch {
       return
     }
     let after
     try {
-      after = lstatSync(dir)
+      after = await lstat(dir)
     } catch {
       return
     }
@@ -444,7 +444,7 @@ export function scanConvDirArtifacts(ctx: BrainConversationContext | null): AgyA
       const full = join(dir, name)
       let st
       try {
-        st = lstatSync(full)
+        st = await lstat(full)
       } catch {
         continue
       }
@@ -471,9 +471,9 @@ export function scanConvDirArtifacts(ctx: BrainConversationContext | null): AgyA
         uri: toArtifactUrl(ctx.convId, relPath),
       })
     }
-    for (const sub of subdirs) walk(sub, depth + 1)
+    for (const sub of subdirs) await walk(sub, depth + 1)
   }
 
-  walk(ctx.dir, 0)
+  await walk(ctx.dir, 0)
   return out
 }

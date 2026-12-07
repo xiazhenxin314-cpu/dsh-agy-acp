@@ -6,7 +6,7 @@
  *
  * @module host/workbench/swarm-fingerprint
  */
-import { statSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgySubagentItem } from '../../shared/contracts.js'
 import type { BrainConversationContext } from './brain-path.js'
@@ -26,23 +26,23 @@ const statStamp = (st: { ino: number; size: number; mtimeMs: number }): string =
 
 const dirStamp = (st: { ino: number; mtimeMs: number }): string => `${st.ino}:${st.mtimeMs}`
 
-export function computeSwarmFingerprint(input: {
+export async function computeSwarmFingerprint(input: {
   readonly dir: string | null
   readonly acpSessionId: string | null
-  readonly liveVersion: number
+  readonly versionTag: string
   readonly rosterMemo: RosterMemo
   readonly liveSubagents: readonly AgySubagentItem[]
-  readonly openConversation: (convId: string) => BrainConversationContext | null
-  readonly readRosterIds: (coordinator: BrainConversationContext) => readonly string[]
-}): string {
-  const { dir, acpSessionId, liveVersion } = input
-  let fp = `${acpSessionId ?? ''}:${liveVersion}`
+  readonly openConversation: (convId: string) => Promise<BrainConversationContext | null>
+  readonly readRosterIds: (coordinator: BrainConversationContext) => Promise<readonly string[]>
+}): Promise<string> {
+  const { dir, acpSessionId, versionTag } = input
+  let fp = `${acpSessionId ?? ''}:${versionTag}`
   if (dir && acpSessionId) {
     const swarmDir = join(dir, '.system_generated', 'swarm')
     let membersStat = '-'
     for (const rel of ['members.json', 'plan.json', 'board.jsonl']) {
       try {
-        const stamp = statStamp(statSync(join(swarmDir, rel)))
+        const stamp = statStamp(await stat(join(swarmDir, rel)))
         fp += `|${rel}:${stamp}`
         if (rel === 'members.json') membersStat = stamp
       } catch {
@@ -52,29 +52,30 @@ export function computeSwarmFingerprint(input: {
 
     // Roster cache key: reuse the parsed member conversation ids while the
     // members.json stat string is unchanged, so a poll never re-reads the roster.
-    const rosterCtx = input.openConversation(acpSessionId)
+    const rosterCtx = await input.openConversation(acpSessionId)
     if (!rosterCtx || membersStat === '-') {
       input.rosterMemo.key = ''
       input.rosterMemo.ids = []
       fp += '|roster:-'
     } else {
       if (input.rosterMemo.key !== membersStat) {
+        const ids = [...(await input.readRosterIds(rosterCtx))].sort()
+        input.rosterMemo.ids = ids
         input.rosterMemo.key = membersStat
-        input.rosterMemo.ids = [...input.readRosterIds(rosterCtx)].sort()
       }
       fp += `|roster:${membersStat}`
 
       // Member transcripts: any append or rewrite of a member conversation's own
       // transcript changes the fingerprint even when the coordinator is silent.
       for (const convId of input.rosterMemo.ids) {
-        const ctx = input.openConversation(convId)
+        const ctx = await input.openConversation(convId)
         if (!ctx?.dir) {
           // Never stat a CWD-relative path when the conversation cannot be resolved.
           fp += `|member:${convId}:-`
           continue
         }
         try {
-          const st = statSync(join(ctx.dir, '.system_generated', 'logs', 'transcript.jsonl'))
+          const st = await stat(join(ctx.dir, '.system_generated', 'logs', 'transcript.jsonl'))
           fp += `|member:${convId}:${statStamp(st)}`
         } catch {
           fp += `|member:${convId}:-`
@@ -90,13 +91,13 @@ export function computeSwarmFingerprint(input: {
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
     .sort()
   for (const convId of liveIds) {
-    const ctx = input.openConversation(convId)
+    const ctx = await input.openConversation(convId)
     if (!ctx || !ctx.dir) {
       fp += `|live:${convId}:-`
       continue
     }
     try {
-      const st = statSync(ctx.dir)
+      const st = await stat(ctx.dir)
       fp += `|live:${convId}:${dirStamp(st)}`
     } catch {
       fp += `|live:${convId}:-`
