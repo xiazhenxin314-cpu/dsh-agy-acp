@@ -7,11 +7,11 @@ export const glyphCss = `
 @keyframes agy-glyph-converge {
   0% {
     opacity: var(--agy-glyph-op-start, .92);
-    transform: translate(var(--agy-glyph-dx, 0px), var(--agy-glyph-dy, 0px)) scale(var(--agy-glyph-scale-start, .8)) rotate(var(--agy-glyph-rot-start, 0deg));
+    transform: translate(var(--agy-glyph-dx, 0px), var(--agy-glyph-dy, 0px)) scale(var(--agy-glyph-scale-start, .92)) rotate(var(--agy-glyph-rot-start, 0deg));
   }
   72% {
     opacity: var(--agy-glyph-op-mid, 1);
-    transform: translate(0px, 0px) scale(var(--agy-glyph-scale-mid, 1.03)) rotate(0deg);
+    transform: translate(0px, 0px) scale(var(--agy-glyph-scale-mid, 1)) rotate(0deg);
   }
   100% {
     opacity: var(--agy-glyph-op-end, 0);
@@ -35,6 +35,7 @@ export const glyphCss = `
   justify-content: center;
   width: 38px;
   height: 38px;
+  flex-shrink: 0;
   border-radius: 999px;
   cursor: pointer;
   user-select: none;
@@ -46,8 +47,22 @@ export const glyphCss = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
   border-radius: 999px;
   outline: none;
+}
+
+.agy-acp-hero-particles {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 76px;
+  height: 76px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 3;
 }
 
 .agy-acp-hero-whale-wrap[role="button"] {
@@ -122,7 +137,7 @@ html:not([data-agy-theme]) .agy-acp-hero-mark-halo {
 }
 
 html[data-agy-theme]:not([data-agy-static="true"]) .agy-acp-glyph-mark:not([data-spinning="true"]) .agy-acp-glyph-endpoint.agy-acp-glyph-converging {
-  animation: agy-glyph-converge var(--agy-glyph-dur, 480ms) var(--ds-ease-in-out, cubic-bezier(.22, 1, .36, 1)) var(--agy-glyph-delay, 0ms) 1 both;
+  animation: agy-glyph-converge var(--agy-glyph-dur, 450ms) var(--ds-ease-in-out, cubic-bezier(.22, 1, .36, 1)) var(--agy-glyph-delay, 0ms) 1 both;
 }
 
 html[data-agy-theme]:not([data-agy-static="true"]) .agy-acp-glyph-mark:not([data-spinning="true"]) .agy-acp-glyph-lattice.agy-acp-glyph-converging {
@@ -168,6 +183,7 @@ html[data-agy-static="true"] .agy-acp-hero-mark-halo {
 }
 
 html[data-agy-static="true"] .agy-acp-hero-mark-halo,
+html[data-agy-static="true"] .agy-acp-hero-particles,
 html[data-agy-static="true"] .agy-acp-glyph-lattice,
 html[data-agy-static="true"] .agy-acp-glyph-glint {
   display: none !important;
@@ -192,6 +208,7 @@ html[data-agy-static="true"] .agy-acp-glyph-endpoint {
   }
 
   .agy-acp-hero-mark-halo,
+  .agy-acp-hero-particles,
   .agy-acp-glyph-lattice,
   .agy-acp-glyph-glint {
     display: none !important;

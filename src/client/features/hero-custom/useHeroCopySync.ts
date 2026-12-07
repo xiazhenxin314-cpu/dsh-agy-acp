@@ -2,9 +2,13 @@ import { useEffect, useRef, type RefObject } from 'react'
 import type { RuntimeFamily } from '../../../shared/family.js'
 
 const FADE_OUT_MS = 170
+const COLLAPSE_MS = 130
+const CARET_LINGER_MS = 140
 const FADING_CLASS = 'agy-acp-hero-copy-fading'
+const CARET_CLASS = 'agy-acp-hero-caret'
 
 interface HeroCopyTarget {
+  readonly groupEl: HTMLElement | null
   readonly titleSpan: HTMLElement
   readonly badgeSpan: HTMLElement | null
 }
@@ -51,7 +55,8 @@ function findHeroCopyAnchor(markEl: HTMLElement | null): HeroCopyAnchor | null {
       const badgeSpan = badgeCandidate && badgeCandidate !== titleSpan && badgeText && badgeText.length <= MAX_BADGE_TEXT
         ? badgeCandidate
         : null
-      return { target: { titleSpan, badgeSpan } }
+      const groupEl = (titleSpan.parentElement as HTMLElement | null) ?? (sibling as HTMLElement)
+      return { target: { groupEl, titleSpan, badgeSpan } }
     }
     branch = parent
   }
@@ -64,7 +69,19 @@ function prefersReducedMotion(): boolean {
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+function easeOutQuart(t: number): number {
+  return 1 - Math.pow(1 - t, 4)
+}
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+}
+
 function syncRoleAttribute(target: HeroCopyTarget, isAgy: boolean) {
+  if (target.groupEl?.dataset) target.groupEl.dataset.agyHeroGroup = 'true'
+  target.titleSpan.dataset.agyHeroTitle = 'true'
+  if (target.badgeSpan) target.badgeSpan.dataset.agyHeroBadge = 'true'
+
   if (isAgy) {
     target.titleSpan.dataset.agyHeroRole = 'title'
     if (target.badgeSpan) target.badgeSpan.dataset.agyHeroRole = 'badge'
@@ -74,61 +91,95 @@ function syncRoleAttribute(target: HeroCopyTarget, isAgy: boolean) {
   }
 }
 
-function syncTextElement(
+function resolveDesiredText(el: HTMLElement | null, customValue: string, isAgy: boolean) {
+  if (!el) return null
+  const nextCustom = isAgy ? customValue.trim() : ''
+  const currentText = el.textContent ?? ''
+  const appliedText = el.dataset.agyAppliedText
+  const wasApplied = el.dataset.agyCustomApplied === 'true'
+  if (!wasApplied || currentText !== appliedText) el.dataset.agyNativeText = currentText
+  const nativeText = el.dataset.agyNativeText ?? currentText
+  const wantsCustom = nextCustom.length > 0 && nextCustom !== nativeText
+  const targetText = wantsCustom ? nextCustom : nativeText
+  return { currentText, targetText, wantsCustom, wasApplied, nextCustom }
+}
+
+function commitTextState(
+  el: HTMLElement | null,
+  targetText: string,
+  wantsCustom: boolean,
+  nextCustom: string,
+) {
+  if (!el) return
+  if (el.textContent !== targetText) el.textContent = targetText
+  el.classList.remove(FADING_CLASS)
+  if (wantsCustom) {
+    el.dataset.agyCustomApplied = 'true'
+    el.dataset.agyAppliedText = nextCustom
+  } else {
+    delete el.dataset.agyCustomApplied
+    delete el.dataset.agyAppliedText
+  }
+}
+
+function canRunCenterOutLayout(titleSpan: HTMLElement): boolean {
+  return typeof requestAnimationFrame === 'function'
+    && typeof titleSpan.getBoundingClientRect === 'function'
+    && Boolean(titleSpan.style)
+    && typeof document !== 'undefined'
+    && typeof document.createElement === 'function'
+}
+
+function resetInlineMotionStyles(el: HTMLElement | null) {
+  if (!el?.style) return
+  el.style.width = ''
+  el.style.overflow = ''
+  el.style.whiteSpace = ''
+  el.style.display = ''
+  el.style.opacity = ''
+}
+
+function removeFloatingCaret(groupEl: HTMLElement | null) {
+  const existing = groupEl?.querySelector?.(`.${CARET_CLASS}`)
+  existing?.remove?.()
+}
+
+function ensureFloatingCaret(groupEl: HTMLElement | null): HTMLElement | null {
+  if (!groupEl || typeof document === 'undefined' || typeof document.createElement !== 'function') return null
+  const existing = groupEl.querySelector?.(`.${CARET_CLASS}`) as HTMLElement | null
+  if (existing) return existing
+  const caret = document.createElement('span')
+  caret.className = CARET_CLASS
+  caret.setAttribute('aria-hidden', 'true')
+  groupEl.appendChild(caret)
+  return caret
+}
+
+function syncTextFallback(
   el: HTMLElement | null,
   customValue: string,
   isAgy: boolean,
   instant: boolean,
   timers: Set<ReturnType<typeof setTimeout>>,
 ) {
-  if (!el) return
-  const nextCustom = isAgy ? customValue.trim() : ''
-  const currentText = el.textContent ?? ''
-  const appliedText = el.dataset.agyAppliedText
-  const wasApplied = el.dataset.agyCustomApplied === 'true'
-  // Only host-owned text may become the restore baseline. While our custom copy
-  // is in place the element still shows that copy, so recapturing would make the
-  // restore target our own (stale) custom text.
-  if (!wasApplied || currentText !== appliedText) el.dataset.agyNativeText = currentText
-  const nativeText = el.dataset.agyNativeText ?? currentText
-  const wantsCustom = nextCustom.length > 0 && nextCustom !== nativeText
-
+  const resolved = resolveDesiredText(el, customValue, isAgy)
+  if (!el || !resolved) return
+  const { targetText, wantsCustom, wasApplied, nextCustom } = resolved
   if (!wantsCustom && !wasApplied) return
 
-  const targetText = wantsCustom ? nextCustom : nativeText
   if (el.textContent === targetText) {
-    el.classList.remove(FADING_CLASS)
-    if (wantsCustom) {
-      el.dataset.agyCustomApplied = 'true'
-      el.dataset.agyAppliedText = nextCustom
-    } else {
-      delete el.dataset.agyCustomApplied
-      delete el.dataset.agyAppliedText
-    }
+    commitTextState(el, targetText, wantsCustom, nextCustom)
     return
   }
-
-  const commit = () => {
-    el.textContent = targetText
-    el.classList.remove(FADING_CLASS)
-    if (wantsCustom) {
-      el.dataset.agyCustomApplied = 'true'
-      el.dataset.agyAppliedText = nextCustom
-    } else {
-      delete el.dataset.agyCustomApplied
-      delete el.dataset.agyAppliedText
-    }
-  }
-
   if (instant) {
-    commit()
+    commitTextState(el, targetText, wantsCustom, nextCustom)
     return
   }
 
   el.classList.add(FADING_CLASS)
   const timer = setTimeout(() => {
     timers.delete(timer)
-    commit()
+    commitTextState(el, targetText, wantsCustom, nextCustom)
   }, FADE_OUT_MS)
   timers.add(timer)
 }
@@ -136,7 +187,10 @@ function syncTextElement(
 function restoreElement(el: HTMLElement | null) {
   if (!el) return
   el.classList.remove(FADING_CLASS)
+  resetInlineMotionStyles(el)
   delete el.dataset.agyHeroRole
+  delete el.dataset.agyHeroTitle
+  delete el.dataset.agyHeroBadge
   if (el.dataset.agyCustomApplied === 'true' && el.dataset.agyNativeText !== undefined) {
     el.textContent = el.dataset.agyNativeText
   }
@@ -150,18 +204,52 @@ export function useHeroCopySync(
   heroTitle: string,
   heroBadge: string,
   staticVisualMode: boolean,
+  themeKey?: string,
+  enabled = true,
 ) {
   const lastTargetRef = useRef<HeroCopyTarget | null>(null)
+  const prevSignatureRef = useRef<string | null>(null)
 
   useEffect(() => {
+    if (!enabled) {
+      const target = lastTargetRef.current
+      if (target?.groupEl) delete target.groupEl.dataset.agyHeroGroup
+      restoreElement(target?.titleSpan ?? null)
+      restoreElement(target?.badgeSpan ?? null)
+      lastTargetRef.current = null
+      prevSignatureRef.current = null
+      return
+    }
     let disposed = false
     const timers = new Set<ReturnType<typeof setTimeout>>()
+    const rafs = new Set<number>()
     const instant = staticVisualMode || prefersReducedMotion()
     const isAgy = family === 'agy-acp'
     const customTitle = isAgy ? heroTitle.trim() : ''
     const customBadge = isAgy ? heroBadge.trim() : ''
+    const signature = `${family}:${themeKey ?? ''}`
+    const themeSwitched = prevSignatureRef.current !== null && prevSignatureRef.current !== signature
+    prevSignatureRef.current = signature
 
-    const apply = () => {
+    const cancelPending = (cleanDom = false) => {
+      for (const timer of timers) clearTimeout(timer)
+      timers.clear()
+      for (const id of rafs) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id)
+      }
+      rafs.clear()
+      if (cleanDom) {
+        const active = lastTargetRef.current
+        if (active) {
+          resetInlineMotionStyles(active.titleSpan)
+          active.titleSpan.classList.remove(FADING_CLASS)
+          active.badgeSpan?.classList.remove(FADING_CLASS)
+          removeFloatingCaret(active.groupEl)
+        }
+      }
+    }
+
+    const apply = (animateSwitch: boolean) => {
       if (disposed) return
       const anchor = findHeroCopyAnchor(markRef.current)
       if (anchor) lastTargetRef.current = anchor.target
@@ -169,21 +257,144 @@ export function useHeroCopySync(
       const target = anchor?.target
         ?? (fallback && fallback.titleSpan.isConnected !== false ? fallback : null)
       if (!target) return
+
       syncRoleAttribute(target, isAgy)
-      syncTextElement(target.titleSpan, heroTitle, isAgy, instant, timers)
-      syncTextElement(target.badgeSpan, heroBadge, isAgy, instant, timers)
+
+      const titleRes = resolveDesiredText(target.titleSpan, heroTitle, isAgy)
+      const badgeRes = resolveDesiredText(target.badgeSpan, heroBadge, isAgy)
+      const titleChanged = Boolean(titleRes && target.titleSpan.textContent !== titleRes.targetText)
+      const badgeChanged = Boolean(badgeRes && target.badgeSpan && target.badgeSpan.textContent !== badgeRes.targetText)
+
+      if (instant) {
+        resetInlineMotionStyles(target.titleSpan)
+        removeFloatingCaret(target.groupEl)
+        if (titleRes && (titleRes.wantsCustom || titleRes.wasApplied || titleChanged)) {
+          commitTextState(target.titleSpan, titleRes.targetText, titleRes.wantsCustom, titleRes.nextCustom)
+        }
+        if (badgeRes && target.badgeSpan && (badgeRes.wantsCustom || badgeRes.wasApplied || badgeChanged)) {
+          commitTextState(target.badgeSpan, badgeRes.targetText, badgeRes.wantsCustom, badgeRes.nextCustom)
+        }
+        return
+      }
+
+      if (!canRunCenterOutLayout(target.titleSpan)) {
+        syncTextFallback(target.titleSpan, heroTitle, isAgy, false, timers)
+        syncTextFallback(target.badgeSpan, heroBadge, isAgy, false, timers)
+        return
+      }
+
+      if (!animateSwitch && !titleChanged && !badgeChanged) {
+        if (titleRes && (titleRes.wantsCustom || titleRes.wasApplied)) {
+          commitTextState(target.titleSpan, titleRes.targetText, titleRes.wantsCustom, titleRes.nextCustom)
+        }
+        if (badgeRes && target.badgeSpan && (badgeRes.wantsCustom || badgeRes.wasApplied)) {
+          commitTextState(target.badgeSpan, badgeRes.targetText, badgeRes.wantsCustom, badgeRes.nextCustom)
+        }
+        return
+      }
+
+      // Plan A: optical-centered collapse -> swap -> continuous center-out expand
+      // Caret and floating badge are out-of-flow (0px width) so zero end-of-animation jitter occurs.
+      const titleEl = target.titleSpan
+      const badgeEl = target.badgeSpan
+      cancelPending(true)
+      const startWidth = titleEl.getBoundingClientRect().width
+      const nextTitleText = titleRes?.targetText ?? (titleEl.textContent ?? '')
+      const chars = Array.from(nextTitleText)
+      const expandMs = Math.min(390, Math.max(280, chars.length * 46))
+
+      if (badgeEl) badgeEl.classList.add(FADING_CLASS)
+      const caret = ensureFloatingCaret(target.groupEl)
+
+      titleEl.style.display = 'inline-block'
+      titleEl.style.overflow = 'hidden'
+      titleEl.style.whiteSpace = 'nowrap'
+      titleEl.style.width = `${startWidth.toFixed(2)}px`
+
+      let phase: 'collapse' | 'expand' = 'collapse'
+      let targetWidth = startWidth
+      let badgeShown = false
+      let lastFrame: number | null = null
+      let elapsed = 0
+
+      const tick = (now: number) => {
+        if (disposed) return
+        // Keep the collapse/expand phases visible even after a stalled theme repaint.
+        if (lastFrame !== null) {
+          elapsed += Math.min(40, Math.max(0, now - lastFrame))
+          if (caret && elapsed <= 40) caret.dataset.active = 'true'
+        }
+        lastFrame = now
+
+        if (elapsed < COLLAPSE_MS) {
+          const p = easeInOutCubic(Math.max(0, elapsed / COLLAPSE_MS))
+          titleEl.style.width = `${Math.max(0, startWidth * (1 - p)).toFixed(2)}px`
+          titleEl.style.opacity = String((1 - p * 0.88).toFixed(3))
+          const id = requestAnimationFrame(tick)
+          rafs.add(id)
+          return
+        }
+
+        if (phase === 'collapse') {
+          phase = 'expand'
+          if (titleRes) {
+            commitTextState(titleEl, titleRes.targetText, titleRes.wantsCustom, titleRes.nextCustom)
+          }
+          if (badgeRes && badgeEl) {
+            if (badgeEl.textContent !== badgeRes.targetText) badgeEl.textContent = badgeRes.targetText
+            if (badgeRes.wantsCustom) {
+              badgeEl.dataset.agyCustomApplied = 'true'
+              badgeEl.dataset.agyAppliedText = badgeRes.nextCustom
+            } else {
+              delete badgeEl.dataset.agyCustomApplied
+              delete badgeEl.dataset.agyAppliedText
+            }
+          }
+          titleEl.style.width = 'auto'
+          targetWidth = titleEl.getBoundingClientRect().width || startWidth
+          titleEl.style.width = '0px'
+          titleEl.style.opacity = '1'
+        }
+
+        const rawT = Math.min(1, Math.max(0, (elapsed - COLLAPSE_MS) / expandMs))
+        const e = easeOutQuart(rawT)
+        titleEl.style.width = `${(targetWidth * e).toFixed(2)}px`
+
+        if (!badgeShown && rawT >= 0.78) {
+          badgeShown = true
+          badgeEl?.classList.remove(FADING_CLASS)
+        }
+
+        if (rawT < 1) {
+          const id = requestAnimationFrame(tick)
+          rafs.add(id)
+        } else {
+          resetInlineMotionStyles(titleEl)
+          badgeEl?.classList.remove(FADING_CLASS)
+          const t1 = setTimeout(() => {
+            timers.delete(t1)
+            if (disposed) return
+            if (caret) delete caret.dataset.active
+            const t2 = setTimeout(() => {
+              timers.delete(t2)
+              if (!disposed) removeFloatingCaret(target.groupEl)
+            }, 160)
+            timers.add(t2)
+          }, CARET_LINGER_MS)
+          timers.add(t1)
+        }
+      }
+
+      const id = requestAnimationFrame(tick)
+      rafs.add(id)
     }
 
-    apply()
+    apply(themeSwitched)
 
-    // The host can replace the headline spans without re-rendering this hook.
-    // Re-apply after structural/character changes, but ignore our own writes
-    // (they already match the desired custom copy) so they cannot loop.
     if ((customTitle.length === 0 && customBadge.length === 0) || typeof MutationObserver !== 'function') {
       return () => {
         disposed = true
-        for (const timer of timers) clearTimeout(timer)
-        timers.clear()
+        cancelPending(true)
       }
     }
     let scheduled = false
@@ -201,23 +412,26 @@ export function useHeroCopySync(
           || !active?.badgeSpan
           || active.badgeSpan.textContent === customBadge
         if (activeConnected && titleApplied && badgeApplied) return
-        apply()
+        apply(false)
       })
     })
-    const root = typeof document !== 'undefined' ? document.documentElement : null
-    if (root) observer.observe(root, { childList: true, subtree: true, characterData: true })
+    const scopeEl = markRef.current?.closest?.('[data-conversation-content]')
+      ?? lastTargetRef.current?.groupEl?.parentElement
+      ?? lastTargetRef.current?.groupEl
+    if (scopeEl) observer.observe(scopeEl, { childList: true, subtree: true, characterData: true })
 
     return () => {
       disposed = true
       observer.disconnect()
-      for (const timer of timers) clearTimeout(timer)
-      timers.clear()
+      cancelPending(true)
     }
-  }, [markRef, family, heroTitle, heroBadge, staticVisualMode])
+  }, [markRef, family, heroTitle, heroBadge, staticVisualMode, themeKey, enabled])
 
   useEffect(() => () => {
     const target = findHeroCopyAnchor(markRef.current)?.target ?? lastTargetRef.current
     if (!target) return
+    removeFloatingCaret(target.groupEl)
+    if (target.groupEl?.dataset) delete target.groupEl.dataset.agyHeroGroup
     restoreElement(target.titleSpan)
     restoreElement(target.badgeSpan)
   }, [markRef])

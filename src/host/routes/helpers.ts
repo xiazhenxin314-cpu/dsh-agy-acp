@@ -8,9 +8,7 @@ import {
   ACP_SESSION_MODES,
   AGY_PROVIDER_ID,
   API_PREFIX,
-  THEME_IDS,
   type AcpSessionMode,
-  type ThemePresetId,
 } from '../../shared/constants.js'
 import type {
   AgyAuthStatus,
@@ -28,8 +26,6 @@ import { getOptionalService } from '../service-lookup.js'
 import type { AgyBrainReader } from '../workbench/brain-reader.js'
 
 export const MAX_ACCOUNT_REMARK_LEN = 200
-export const MAX_HERO_TITLE_LEN = 80
-export const MAX_HERO_BADGE_LEN = 32
 /** Longest accepted engine, model, provider, or reasoning-effort token. */
 export const MAX_ENGINE_FIELD_LEN = 200
 /** Longest accepted `sessionId` value. */
@@ -99,7 +95,10 @@ export async function readJsonRecord(
   return raw
 }
 
-/** Config flags shared by the status payload and the POST /config response. */
+/**
+ * Config flags shared by the status payload and the POST /config response.
+ * Theme and Hero copy settings belong to the ./themes entry and never appear here.
+ */
 export function readSharedConfigFields(deps: ApiRouteDeps) {
   return {
     soulMemoryEnabled: deps.config.soulMemoryEnabled?.get?.() ?? true,
@@ -110,26 +109,13 @@ export function readSharedConfigFields(deps: ApiRouteDeps) {
     turboAutoApprove: deps.config.turboAutoApprove?.get?.() ?? false,
     hideHeroPresetInAgy: deps.config.hideHeroPresetInAgy?.get?.() ?? true,
     filterSidebarByEngine: deps.config.filterSidebarByEngine?.get?.() ?? false,
-    staticVisualMode: deps.config.staticVisualMode?.get?.() ?? false,
-    heroTitle: deps.config.heroTitle?.get?.() ?? '',
-    heroBadge: deps.config.heroBadge?.get?.() ?? '',
     accountRemark: deps.config.accountRemark?.get?.() ?? '',
   }
 }
 
 /** The configured snapshot every config-changing route echoes, never a fixed literal. */
 export function readConfigSnapshot(deps: ApiRouteDeps): AgyConfigSnapshot {
-  const dshTheme = deps.config.dshTheme?.get?.() ?? deps.config.activeTheme?.get?.() ?? 'dsh-native'
-  const agyTheme = deps.config.agyTheme?.get?.() ?? deps.config.agyAutoTheme?.get?.() ?? 'gemini-optical'
-  return {
-    dshTheme,
-    agyTheme,
-    activeTheme: dshTheme,
-    agyAutoLink: deps.config.agyAutoLink?.get?.() ?? true,
-    agyAutoTheme: agyTheme,
-    manualOverride: deps.config.manualOverride?.get?.() ?? false,
-    ...readSharedConfigFields(deps),
-  }
+  return readSharedConfigFields(deps)
 }
 
 export async function resolveFallbackDshSelection(ctx: Context): Promise<ModelRouteRef | null> {
@@ -217,10 +203,6 @@ export function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return val !== null && typeof val === 'object' && !Array.isArray(val)
 }
 
-export function isThemePreset(val: unknown): val is ThemePresetId {
-  return typeof val === 'string' && (THEME_IDS as readonly string[]).includes(val)
-}
-
 export function isAcpSessionMode(val: unknown): val is AcpSessionMode {
   return typeof val === 'string' && (ACP_SESSION_MODES as readonly string[]).includes(val)
 }
@@ -253,3 +235,8 @@ export function emptyWorkbenchSnapshot(sessionId: string, acpSessionId: string |
     updatedAt: Date.now(),
   }
 }
+
+/** Validators for the fields the main entry still owns. */
+export const CONFIG_ENUM_VALIDATORS = [
+  ['acpPermissionMode', isAcpSessionMode],
+] as const

@@ -7,7 +7,7 @@
  */
 export const surfaceCss = `
 /* ── Optical top-edge specular hairline & subtle conversation ambient wash (theme-gated) ── */
-html[data-agy-theme-transitioning="true"] *,
+html[data-agy-theme-transitioning="true"] *:not([data-agy-hero-badge="true"]):not(.agy-acp-hero-caret):not(.agy-acp-hero-mark-halo),
 html[data-agy-theme-transitioning="true"] *::before,
 html[data-agy-theme-transitioning="true"] *::after {
   transition-duration: 0ms !important;
@@ -79,28 +79,86 @@ html[data-agy-theme][data-agy-scheme="dark"] .agy-acp-hero-aurora {
     radial-gradient(26% 24% at 56% 58%, var(--agy-acp-ambient-2, transparent), transparent 74%);
 }
 
-html[data-agy-theme] .agy-acp-hero-frame > :not(.agy-acp-hero-aurora) {
+.agy-acp-hero-ascii {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+}
+
+html[data-agy-theme] .agy-acp-hero-frame > :not(.agy-acp-hero-aurora):not(.agy-acp-hero-ascii) {
   position: relative;
   z-index: 1;
 }
 
-/* ── Smooth cross-fade for customized Hero headline & badge (no ancestor :has()) ── */
-html[data-agy-engine] [data-agy-hero-role="title"],
-html[data-agy-engine] [data-agy-hero-role="badge"] {
-  transition:
-    opacity var(--ds-transition-duration, 180ms) var(--ds-ease-in-out, cubic-bezier(.4, 0, .2, 1)),
-    transform var(--ds-transition-duration, 180ms) var(--ds-ease-in-out, cubic-bezier(.4, 0, .2, 1));
+/* ── Plan A Optical-Centered Hero Headline, Out-of-Flow Caret & Floating Badge (0px layout shift) ── */
+[data-agy-hero-group="true"] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
 }
-.agy-acp-hero-copy-fading {
+
+[data-agy-hero-title="true"] {
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+
+[data-agy-hero-badge="true"] {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  white-space: nowrap;
+  transform: translateY(-50%) translateX(0) scale(1);
+  transition:
+    opacity 220ms cubic-bezier(.22, 1, .36, 1),
+    transform 260ms cubic-bezier(.22, 1, .36, 1);
+}
+
+[data-agy-hero-badge="true"].agy-acp-hero-copy-fading {
   opacity: 0 !important;
-  transform: translateY(3px) !important;
-  transition: opacity var(--ds-transition-duration, 170ms) var(--ds-ease-in-out, cubic-bezier(.4, 0, .2, 1)), transform var(--ds-transition-duration, 170ms) var(--ds-ease-in-out, cubic-bezier(.4, 0, .2, 1)) !important;
+  transform: translateY(-50%) translateX(-6px) scale(.9) !important;
+}
+
+.agy-acp-hero-caret {
+  position: absolute;
+  left: calc(100% + 2px);
+  top: 50%;
+  width: 2.2px;
+  height: 1.05em;
+  border-radius: 2px;
+  background: var(--agy-neon-primary, var(--dsw-alias-link, currentColor));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--agy-neon-primary, var(--dsw-alias-link, currentColor)) 80%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-50%) scaleY(.72);
+  transition:
+    opacity 150ms ease,
+    transform 180ms cubic-bezier(.22, 1, .36, 1);
+  z-index: 4;
+}
+
+.agy-acp-hero-caret[data-active="true"] {
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
+}
+
+/* ── Smooth cross-fade fallback for customized Hero headline & badge (no ancestor :has()) ── */
+html[data-agy-engine] [data-agy-hero-role="title"] {
+  transition: opacity var(--ds-transition-duration, 180ms) var(--ds-ease-in-out, cubic-bezier(.4, 0, .2, 1));
+}
+
+[data-agy-hero-title="true"].agy-acp-hero-copy-fading {
+  opacity: 0 !important;
+  transition: opacity var(--ds-transition-duration, 170ms) var(--ds-ease-in-out, cubic-bezier(.4, 0, .2, 1)) !important;
 }
 
 /* ── Theme-gated Hero display title & badge styling via explicit semantic roles ── */
 html[data-agy-theme][data-agy-engine="agy-acp"] [data-conversation-content][data-content-phase="hero"] [data-agy-hero-role="title"] {
   font-weight: 500;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.015em;
   background: var(--agy-hero-title-grad, linear-gradient(106deg, var(--dsw-alias-link) 0%, var(--agy-neon-primary, var(--dsw-alias-link)) 50%, var(--agy-neon-working, var(--dsw-alias-link)) 100%));
   -webkit-background-clip: text;
   background-clip: text;
@@ -132,7 +190,9 @@ html[data-agy-theme] :is(.agy-acp-engine-switch, .agy-acp-theme-trigger, .agy-ac
 }
 
 /* ── 0-GPU Static / Reduced Motion / High Contrast / Forced Colors ── */
-html[data-agy-static="true"] .agy-acp-hero-aurora {
+html[data-agy-static="true"] .agy-acp-hero-aurora,
+html[data-agy-static="true"] .agy-acp-hero-ascii,
+html[data-agy-static="true"] .agy-acp-hero-caret {
   display: none !important;
 }
 
@@ -142,12 +202,15 @@ html[data-agy-static="true"] [data-conversation-content][data-content-phase="her
 
 html[data-agy-static="true"] [data-agy-hero-role="title"],
 html[data-agy-static="true"] [data-agy-hero-role="badge"],
+html[data-agy-static="true"] [data-agy-hero-badge="true"],
 html[data-agy-static="true"] .agy-acp-hero-copy-fading {
   transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agy-acp-hero-aurora {
+  .agy-acp-hero-aurora,
+  .agy-acp-hero-ascii,
+  .agy-acp-hero-caret {
     display: none;
   }
   [data-conversation-content][data-content-phase="hero"] [data-agy-hero-role="title"] {
@@ -155,6 +218,7 @@ html[data-agy-static="true"] .agy-acp-hero-copy-fading {
   }
   [data-agy-hero-role="title"],
   [data-agy-hero-role="badge"],
+  [data-agy-hero-badge="true"],
   .agy-acp-hero-copy-fading {
     transition: none !important;
   }
@@ -162,6 +226,8 @@ html[data-agy-static="true"] .agy-acp-hero-copy-fading {
 
 @media (prefers-contrast: more), (forced-colors: active) {
   .agy-acp-hero-aurora,
+  .agy-acp-hero-ascii,
+  .agy-acp-hero-caret,
   html[data-agy-theme]::after {
     display: none;
   }

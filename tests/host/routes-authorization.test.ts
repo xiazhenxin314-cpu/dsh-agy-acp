@@ -12,6 +12,7 @@ import test from 'node:test'
 import { registerAgyWebRoutes } from '../../lib/host/routes/api.js'
 import { handleAgyAuthRoutes } from '../../lib/host/routes/auth-routes.js'
 import { getSessionCordisOverride } from '../../lib/host/submodules/registry.js'
+import { registerThemesActivation } from '../../lib/host/theme-state.js'
 
 type Peer = { principal?: { kind?: string } }
 
@@ -369,20 +370,103 @@ test('the engine reply passes the wiring applied verdict through only when prese
 })
 
 test('config writes echo the configured flags in the response and in status', async () => {
-  const flags = { agyAutoLink: true, manualOverride: false }
+  const flags = { turboAutoApprove: false, hideHeroPresetInAgy: true }
   const config = {
-    agyAutoLink: { get: () => flags.agyAutoLink, set: (value: boolean) => { flags.agyAutoLink = value } },
-    manualOverride: { get: () => flags.manualOverride, set: (value: boolean) => { flags.manualOverride = value } },
+    turboAutoApprove: { get: () => flags.turboAutoApprove, set: (value: boolean) => { flags.turboAutoApprove = value } },
+    hideHeroPresetInAgy: { get: () => flags.hideHeroPresetInAgy, set: (value: boolean) => { flags.hideHeroPresetInAgy = value } },
   }
   const h = register({ deps: { config } })
-  const saved = await h.invoke('POST', '/api/agy-acp/config', OWNER, { agyAutoLink: false, manualOverride: true })
+  const saved = await h.invoke('POST', '/api/agy-acp/config', OWNER, { turboAutoApprove: true, hideHeroPresetInAgy: false })
   assert.equal(saved.status, 200)
-  assert.equal(saved.json().agyAutoLink, false)
-  assert.equal(saved.json().manualOverride, true)
+  assert.equal(saved.json().turboAutoApprove, true)
+  assert.equal(saved.json().hideHeroPresetInAgy, false)
   const st = await h.invoke('GET', '/api/agy-acp/status', OWNER)
   assert.equal(st.status, 200)
-  assert.equal(st.json().themeConfig.agyAutoLink, false)
-  assert.equal(st.json().themeConfig.manualOverride, true)
+  assert.equal(st.json().turboAutoApprove, true)
+  assert.equal(st.json().hideHeroPresetInAgy, false)
+  // Theme settings are served by the theme engine entry, never from the main status.
+  assert.equal('themeConfig' in st.json(), false)
+  assert.equal('staticVisualMode' in st.json(), false)
+  assert.equal('themesEnabled' in st.json(), false)
+  h.unregister()
+})
+
+test('theme payloads on the main config entry are delegated, or refused while the engine is off', async () => {
+  const payload = { staticVisualMode: true, heroTitle: ' Studio ', heroBadge: 'PRO' }
+
+  // A disabled theme engine is an explicit refusal, never a silent main-entry write.
+  const off = register({ deps: { config: {} } })
+  const refused = await off.invoke('POST', '/api/agy-acp/config', OWNER, payload)
+  assert.equal(refused.status, 409)
+  assert.deepEqual(refused.json(), { error: 'Theme engine is disabled' })
+  off.unregister()
+
+  const snapshot = {
+    dshTheme: 'dsh-native',
+    agyTheme: 'gemini-optical',
+    activeTheme: 'dsh-native',
+    agyAutoTheme: 'gemini-optical',
+    agyAutoLink: true,
+    manualOverride: false,
+    staticVisualMode: true,
+    heroAsciiEnabled: true,
+    heroAsciiLayout: 'twins-diagonal',
+    heroAsciiColorMode: 'mono-tint',
+    heroAsciiCellSize: 10,
+    heroTitle: 'Studio',
+    heroBadge: 'PRO',
+  }
+  const forwarded: Array<Record<string, unknown>> = []
+  const release = registerThemesActivation({
+    snapshot: () => snapshot,
+    write: async (body) => {
+      forwarded.push(body)
+      return { status: 200, snapshot }
+    },
+  })
+  try {
+    const h = register({ deps: { config: {} } })
+    const saved = await h.invoke('POST', '/api/agy-acp/config', OWNER, payload)
+    assert.equal(saved.status, 200)
+    // The main entry forwards the payload untouched: the engine owns its validation.
+    assert.deepEqual(forwarded, [payload])
+    // The reply is the flat theme snapshot the engine wrote, not the main config.
+    assert.equal('enabled' in saved.json(), false)
+    assert.equal('themeConfig' in saved.json(), false)
+    assert.equal(saved.json().staticVisualMode, true)
+    assert.equal(saved.json().heroTitle, 'Studio')
+    h.unregister()
+  } finally {
+    release()
+  }
+
+  // A refusal coming back from the engine keeps its status and message.
+  const rejecting = registerThemesActivation({
+    snapshot: () => snapshot,
+    write: async () => ({ status: 400, error: 'Invalid heroAsciiCellSize' }),
+  })
+  try {
+    const h = register({ deps: { config: {} } })
+    const refusedByEngine = await h.invoke('POST', '/api/agy-acp/config', OWNER, { heroAsciiCellSize: 9 })
+    assert.equal(refusedByEngine.status, 400)
+    assert.deepEqual(refusedByEngine.json(), { error: 'Invalid heroAsciiCellSize' })
+    h.unregister()
+  } finally {
+    rejecting()
+  }
+})
+
+test('the main config entry refuses a mixed theme payload instead of writing it', async () => {
+  const flags = { turboAutoApprove: false }
+  const config = {
+    turboAutoApprove: { get: () => flags.turboAutoApprove, set: (value: boolean) => { flags.turboAutoApprove = value } },
+  }
+  const h = register({ deps: { config } })
+  const mixed = await h.invoke('POST', '/api/agy-acp/config', OWNER, { staticVisualMode: true, turboAutoApprove: true })
+  assert.equal(mixed.status, 400)
+  assert.deepEqual(mixed.json(), { error: 'Theme settings are owned by the theme engine' })
+  // Nothing of the payload reached the main entry's own setters.
+  assert.equal(flags.turboAutoApprove, false)
   h.unregister()
 })
 

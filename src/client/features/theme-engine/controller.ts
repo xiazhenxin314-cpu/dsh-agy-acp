@@ -1,8 +1,10 @@
-/** Resolves per-engine persisted themes independently and syncs color-scheme + token overrides. */
+/** Resolves per-engine persisted themes and subscribes to the `./themes` subpath plugin, which owns every UI/UX setting. */
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
-import { API_CONFIG_PATH, PLUGIN_ID, type ThemePresetId } from '../../../shared/constants.js'
-import type { AgyThemeConfigSnapshot, UpdateAgyConfigRequest } from '../../../shared/contracts.js'
+import { API_CONFIG_PATH, API_THEMES_STATUS_PATH, PLUGIN_ID, type ThemePresetId } from '../../../shared/constants.js'
+import type {
+  AgyThemesConfigSnapshot, AgyThemesStatusResponse, UpdateAgyThemesConfigRequest,
+} from '../../../shared/contracts.js'
 import type { RuntimeFamily } from '../../../shared/family.js'
 import { createState } from '../../state.js'
 import type { EngineStore } from '../engine-toggle/store.js'
@@ -10,16 +12,18 @@ import { presetTokens } from './presets.js'
 import { resolveActiveTheme } from './priority.js'
 
 interface ThemeState {
+  /** True once the `./themes` entry answers `enabled: true`; the Settings theme sub-tab and picker follow this. */
+  enabled: boolean
   available: boolean
   active: ThemePresetId
   family: RuntimeFamily
   colorScheme: 'light' | 'dark'
-  config?: AgyThemeConfigSnapshot
+  config?: AgyThemesConfigSnapshot
   saving: boolean
   saveFailed: boolean
 }
 
-type ThemePatch = Pick<UpdateAgyConfigRequest, 'dshTheme' | 'agyTheme'>
+type ThemePatch = UpdateAgyThemesConfigRequest
 
 function readAuthoritativeColorScheme(themeService: unknown): 'light' | 'dark' | undefined {
   const svc = themeService as {
@@ -46,16 +50,22 @@ function readColorScheme(themeService: unknown): 'light' | 'dark' {
   return 'light'
 }
 
-function applyOptimisticPatch(base: AgyThemeConfigSnapshot, changes: ThemePatch): AgyThemeConfigSnapshot {
+function applyOptimisticPatch(base: AgyThemesConfigSnapshot, changes: ThemePatch): AgyThemesConfigSnapshot {
   return {
     ...base,
-    ...(changes.dshTheme ? { dshTheme: changes.dshTheme, activeTheme: changes.dshTheme } : {}),
-    ...(changes.agyTheme ? { agyTheme: changes.agyTheme, agyAutoTheme: changes.agyTheme } : {}),
+    ...changes,
+    ...(changes.dshTheme ? { activeTheme: changes.dshTheme } : {}),
+    ...(changes.agyTheme ? { agyAutoTheme: changes.agyTheme } : {}),
   }
+}
+
+function hasPatch(changes: ThemePatch): boolean {
+  return Object.keys(changes).length > 0
 }
 
 export function createThemeController(ctx: Context, engine: EngineStore) {
   const state = createState<ThemeState>({
+    enabled: false,
     available: false,
     active: 'dsh-native',
     family: 'dsh',
@@ -65,33 +75,32 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
   })
   const lifetime = new AbortController()
   let installed = false
-  let lastStatusThemeConfig: AgyThemeConfigSnapshot | undefined
-  let committedConfig: AgyThemeConfigSnapshot | undefined
+  let committedConfig: AgyThemesConfigSnapshot | undefined
   let inFlightChanges: ThemePatch = {}
   let pendingChanges: ThemePatch = {}
+  let pendingWaiters: Array<(ok: boolean) => void> = []
   let flushPromise: Promise<void> | undefined
-  let requestGen = 0
+  let statusRequest: Promise<void> | undefined
 
-  function update(patch: Partial<ThemeState> = {}) {
+  function update(patch: Partial<ThemeState> & { resetConfig?: boolean } = {}) {
     const previous = state.getSnapshot()
-    const { status, family } = engine.getSnapshot()
-    if (status?.themeConfig !== undefined && status.themeConfig !== lastStatusThemeConfig) {
-      lastStatusThemeConfig = status.themeConfig
-      committedConfig = status.themeConfig
-    }
+    const { family } = engine.getSnapshot()
     const optimisticOverlay = { ...inFlightChanges, ...pendingChanges }
-    const hasOverlay = optimisticOverlay.dshTheme !== undefined || optimisticOverlay.agyTheme !== undefined
     const derivedConfig = committedConfig
-      ? (hasOverlay ? applyOptimisticPatch(committedConfig, optimisticOverlay) : committedConfig)
+      ? (hasPatch(optimisticOverlay) ? applyOptimisticPatch(committedConfig, optimisticOverlay) : committedConfig)
       : previous.config
-    const nextConfig = patch.config !== undefined ? patch.config : derivedConfig
-    const available = installed && status?.themesEnabled === true && nextConfig !== undefined
+    const nextConfig = patch.resetConfig
+      ? undefined
+      : patch.config !== undefined ? patch.config : derivedConfig
+    const enabled = patch.enabled ?? previous.enabled
+    const available = installed && enabled && nextConfig !== undefined
     const active = resolveActiveTheme(available, family === 'agy-acp', nextConfig)
     const colorScheme = patch.colorScheme ?? previous.colorScheme
     const nextSaving = patch.saving ?? previous.saving
     const nextSaveFailed = patch.saveFailed ?? previous.saveFailed
     if (
       nextConfig !== previous.config
+      || enabled !== previous.enabled
       || available !== previous.available
       || active !== previous.active
       || family !== previous.family
@@ -102,6 +111,7 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
       state.set({
         ...previous,
         ...patch,
+        enabled,
         config: nextConfig,
         available,
         active,
@@ -112,12 +122,49 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
       })
     }
   }
+  function refresh() {
+    return statusRequest ??= loadThemes().finally(() => { statusRequest = undefined })
+  }
+
+  async function loadThemes() {
+    const startConfig = committedConfig
+    try {
+      const response = await fetch(API_THEMES_STATUS_PATH, { signal: lifetime.signal, credentials: 'same-origin' })
+      if (!response.ok && response.status !== 404) return
+      const data = response.ok ? await response.json() as AgyThemesStatusResponse : undefined
+      if (lifetime.signal.aborted || flushPromise || committedConfig !== startConfig) return
+      if (data?.enabled !== true) {
+        committedConfig = undefined
+        update({ enabled: false, resetConfig: true, saving: false, saveFailed: false })
+        return
+      }
+      committedConfig = data
+      update({ enabled: true, config: data, saving: false, saveFailed: false })
+    } catch {
+      // A transient status failure does not deactivate an already running theme.
+    }
+  }
 
   ctx.effect(() => {
+    const root = typeof document === 'undefined' ? undefined : document.documentElement
+    const syncStatic = () => {
+      const { available, config } = state.getSnapshot()
+      const staticOn = available && Boolean(config?.staticVisualMode)
+      const value = String(staticOn)
+      if (root && root.getAttribute('data-agy-static') !== value) root.setAttribute('data-agy-static', value)
+    }
     const stop = engine.subscribe(() => update())
+    const stopStatic = state.subscribe(syncStatic)
+    syncStatic()
     update()
-    return () => { stop(); lifetime.abort() }
-  }, 'agy-acp: theme priority and config requests')
+    void refresh()
+    return () => {
+      stop()
+      stopStatic()
+      lifetime.abort()
+      root?.removeAttribute('data-agy-static')
+    }
+  }, 'agy-acp: theme status subscription and static flag')
 
   ctx.inject(['theme'], scope => {
     scope.effect(() => {
@@ -141,34 +188,42 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
         update({ colorScheme: scheme })
       }
 
+      const disposeLayer = () => {
+        const remove = disposeTokens
+        disposeTokens = undefined
+        applied = 'dsh-native'
+        root?.removeAttribute('data-agy-theme')
+        root?.removeAttribute('data-agy-theme-transitioning')
+        remove?.()
+      }
+
       const sync = () => {
         const { available, active, colorScheme } = state.getSnapshot()
         if (root) {
           if (available) {
-            if (root.getAttribute('data-agy-scheme') !== colorScheme) {
-              root.setAttribute('data-agy-scheme', colorScheme)
-            }
+            if (root.getAttribute('data-agy-scheme') !== colorScheme) root.setAttribute('data-agy-scheme', colorScheme)
           } else {
             root.removeAttribute('data-agy-scheme')
           }
         }
         const target: ThemePresetId = available ? active : 'dsh-native'
+        // Native/disabled themes keep zero token overrides and no transition rAF.
+        if (target === 'dsh-native') {
+          if (applied !== 'dsh-native' || disposeTokens !== undefined) disposeLayer()
+          return
+        }
         if (applied === target) return
         const remove = disposeTokens
         applied = target
         root?.setAttribute('data-agy-theme-transitioning', 'true')
         try {
-          disposeTokens = target === 'dsh-native' ? undefined : themeSvc.overrideTokens(PLUGIN_ID, presetTokens[target])
-          if (target === 'dsh-native') root?.removeAttribute('data-agy-theme')
-          else root?.setAttribute('data-agy-theme', target)
+          disposeTokens = themeSvc.overrideTokens(PLUGIN_ID, presetTokens[target])
+          root?.setAttribute('data-agy-theme', target)
         } finally {
           remove?.()
           const clearTransition = () => root?.removeAttribute('data-agy-theme-transitioning')
-          if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(clearTransition)
-          } else {
-            clearTransition()
-          }
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(clearTransition)
+          else clearTransition()
         }
       }
 
@@ -193,10 +248,9 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
         media?.removeEventListener?.('change', onMediaChange)
         disposeTokens?.()
         disposeTokens = undefined
-        if (applied !== 'dsh-native' && root?.getAttribute('data-agy-theme') === applied) {
-          root.removeAttribute('data-agy-theme')
-        }
         applied = 'dsh-native'
+        root?.removeAttribute('data-agy-theme')
+        root?.removeAttribute('data-agy-theme-transitioning')
         root?.removeAttribute('data-agy-scheme')
         installed = false
         update()
@@ -205,65 +259,76 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
   })
 
   async function flushQueue() {
-    while (!lifetime.signal.aborted && (pendingChanges.dshTheme !== undefined || pendingChanges.agyTheme !== undefined)) {
+    while (!lifetime.signal.aborted && hasPatch(pendingChanges)) {
       const batch = pendingChanges
+      const batchWaiters = pendingWaiters
       pendingChanges = {}
+      pendingWaiters = []
       inFlightChanges = batch
-      const batchGen = requestGen
       try {
         const response = await fetch(API_CONFIG_PATH, {
           method: 'POST', credentials: 'same-origin', signal: lifetime.signal,
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(batch),
         })
-        if (!response.ok) throw new Error(`AGY config HTTP ${response.status}`)
-        const saved = await response.json() as AgyThemeConfigSnapshot
+        if (!response.ok) throw new Error(`AGY themes config HTTP ${response.status}`)
+        const saved = await response.json() as Partial<AgyThemesConfigSnapshot>
         inFlightChanges = {}
-        if (lifetime.signal.aborted) return
-        committedConfig = saved
-        lastStatusThemeConfig = saved
-        ;(engine as { patchThemeConfig?: (cfg: AgyThemeConfigSnapshot) => void }).patchThemeConfig?.(saved)
-        const hasPending = pendingChanges.dshTheme !== undefined || pendingChanges.agyTheme !== undefined
-        if (!hasPending && batchGen === requestGen) {
-          update({ config: saved, saving: false, saveFailed: false })
+        if (lifetime.signal.aborted) {
+          for (const resolve of batchWaiters) resolve(false)
+          return
         }
+        const base = committedConfig ?? state.getSnapshot().config
+        const merged = { ...(base ?? ({} as AgyThemesConfigSnapshot)), ...saved } as AgyThemesConfigSnapshot
+        committedConfig = merged
+        const hasPending = hasPatch(pendingChanges)
+        if (!hasPending) update({ config: merged, saving: false, saveFailed: false })
+        for (const resolve of batchWaiters) resolve(true)
       } catch {
         inFlightChanges = {}
-        if (lifetime.signal.aborted) return
-        const hasPending = pendingChanges.dshTheme !== undefined || pendingChanges.agyTheme !== undefined
-        if (!hasPending && batchGen === requestGen) {
-          update({ config: committedConfig, saving: false, saveFailed: true })
+        if (lifetime.signal.aborted) {
+          for (const resolve of batchWaiters) resolve(false)
+          return
         }
+        const hasPending = hasPatch(pendingChanges)
+        if (!hasPending) update({ config: committedConfig, saving: false, saveFailed: true })
+        for (const resolve of batchWaiters) resolve(false)
       }
     }
+    for (const resolve of pendingWaiters) resolve(false)
+    pendingWaiters = []
+    if (!lifetime.signal.aborted && state.getSnapshot().saving) update({ saving: false })
   }
 
-  function persist(changes: ThemePatch) {
+  function persist(changes: ThemePatch): Promise<boolean> {
     const { config, available } = state.getSnapshot()
-    if (!config || !available || lifetime.signal.aborted) return Promise.resolve()
+    if (!config || !available || lifetime.signal.aborted) return Promise.resolve(false)
     committedConfig = committedConfig ?? config
-    requestGen += 1
     pendingChanges = { ...pendingChanges, ...changes }
+    // A flush claims its batch synchronously, so register the receipt first.
+    const receipt = new Promise<boolean>(resolve => { pendingWaiters.push(resolve) })
     const optimistic = applyOptimisticPatch(committedConfig, { ...inFlightChanges, ...pendingChanges })
     update({ config: optimistic, saving: true, saveFailed: false })
-    if (!flushPromise) {
-      flushPromise = flushQueue().finally(() => { flushPromise = undefined })
-    }
-    return flushPromise
+    if (!flushPromise) flushPromise = flushQueue().finally(() => { flushPromise = undefined })
+    return receipt
   }
 
   return {
     getSnapshot: state.getSnapshot,
     subscribe: state.subscribe,
-    /** Persist theme for whichever engine family is currently active. */
+    /** Re-read the `./themes` status endpoint once; callers mount-time refresh without polling. */
+    refresh,
+    /** Persist one visual/Hero setting optimized for the active engine family. */
     choose: (preset: ThemePresetId) => {
       const { family } = state.getSnapshot()
       return persist(family === 'agy-acp' ? { agyTheme: preset } : { dshTheme: preset })
     },
-    /** Explicitly persist theme for either DSH or AGY (used in Settings). */
+    /** Explicitly persist a theme for either DSH or AGY (used in Settings). */
     chooseFor: (family: RuntimeFamily, preset: ThemePresetId) =>
       persist(family === 'agy-acp' ? { agyTheme: preset } : { dshTheme: preset }),
     /** Restore both engine themes to defaults (dsh-native / gemini-optical). */
     resetDefaults: () => persist({ dshTheme: 'dsh-native', agyTheme: 'gemini-optical' }),
+    /** Persist any `./themes`-owned setting (Hero copy, ASCII backdrop, 0-GPU static mode). */
+    updateConfig: (changes: ThemePatch) => persist(changes),
   }
 }
 

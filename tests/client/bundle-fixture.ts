@@ -12,8 +12,6 @@ export const status = {
   availableAgyModels: [{ id: 'gemini', name: 'Gemini', contextWindow: 1_000_000, efforts: [] }],
   defaultAgySelection: { provider: 'agy-acp', model: 'gemini' },
   defaultDshSelection: { provider: 'deepseek', model: 'dsh-default' },
-  themesEnabled: true,
-  themeConfig: { dshTheme: 'dsh-native', agyTheme: 'gemini-optical', activeTheme: 'dsh-native', agyAutoLink: true, agyAutoTheme: 'gemini-optical', manualOverride: false },
   strictSingleModelLock: false,
   soulMemoryEnabled: true,
   cordisDefaultEnabled: false,
@@ -46,6 +44,28 @@ export const status = {
     cordisPluginEnabled: true,
     presentPluginEnabled: true,
   },
+}
+
+/** Flat `GET /api/agy-acp-themes/status` fixture owned by the `./themes` subpath plugin. */
+export const themesStatus = {
+  enabled: true,
+  dshTheme: 'dsh-native' as const,
+  agyTheme: 'gemini-optical' as const,
+  activeTheme: 'dsh-native' as const,
+  agyAutoLink: true,
+  agyAutoTheme: 'gemini-optical' as const,
+  manualOverride: false,
+  staticVisualMode: false,
+  heroAsciiEnabled: true,
+  heroAsciiLayout: 'twins-diagonal' as const,
+  heroAsciiColorMode: 'mono-tint' as const,
+  heroAsciiCellSize: 10 as const,
+  heroTitle: '',
+  heroBadge: '',
+}
+
+export function createThemesStatus(overrides: Partial<typeof themesStatus> = {}) {
+  return { ...themesStatus, ...overrides }
 }
 
 type FetchMock = (

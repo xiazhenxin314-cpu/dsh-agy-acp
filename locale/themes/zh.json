@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Antigravity ACP 主题引擎",
-    "description": "启停 @xiaoxia/dsh-agy-acp 内置的多风格前端主题（Gemini Optical、Prism Titanium、Editorial Warm）及 AGY 自动联动换肤。"
+    "description": "独立持有 Antigravity ACP 的全部界面设置：多风格主题（Gemini Optical、Prism Titanium、Editorial Warm）、0-GPU 静态模式、Gemini ASCII 星场与 Hero 标题/徽标，统一由 /api/agy-acp-themes 读写。"
   }
 }

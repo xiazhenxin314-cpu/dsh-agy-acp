@@ -3,13 +3,15 @@ import { readFile } from 'node:fs/promises'
 import { setImmediate as drain } from 'node:timers/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { createFixture, createNavigation, findAllElements, findElement, status } from './bundle-fixture.ts'
+import { createFixture, createNavigation, createThemesStatus, findAllElements, findElement, status } from './bundle-fixture.ts'
 
 const code = await readFile(new URL('../../lib/client.js', import.meta.url), 'utf8')
 const ALLOWED = new Set(['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis'])
 
 function loadClient(globals: object = {}) {
   const declarations: { id: string; factory: (load: (id: string) => unknown) => unknown }[] = []
+  const stateSlots: unknown[] = []
+  let cursor = 0
   runInNewContext(code, {
     AbortController,
     setInterval,
@@ -27,7 +29,13 @@ function loadClient(globals: object = {}) {
     assert.ok(ALLOWED.has(id), `Unexpected runtime require: ${id}`)
     if (id === 'react') return {
       useSyncExternalStore: (_: unknown, get: () => unknown) => get(),
-      useState: <T,>(init: T) => [init, () => {}] as const,
+      useState: <T,>(init: T | (() => T)) => {
+        const idx = cursor++
+        if (!(idx in stateSlots)) stateSlots[idx] = typeof init === 'function' ? (init as () => T)() : init
+        return [stateSlots[idx] as T, (next: T | ((prev: T) => T)) => {
+          stateSlots[idx] = typeof next === 'function' ? (next as (prev: T) => T)(stateSlots[idx] as T) : next
+        }] as const
+      },
       useRef: <T,>(init: T) => ({ current: init }),
       useId: () => 'test-id',
       useMemo: <T,>(fn: () => T) => fn(),
@@ -37,7 +45,7 @@ function loadClient(globals: object = {}) {
     return {}
   }) as { apply: (context: unknown) => void; inject: string[] }
   assert.equal(typeof client.apply, 'function')
-  return client
+  return { ...client, render: (fn: () => unknown) => { cursor = 0; return fn() } }
 }
 
 test('the built client factory loads without the DOM or any DSH runtime import', () => {
@@ -56,7 +64,6 @@ test('a partial profile registers only the supported slots and releases all effe
     'conversation.input.left',
     'conversation.input.overlay',
     'conversation.input.right',
-    'settings.general.group.display.item',
     'settings.section',
     'settings.section.icon',
     'sidebar.session.action',
@@ -144,29 +151,39 @@ for (const { locked, main, expectedCalls, expectedSessionEngine } of [
 
 test('a manual native choice removes the hybrid override immediately and rolls back on POST failure', async () => {
   const layers = new Set<object>()
+  const themes = createThemesStatus({ dshTheme: 'editorial-warm', activeTheme: 'editorial-warm' })
   const fixture = createFixture({ theme: { overrideTokens: (_: string, tokens: object) => {
     layers.add(tokens)
     return () => { layers.delete(tokens) }
-  } } }, { ...status, themeConfig: { ...status.themeConfig, dshTheme: 'editorial-warm', activeTheme: 'editorial-warm' } })
-  loadClient(fixture.globals).apply(fixture.context)
+  } } }, status, async path => {
+    if (path === '/api/agy-acp/status') return { ok: true, status: 200, json: async () => status }
+    if (path === '/api/agy-acp-themes/status') return { ok: true, status: 200, json: async () => themes }
+    return { ok: false, status: 500, json: async () => ({}) }
+  })
+  const client = loadClient(fixture.globals)
+  client.apply(fixture.context)
   await drain()
   const root = fixture.rootAttributes
   assert.equal(root.get('data-agy-theme'), 'editorial-warm')
   assert.equal(layers.size, 1)
-  const settings = [...fixture.registrations].find(record => record.options.name === 'settings.general.group.display.item')
-  const picker = findElement(settings?.render({ t: (key: string) => key }), element => element.type === 'select')
+  const settings = [...fixture.registrations].find(record => record.options.name === 'settings.section' && record.options.id === 'agy-acp')
+  const renderTree = () => client.render(() => settings?.render({ close: () => {}, t: (key: string) => key }))
+  const themeTab = findElement(renderTree(), element => element.type === 'button' && element.props.id === 'agy-acp-tab-theme')
+  assert.ok(themeTab)
+  if (typeof themeTab.props.onClick === 'function') themeTab.props.onClick()
+  const picker = findElement(renderTree(), element => element.type === 'select' && element.props['aria-label'] === 'theme.dshSkin')
   const change = picker?.props.onChange
   assert.equal(typeof change, 'function')
   if (typeof change === 'function') change({ target: { value: 'dsh-native' } })
   assert.equal(root.has('data-agy-theme'), false)
   assert.equal(layers.size, 0)
-  assert.equal(fixture.requests[1].path, '/api/agy-acp/config')
-  assert.deepEqual(JSON.parse(fixture.requests[1].body ?? ''), { dshTheme: 'dsh-native' })
+  assert.equal(fixture.requests[2].path, '/api/agy-acp/config')
+  assert.deepEqual(JSON.parse(fixture.requests[2].body ?? ''), { dshTheme: 'dsh-native' })
   await drain()
   assert.equal(root.get('data-agy-theme'), 'editorial-warm')
   assert.equal(layers.size, 1)
   fixture.stop()
-  assert.equal(fixture.requests[1].signal.aborted, true)
+  assert.equal(fixture.requests[2].signal.aborted, true)
   assert.equal(layers.size, 0)
   assert.equal(root.has('data-agy-theme'), false)
 })
@@ -197,9 +214,9 @@ test('a blank switch refreshes the AGY catalog if startup discovery had not comp
   assert.deepEqual(structuredClone(calls), [])
   // pre-flight catalog refresh, the transition, then the authoritative snapshot replace
   assert.deepEqual(fixture.requests.map(request => request.path), [
-    '/api/agy-acp/status', '/api/agy-acp/status', '/api/agy-acp/session-engine', '/api/agy-acp/status',
+    '/api/agy-acp/status', '/api/agy-acp-themes/status', '/api/agy-acp/status', '/api/agy-acp/session-engine', '/api/agy-acp/status',
   ])
-  assert.deepEqual(JSON.parse(fixture.requests[2].body ?? '{}'), {
+  assert.deepEqual(JSON.parse(fixture.requests[3].body ?? '{}'), {
     sessionId: 'source',
     engine: 'agy-acp',
     provider: 'agy-acp',
@@ -210,7 +227,12 @@ test('a blank switch refreshes the AGY catalog if startup discovery had not comp
 test('an overlapping main-view retain does not flash the native theme during navigation', async t => {
   const { list, services, sourceProjection } = createNavigation(true)
   sourceProjection.set({ locked: true, family: 'agy-acp', cordisEnabled: false })
-  const fixture = createFixture({ ...services, theme: { overrideTokens: () => () => {} } })
+  const themes = createThemesStatus({ agyTheme: 'gemini-optical', agyAutoTheme: 'gemini-optical' })
+  const fixture = createFixture({ ...services, theme: { overrideTokens: () => () => {} } }, status, async path => path === '/api/agy-acp/status'
+    ? { ok: true, status: 200, json: async () => status }
+    : path === '/api/agy-acp-themes/status'
+      ? { ok: true, status: 200, json: async () => themes }
+      : { ok: false, status: 404, json: async () => ({}) })
   t.after(fixture.stop)
   loadClient(fixture.globals).apply(fixture.context)
   await drain()
