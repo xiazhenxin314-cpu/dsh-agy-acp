@@ -2,6 +2,12 @@
 
 All notable changes to `@xiaoxia/dsh-agy-acp` are documented in this file.
 
+## [Unreleased] — Freeze recovery and new-session engine
+
+- **Hero freeze:** Prevent the copy observer from restarting its own in-flight animation and starving the event loop. Coalesce host rewrites during expansion and flush them on completion even if the caret disappeared; cancel and unmount still restore native copy.
+- **New Session:** Carry AGY onto an unassigned blank opened from AGY, including delayed projection/status, without overwriting explicit engine choices or posting a reverse DSH switch for an already-AGY route. The decision lives in a small helper; the existing store stays within its 500-line budget.
+- **Regression:** Add 5 real React/DOM lifecycle cases with child-process hang deadlines and 13 source-level engine-state cases; preserve existing assertions. All 412 tests pass without skips, alongside typecheck, invariants and build. Isolated real AGY/New Session and guarded GPU resume/0-GPU cleanup pass; live deployment remains separate.
+
 ## [Unreleased] — Hero and theme engine
 
 - **Theme ownership:** Settings → Antigravity has Main and Theme tabs. The theme engine owns skins, Gemini_ASCII, Hero text and static visuals; the account and engine controls remain in Main. The Theme tab and its visual effects are unavailable when the theme component is off.
