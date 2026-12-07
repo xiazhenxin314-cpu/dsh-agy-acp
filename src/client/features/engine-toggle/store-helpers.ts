@@ -35,6 +35,7 @@ export interface EngineSnapshot {
   sessionCordis?: { readonly sessionId: SessionId; readonly enabled: boolean }
   cordisSaving: boolean
   cordisError: boolean
+  handoff?: boolean
   configSaving: boolean
   configError: boolean
   agySessionIds: ReadonlySet<string>
@@ -43,6 +44,23 @@ export interface EngineSnapshot {
   telemetryPluginEnabled: boolean
   swarmPluginEnabled: boolean
   forwardWorkspaceInstructions: boolean
+}
+
+/** A fresh snapshot; the session-bound fields stay empty until a binding lands. */
+export function createInitialEngineSnapshot(): EngineSnapshot {
+  return {
+    family: 'dsh',
+    switching: false,
+    cordisSaving: false,
+    cordisError: false,
+    configSaving: false,
+    configError: false,
+    agySessionIds: new Set<string>(),
+    imageGenPluginEnabled: false,
+    telemetryPluginEnabled: false,
+    swarmPluginEnabled: false,
+    forwardWorkspaceInstructions: false,
+  }
 }
 
 export interface OptimisticSessionEngine {
@@ -105,11 +123,7 @@ export function mergeConfigIntoStatus(
 
 export function safeDirectoryFor(models: Context['modelDirectories'] | undefined, sessionId: SessionId) {
   if (!models) return undefined
-  try {
-    return models.directoryFor(sessionId)
-  } catch {
-    return undefined
-  }
+  try { return models.directoryFor(sessionId) } catch { return undefined }
 }
 
 export function selectionFor(
@@ -455,6 +469,7 @@ export function buildSessionSyncPatch(params: {
     sessionId: SessionId
     runtime: AgyRuntimeProjectionView | undefined
     family: RuntimeFamily
+    handoff?: boolean
     optimistic: OptimisticSessionView | undefined
     sessionCordis?: { readonly sessionId: SessionId; readonly enabled: boolean }
     cordisSaving?: boolean
@@ -463,6 +478,7 @@ export function buildSessionSyncPatch(params: {
     sessionId: params.sessionId,
     runtime,
     family: resolved.family,
+    handoff: false,
     optimistic: pending
       ? {
           sessionId: pending.sessionId,

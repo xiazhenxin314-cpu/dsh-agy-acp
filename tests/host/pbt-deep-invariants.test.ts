@@ -152,6 +152,32 @@ describe('PBT: Deep Invariants (Engine Projection, WorkbenchSnapshotCache, Promp
       const projB = foldProjection(events)
       assert.deepEqual(projA, projB, `trial ${trial}: projection reducer must be deterministic`)
 
+      // A real request/header is executed evidence: it must always keep the log
+      // readable and decide the family, even when a pending hint says otherwise.
+      const headers = events.filter((event) => event.type === 'request/header')
+      const lastHeader = headers.at(-1)
+      if (lastHeader !== undefined) {
+        const config = (lastHeader.data as { header: { config: { provider: string } } }).header.config
+        const factFamily = familyOfProvider(config.provider)
+        assert.equal(
+          historyA.kind,
+          'compatible',
+          `trial ${trial}: an executed header must never invalidate the log for events=${JSON.stringify(events)}`,
+        )
+        assert.equal(
+          historyA.state?.family,
+          factFamily,
+          `trial ${trial}: executed fact must outrank pending intent for events=${JSON.stringify(events)}`,
+        )
+        assert.equal(historyA.state?.turnStarted, true, `trial ${trial}: an executed header starts the turn`)
+        assert.equal(
+          projA.view.family,
+          factFamily,
+          `trial ${trial}: projection must converge on the executed fact for events=${JSON.stringify(events)}`,
+        )
+        assert.equal(projA.view.locked, true, `trial ${trial}: an executed header locks the projection`)
+      }
+
       // No cross-family pollution on any stream (even invalid ones).
       if (projA.view.family !== null && projA.view.lockedProvider !== null) {
         assert.equal(

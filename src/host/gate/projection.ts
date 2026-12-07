@@ -67,8 +67,10 @@ export function createAgyRuntimeProjectionDefinition(
 ): Required<ProjectionDefinition<typeof AGY_PROJECTION_KEY, AgyRuntimeProjectionState>> {
   return {
     key: AGY_PROJECTION_KEY,
-    // Replay checkpoints made before cross-family selections were rejected.
-    stateVersion: 6,
+    // Replay checkpoints made before executed request headers outranked a
+    // pending engine intent; bumping the version forces every old checkpoint to
+    // replay and self-heal instead of resuming the stale family.
+    stateVersion: 7,
     stateSchema,
     init: (header?: { readonly id?: unknown }) => ({
       ...(header?.id !== undefined ? { sessionId: String(header.id) } : {}),
@@ -107,6 +109,9 @@ export function createAgyRuntimeProjectionDefinition(
         if (state.family !== null && state.family !== selectionFamily) return state
         const effort = normalizeEffort(event.data.reasoningEffort)
         if (state.locked) {
+          // A selection cannot establish a family once a turn started; only the
+          // executed request/header may do that.
+          if (state.family === null) return state
           if (state.family !== null && state.lockedModel !== null) return state
           return {
             ...state,
@@ -167,23 +172,21 @@ export function createAgyRuntimeProjectionDefinition(
         const model = typeof cfg.model === 'string' ? cfg.model.trim() : ''
         if (!provider || !model) return state
         const cfgFamily = familyOfProvider(provider)
-        const existingFamily = state.family ?? (state.pendingProvider ? familyOfProvider(state.pendingProvider) : null)
-        if (existingFamily !== null && existingFamily !== cfgFamily) return state
-        if (state.locked && state.family !== null && state.lockedProvider !== null && state.lockedModel !== null) {
-          return state
-        }
         const cfgEffort = normalizeEffort(cfg.reasoningEffort)
+        // Executed evidence outranks a pending intent and a merely started turn:
+        // always converge on the header, even when the family differs. A choice
+        // that never ran must never survive the turn it lost.
         return {
           ...state,
           locked: true,
           turnStarted: true,
-          family: state.family ?? cfgFamily,
-          lockedProvider: state.lockedProvider ?? provider,
-          lockedModel: state.lockedModel ?? model,
-          lockedReasoningEffort: state.lockedReasoningEffort ?? cfgEffort ?? state.pendingReasoningEffort ?? null,
-          pendingProvider: state.lockedProvider ?? provider,
-          pendingModel: state.lockedModel ?? model,
-          pendingReasoningEffort: state.lockedReasoningEffort ?? cfgEffort ?? state.pendingReasoningEffort ?? null,
+          family: cfgFamily,
+          lockedProvider: provider,
+          lockedModel: model,
+          lockedReasoningEffort: cfgEffort,
+          pendingProvider: provider,
+          pendingModel: model,
+          pendingReasoningEffort: cfgEffort,
         }
       }
 

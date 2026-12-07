@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineDomain, domainTable, type Domain, type KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { z as zod } from 'zod'
 import type { Session } from '@deepseek-ai/dsh-session'
+import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import {
   classifyEngineHistory,
   engineStateSchema,
@@ -141,13 +142,21 @@ export class AcpSessionStore {
 
   stateOf(session: Session): EngineState {
     const table = this.requireEngineTable()
-    // The durable row is the engine authority. A log hint only fills a session
-    // that never committed a row, so a damaged hint cannot close an openable one.
+    // A committed row is final. A pending (`turnStarted: false`) row is only a
+    // desire: once the log proves a turn started — above all when it names the
+    // engine that actually ran in a request/header — the log wins and the stale
+    // desire stops describing the session.
     const durable = table.get(session.id)
-    if (durable) return durable
+    if (durable?.turnStarted) return durable
     const history = this.engineHistory(session)
-    if (history.kind !== 'compatible') throw new IncompatibleEngineHistory('Session has incompatible engine history.')
-    return history.state ?? { family: 'dsh', turnStarted: false }
+    if (history.kind !== 'compatible') {
+      // A row always beats a log the reader refuses; otherwise the log refuses.
+      if (durable) return durable
+      throw new IncompatibleEngineHistory('Session has incompatible engine history.')
+    }
+    const derived = history.state
+    if (derived?.turnStarted) return derived
+    return durable ?? derived ?? { family: 'dsh', turnStarted: false }
   }
 
   private engineHistory(session: Session): EngineHistory {
@@ -173,7 +182,17 @@ export class AcpSessionStore {
   async hydrateEngine(session: Session): Promise<void> {
     const state = this.stateOf(session)
     const table = this.requireEngineTable()
-    if (!table.get(session.id) && (state.turnStarted || state.family === 'agy-acp')) await table.put(session.id, state)
+    const durable = table.get(session.id)
+    // Only executed (or started) state becomes durable authority. A pending
+    // choice stays in the log and still routes the blank's next turn, but it
+    // can never be resurrected as "this session is AGY" after the plugin was
+    // removed and reinstalled while a DSH turn ran.
+    if (!durable) {
+      if (state.turnStarted) await table.put(session.id, engineStateSchema.parse(state))
+      return
+    }
+    // Repair a stale pending row in place with the evidence that superseded it.
+    if (!durable.turnStarted && state.turnStarted) await table.put(session.id, engineStateSchema.parse(state))
   }
 
   async saveEngine(session: Session, state: EngineState): Promise<void> {
@@ -208,7 +227,29 @@ export class AcpSessionStore {
 
   listAgyEngineIds(): string[] {
     if (!this.engineReady) return []
-    return [...this.requireEngineTable().entries()].filter(([, state]) => state.family === 'agy-acp').map(([id]) => id)
+    // Pending rows are advertised only after their own log vouches for AGY.
+    // Otherwise a row left behind by an uninstalled plugin would resurface the
+    // very engine the session stopped running.
+    let live: Map<string, Session> | undefined
+    try {
+      const agents = getOptionalService<{ list(): Array<{ id: unknown; session: Session }> }>(this.ctx, 'agents')
+      live = new Map((agents?.list() ?? []).map((agent) => [String(agent.id), agent.session]))
+    } catch {
+      live = undefined
+    }
+    return [...this.requireEngineTable().entries()].filter(([id, state]) => {
+      if (state.family !== AGY_PROVIDER_ID) return false
+      if (state.turnStarted) return true
+      const session = live?.get(id)
+      if (!session) return false
+      try { return this.stateOf(session).family === AGY_PROVIDER_ID } catch { return false }
+    }).map(([id]) => id)
+  }
+
+  /** Drop an engine row; the log becomes the only remaining evidence. */
+  async deleteEngine(id: string): Promise<void> {
+    if (!this.engineTable || this.closed) throw new EngineStoreUnavailable('Engine state is not ready.')
+    await this.engineTable.delete(id)
   }
 
   isChanging(id: string): boolean { return this.changing.has(id) }

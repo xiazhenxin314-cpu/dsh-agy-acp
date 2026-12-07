@@ -426,3 +426,51 @@ test('AgyModelPicker closes open menu and resets search query when switching bet
   assert.equal(reopenedSearch.value, '', 'search query is reset after session switch')
   assert.equal(container.querySelectorAll('button[data-model-id]').length, FULL_CATALOG.length)
 })
+
+/**
+ * Real counterexample: during a main-view handoff the stock model seat was
+ * still visible while this picker mounted from the raw projection, so both
+ * selectors shared the composer. The picker must follow the very same session
+ * view the badge and the shared engine attribute use.
+ */
+test('AgyModelPicker follows the unified session view instead of a raw AGY projection', async (t) => {
+  const dom = createDomEnv()
+  t.after(dom.cleanup)
+  const { AgyModelPicker } = loadClientModule<{ AgyModelPicker: React.FC<Record<string, unknown>> }>(
+    'src/client/features/model-selector/AgyModelPicker.tsx',
+  )
+
+  const snap: Record<string, unknown> = {
+    sessionId: 'other-session',
+    family: 'agy-acp',
+    agySessionIds: new Set<string>(),
+    sessionList: {
+      byId: {
+        s1: {
+          id: 's1',
+          blank: false,
+          projectionValues: {
+            agyAcpRuntime: {
+              locked: true, family: 'dsh', lockedProvider: 'ocx-codex', lockedModel: 'gpt-6.2-sol',
+              strictSingleModelLock: false, cordisEnabled: false,
+            },
+          },
+        },
+      },
+    },
+    status: { ...status, availableAgyModels: FULL_CATALOG },
+  }
+  const engine = { subscribe: () => () => {}, getSnapshot: () => snap }
+  const runtime = {
+    locked: true, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini-4-hydrogen',
+    strictSingleModelLock: false, cordisEnabled: false,
+  }
+  const { container } = dom.mount(React.createElement(AgyModelPicker, {
+    sessionId: 's1', engine, runtime, t: (k: string) => k,
+  }))
+  assert.equal(
+    container.querySelector('.agy-acp-model-picker'),
+    null,
+    'a DSH session must not mount the AGY picker beside the stock DSH model seat',
+  )
+})

@@ -137,12 +137,17 @@ function createEngineFixture(options: FixtureOptions = {}) {
     return { ok: false, status: 404, json: async () => ({}) }
   })
   globalThis.fetch = fixture.globals.fetch as unknown as typeof fetch
+  const priorDocument = (globalThis as Record<string, unknown>).document
+  ;(globalThis as Record<string, unknown>).document = (fixture.globals as { document: unknown }).document
   const engine = createEngineStore(fixture.context)
   const posts = () => fixture.requests.filter((request) => request.path === '/api/agy-acp/session-engine')
   return {
     fixture, engine, list, sourceProjection, blankProjection, posts,
     releaseStatus: () => releaseStatus?.(),
-    restore: () => { globalThis.fetch = ORIGINAL_FETCH },
+    restore: () => {
+      globalThis.fetch = ORIGINAL_FETCH
+      ;(globalThis as Record<string, unknown>).document = priorDocument
+    },
     ready: async () => { await drain(); await drain() },
     navigate: async () => { list.set(snapshot(blankId, sourceId, blankId)); await drain(); await drain() },
   }
@@ -605,4 +610,26 @@ test('awaitSessionReady holds through deferred blank carry and in-flight /sessio
   await waiting
   assert.equal(ready, true)
   assert.equal(h.engine.viewOf('blank-old').family, 'agy-acp')
+})
+
+test('a main-view handoff resets the shared engine attribute instead of leaking the last family', async (t) => {
+  const h = createEngineFixture()
+  t.after(() => { h.fixture.stop(); h.restore() })
+  await h.ready()
+  assert.equal(h.engine.getSnapshot().family, 'agy-acp', 'precondition: the bound session runs AGY')
+  assert.equal(h.fixture.rootAttributes.get('data-agy-engine'), 'agy-acp')
+
+  // Navigation holds the old and the new main-view retain at once: the store is
+  // between sessions and must not keep painting the composer for the old one.
+  h.list.set({
+    byId: {
+      'agy-old': { id: 'agy-old', blank: false, retainedBy: { mainView: 1 } },
+      'blank-old': { id: 'blank-old', blank: true, retainedBy: { mainView: 1 } },
+    },
+  })
+  await h.ready()
+
+  assert.equal(h.engine.getSnapshot().family, 'dsh')
+  assert.equal(h.engine.getSnapshot().sessionId, undefined)
+  assert.equal(h.fixture.rootAttributes.get('data-agy-engine'), 'dsh')
 })

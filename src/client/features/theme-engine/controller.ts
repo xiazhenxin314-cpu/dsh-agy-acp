@@ -84,7 +84,9 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
 
   function update(patch: Partial<ThemeState> & { resetConfig?: boolean } = {}) {
     const previous = state.getSnapshot()
-    const { family } = engine.getSnapshot()
+    const snapshot = engine.getSnapshot()
+    // A main-view handoff has no session: hold the theme instead of flashing native.
+    const family = snapshot.handoff ? previous.family : snapshot.family
     const optimisticOverlay = { ...inFlightChanges, ...pendingChanges }
     const derivedConfig = committedConfig
       ? (hasPatch(optimisticOverlay) ? applyOptimisticPatch(committedConfig, optimisticOverlay) : committedConfig)

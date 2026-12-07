@@ -42,16 +42,23 @@ export function publishEngineHint(session: Session, value: EngineState): void {
 }
 
 /**
- * Fold engine hints into one view of the session. Only the legacy required
- * session event refuses the log; an ignorable hint the owner cannot read
- * degrades to "no hint" so a damaged record never closes the session itself.
+ * Fold engine events into one view of the session.
+ *
+ * Evidence is ranked, never "last record wins": an executed `request/header`
+ * outranks a started turn, which outranks an unexecuted engine choice. A
+ * pending `turnStarted: false` hint (or a durable row built from one) is a
+ * desire, so it must never outvote a real turn that ran on the other engine.
+ * Only the legacy required session event refuses the log; an ignorable hint the
+ * owner cannot read degrades to "no hint" so a damaged record never closes the
+ * session itself.
  */
 export function classifyEngineHistory(
   events: Iterable<EngineEvent>,
   warn?: (message: string) => void,
 ): EngineHistory {
-  let state: EngineState | undefined
-  let hasEngineHint = false
+  let fact: EngineState | undefined
+  let hint: EngineState | undefined
+  let selection: EngineState | undefined
   let turnStarted = false
   for (const event of events) {
     if (event.type === AGY_ENGINE_EVENT_TYPE || event.type === ENGINE_RECORD) {
@@ -67,30 +74,36 @@ export function classifyEngineHistory(
         warn?.(`dsh-agy-acp: ignored an unreadable engine hint (${event.type})`)
         continue
       }
-      if (state && (state.turnStarted || turnStarted) && state.family !== next.family) return { kind: 'invalid-engine-history' }
-      hasEngineHint = true
+      // A choice recorded after execution cannot rewrite the engine that ran.
+      if (fact && fact.family !== next.family) continue
+      // Once a turn started, a new choice may update the model but never the
+      // family the turn was admitted under (a hint or a selection fixed it).
+      const admittedFamily = hint?.family ?? selection?.family
+      if (!fact && turnStarted && admittedFamily && admittedFamily !== next.family) continue
+      hint = next
       turnStarted = turnStarted || next.turnStarted
-      state = { ...next, turnStarted }
     } else if (event.type === 'turn/start') {
       turnStarted = true
-      if (state) state = { ...state, turnStarted: true }
     } else if (event.type === 'model/selection' || event.type === 'request/header') {
       const data = event.type === 'model/selection' ? event.data
         : (event.data as { header?: { config?: unknown } } | null)?.header?.config
-      const selection = selectionSchema.safeParse(data)
-      if (!selection.success) continue // current-format payload validity belongs to DSH
-      const family = familyOfProvider(selection.data.provider)
-      if (state && state.family !== family) {
-        if (event.type === 'request/header') return { kind: 'invalid-engine-history' }
-        // Legacy sessions recorded only selections: the last pre-turn choice wins.
-        // Once a readable engine hint or a turn exists, a selector cannot change its family.
-        if (hasEngineHint || turnStarted) continue
+      const choice = selectionSchema.safeParse(data)
+      if (!choice.success) continue // current-format payload validity belongs to DSH
+      const family = familyOfProvider(choice.data.provider)
+      if (event.type === 'request/header') {
+        fact = { ...choice.data, family, turnStarted: true }
+        continue
       }
-      if (state?.turnStarted && state.model && event.type === 'model/selection') continue
-      turnStarted = turnStarted || event.type === 'request/header'
-      state = { ...selection.data, family, turnStarted }
+      // Legacy sessions recorded only selections: the last pre-turn choice wins.
+      // An explicit engine choice, a started turn, or an executed header all
+      // outrank a selector, so it cannot change a family they established.
+      if (fact || hint || turnStarted) continue
+      selection = { ...choice.data, family, turnStarted: false }
     }
   }
-  if (!state && turnStarted) state = { family: 'dsh', turnStarted: true }
-  return state ? { kind: 'compatible', state } : { kind: 'compatible' }
+  const state = fact ?? hint ?? selection
+  if (!state) return turnStarted
+    ? { kind: 'compatible', state: { family: 'dsh', turnStarted: true } }
+    : { kind: 'compatible' }
+  return { kind: 'compatible', state: { ...state, turnStarted: turnStarted || state.turnStarted } }
 }

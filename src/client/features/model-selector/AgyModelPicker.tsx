@@ -70,7 +70,9 @@ export function AgyModelPicker({
   const [, setSlotVersion] = useState(0)
 
   const session = engineSessionView(view, sessionId)
-  const family = session.bound || session.optimistic ? session.family : runtime?.family ?? session.family
+  // One scope for the picker, the stock-seat hiding attribute and the badges:
+  // a second raw projection here could mount AGY beside a DSH model seat.
+  const family = session.family
   const isAgy = family === AGY_PROVIDER_ID
   const lockedDisabled = session.bound
     ? session.strict

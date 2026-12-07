@@ -593,7 +593,7 @@ describe('subpath plugins, live scoped tool bridging, and present deliverables',
     assert.equal(postOpt.json.cordisEnabled, false)
 
     const projDef = createAgyRuntimeProjectionDefinition(() => false, () => config.cordisDefaultEnabled.get())
-    assert.equal(projDef.stateVersion, 6)
+    assert.equal(projDef.stateVersion, 7)
     const projState = projDef.init({ id: 'sess-opt-1' } as any, 0)
     assert.equal(projDef.wire.view(projState).cordisEnabled, false)
 

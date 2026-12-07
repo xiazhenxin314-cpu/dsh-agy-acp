@@ -8,6 +8,8 @@ import {
   ENGINE_RECORD,
   publishEngineHint,
 } from '../../lib/host/gate/engine-state.js'
+import { createAgyRuntimeProjectionDefinition } from '../../lib/host/gate/projection.js'
+import { familyOfProvider } from '../../lib/shared/family.js'
 
 /** A real DomainFacility store; warnings are captured for the degradation tests. */
 async function openStore(warnings: string[] = []): Promise<AcpSessionStore> {
@@ -220,5 +222,108 @@ test('AcpSessionStore.init preserves pre-init in-memory session mappings instead
   await store.init()
   try {
     assert.deepEqual(store.get('pre-init-session'), preInitRecord)
+  } finally { await store.close() }
+})
+
+/**
+ * Real counterexample from session-87bf521c / 02811b9d: a blank session was
+ * switched to AGY (pending hint), the plugin was then uninstalled, and the turn
+ * that actually ran was native DSH. A pending intent may never outrank the
+ * executed request/header.
+ */
+test('an executed DSH request/header outranks a pending AGY intent in classifier and projection', () => {
+  const events = [
+    {
+      type: ENGINE_RECORD,
+      ignorable: true as const,
+      data: { family: 'agy-acp', turnStarted: false, provider: 'agy-acp', model: 'gemini-4-hydrogen', reasoningEffort: 'high' },
+    },
+    { type: 'turn/start', data: { turn: 1 } },
+    {
+      type: 'request/header',
+      data: { header: { config: { provider: 'ocx-codex', model: 'gpt-6.2-sol', reasoningEffort: 'high' } } },
+    },
+  ]
+  const history = classifyEngineHistory(events)
+  assert.equal(history.kind, 'compatible', 'a pending intent contradicted by a real header is not invalid history')
+  assert.deepEqual(history.state, {
+    family: 'dsh',
+    turnStarted: true,
+    provider: 'ocx-codex',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: 'high',
+  })
+
+  const def = createAgyRuntimeProjectionDefinition(() => false, () => false)
+  let state = def.init({ id: 'session-pending-vs-fact' })
+  for (const event of events) state = def.apply(state, event as never)
+  const view = def.wire.view(state)
+  assert.equal(view.family, 'dsh')
+  assert.equal(view.locked, true)
+  assert.equal(familyOfProvider(view.lockedProvider ?? undefined), 'dsh')
+  assert.equal(view.lockedModel, 'gpt-6.2-sol')
+})
+
+test('hydrateEngine does not promote a pending AGY intent into a durable row', async () => {
+  const store = await openStore()
+  try {
+    const session = Session.create(SessionId('engine-pending-hydrate'))
+    publishEngineHint(session, {
+      family: 'agy-acp', turnStarted: false, provider: 'agy-acp', model: 'gemini-4-hydrogen',
+    })
+    assert.equal(store.stateOf(session).family, 'agy-acp', 'the pre-turn choice is still visible to routing')
+    await store.hydrateEngine(session)
+    assert.equal(store.readEngine(session.id), undefined, 'an unexecuted choice must not become the durable authority')
+  } finally { await store.close() }
+})
+
+test('stateOf reconciles a stale pending AGY row against an executed DSH turn', async () => {
+  const store = await openStore()
+  try {
+    const session = Session.create(SessionId('engine-stale-pending'))
+    await store.saveEngine(session, {
+      family: 'agy-acp', turnStarted: false, provider: 'agy-acp', model: 'gemini-4-hydrogen',
+    })
+    session.append('turn/start', { turn: 1 } as never)
+    session.append('request/header', {
+      header: { config: { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' } },
+    } as never)
+    const executed = {
+      family: 'dsh',
+      turnStarted: true,
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      reasoningEffort: 'high',
+    }
+    assert.deepEqual(store.stateOf(session), executed, 'the executed turn outranks the stale pending row')
+    await store.hydrateEngine(session)
+    assert.deepEqual(store.readEngine(session.id), executed, 'the stale pending row is repaired in place')
+  } finally { await store.close() }
+})
+
+test('a verified blank AGY session keeps its pre-turn choice without a durable row', async () => {
+  const store = await openStore()
+  try {
+    const session = Session.create(SessionId('engine-blank-agy'))
+    publishEngineHint(session, {
+      family: 'agy-acp', turnStarted: false, provider: 'agy-acp', model: 'gemini-4-hydrogen',
+    })
+    await store.hydrateEngine(session)
+    assert.equal(store.readEngine(session.id), undefined)
+    assert.equal(store.stateOf(session).family, 'agy-acp', 'refresh must still route the blank session to AGY')
+    assert.equal(store.stateOf(session).turnStarted, false)
+  } finally { await store.close() }
+})
+
+test('listAgyEngineIds advertises committed AGY rows, not unverified pending ones', async () => {
+  const store = await openStore()
+  try {
+    await store.saveEngine(Session.create(SessionId('agy-committed')), {
+      family: 'agy-acp', turnStarted: true, provider: 'agy-acp', model: 'gemini-4-hydrogen',
+    })
+    await store.saveEngine(Session.create(SessionId('agy-pending')), {
+      family: 'agy-acp', turnStarted: false, provider: 'agy-acp', model: 'gemini-4-hydrogen',
+    })
+    assert.deepEqual(store.listAgyEngineIds(), ['agy-committed'])
   } finally { await store.close() }
 })

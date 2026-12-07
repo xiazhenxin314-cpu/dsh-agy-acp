@@ -15,30 +15,20 @@ import { createMutationQueue } from './mutation-queue.js'
 import { mainSessionId, mainSessionRetention, type projectedFamily } from './session.js'
 import {
   applySelectionToStatus, buildRollbackPatch, buildSessionSyncPatch, clearDocumentRootAttributes,
+  createInitialEngineSnapshot,
   fetchCordisOption, fetchStatusPayload, mergeConfigIntoStatus, postConfigBatch, postCordisOption,
   postSessionEngine, reconcileOptimisticAfterReply, resolveLockedTargetSession, safeDirectoryFor,
   selectionFor, statusFlags, syncDocumentRootAttributes, withDefaultAgySelection,
   type EngineSnapshot, type OptimisticSessionEngine, type OverlaySnapshot, type SessionEngineReply,
 } from './store-helpers.js'
+import { handoffResetPatch } from './handoff.js'
 import { engineSessionView } from './view.js'
 import { createBlankEngineCarry, type BlankEngineCarry } from './blank-engine-carry.js'
 import { createStorePromptGate } from './prompt-gate.js'
 export type { EngineSnapshot }
 
 export function createEngineStore(ctx: Context) {
-  const state = createState<EngineSnapshot>({
-    family: 'dsh',
-    switching: false,
-    cordisSaving: false,
-    cordisError: false,
-    configSaving: false,
-    configError: false,
-    agySessionIds: new Set<string>(),
-    imageGenPluginEnabled: false,
-    telemetryPluginEnabled: false,
-    swarmPluginEnabled: false,
-    forwardWorkspaceInstructions: false,
-  })
+  const state = createState<EngineSnapshot>(createInitialEngineSnapshot())
   const lifetime = new AbortController()
   let sessions: Context['sessions'] | undefined
   let models: Context['modelDirectories'] | undefined
@@ -231,7 +221,7 @@ export function createEngineStore(ctx: Context) {
       )
       let unwatch: (() => void) | undefined
       let unwatchDir: (() => void) | undefined
-      let binding: ReturnType<typeof service.binding>
+      let binding: ReturnType<typeof service.binding> | undefined
       let syncCurrent: (() => void) | undefined
       const clearDir = () => {
         unwatchDir?.()
@@ -242,7 +232,13 @@ export function createEngineStore(ctx: Context) {
         patch({ sessionList: list })
         const id = mainSessionRetention(list)
         // Hold the current theme until uiWorkspace releases the old main-view retain.
-        if (id === null) { carry.clear(); return }
+        // Between two sessions nothing owns the composer chrome, so the previous
+        // session's family must not keep hiding or showing the next one's seat.
+        if (id === null) {
+          carry.clear(); unwatch?.(); unwatch = undefined; clearDir(); binding = undefined
+          syncCurrent = undefined; rawProjectionSnapshot = undefined; optimisticSession = undefined
+          patch(handoffResetPatch()); return
+        }
         const next = id ? service.binding(id) : undefined
         if (binding === next) return
         unwatch?.()
@@ -252,7 +248,7 @@ export function createEngineStore(ctx: Context) {
         if (!next) {
           rawProjectionSnapshot = undefined
           optimisticSession = undefined
-          patch({ sessionId: undefined, runtime: undefined, family: 'dsh', optimistic: undefined, sessionCordis: undefined, cordisSaving: false, cordisError: false })
+          patch({ ...handoffResetPatch(), handoff: false })
           return
         }
         carry.remember(state.getSnapshot(), next.sessionId, list.byId[next.sessionId]?.blank === true, switchesInFlight.size)
