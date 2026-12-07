@@ -14,6 +14,8 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 export interface MutationQueue {
   run<T>(sessionId: SessionId, task: () => Promise<T>): Promise<T>
+  isPending(sessionId: SessionId): boolean
+  waitFor(sessionId: SessionId): Promise<void>
 }
 
 export function createMutationQueue(): MutationQueue {
@@ -28,5 +30,7 @@ export function createMutationQueue(): MutationQueue {
       void settled.then(() => { if (lanes.get(key) === settled) lanes.delete(key) })
       return next
     },
+    isPending: (sessionId) => lanes.has(String(sessionId)),
+    waitFor: (sessionId) => lanes.get(String(sessionId)) ?? Promise.resolve(),
   }
 }

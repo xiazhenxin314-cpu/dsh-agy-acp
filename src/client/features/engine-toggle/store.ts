@@ -21,7 +21,8 @@ import {
   type EngineSnapshot, type OptimisticSessionEngine, type OverlaySnapshot, type SessionEngineReply,
 } from './store-helpers.js'
 import { engineSessionView } from './view.js'
-import { createBlankEngineCarry } from './blank-engine-carry.js'
+import { createBlankEngineCarry, type BlankEngineCarry } from './blank-engine-carry.js'
+import { createStorePromptGate } from './prompt-gate.js'
 export type { EngineSnapshot }
 
 export function createEngineStore(ctx: Context) {
@@ -48,6 +49,8 @@ export function createEngineStore(ctx: Context) {
   let optimisticSession: OptimisticSessionEngine | undefined
   // One POST at a time per session: switchEngine and selectAgyModel share it.
   const mutations = createMutationQueue()
+  let activeCarry: BlankEngineCarry | undefined
+  const promptGate = createStorePromptGate(() => activeCarry, mutations, lifetime.signal)
   // One in-flight switch per session: a second click is a no-op, never a mirrored POST.
   const switchesInFlight = new Set<SessionId>()
   let committedStatus: AgyStatusResponse | undefined
@@ -221,9 +224,10 @@ export function createEngineStore(ctx: Context) {
   ctx.inject(['sessions'], scope => {
     scope.effect(() => {
       const service = sessions = scope.sessions
-      const carry = createBlankEngineCarry(
+      const carry = activeCarry = createBlankEngineCarry(
         (sessionId) => switchEngine(sessionId).catch(() => {}),
         () => { rebindDirectory?.() },
+        promptGate.notify,
       )
       let unwatch: (() => void) | undefined
       let unwatchDir: (() => void) | undefined
@@ -305,7 +309,7 @@ export function createEngineStore(ctx: Context) {
         clearDir()
         rebindDirectory = undefined
         sessions = undefined
-        carry.dispose()
+        if (activeCarry === carry) activeCarry = undefined; carry.dispose()
         patch({ sessionList: undefined, sessionId: undefined, runtime: undefined, family: 'dsh', optimistic: undefined, sessionCordis: undefined, cordisSaving: false, cordisError: false })
       }
     }, 'agy-acp: main Session projection')
@@ -488,7 +492,7 @@ export function createEngineStore(ctx: Context) {
   return {
     getSnapshot: state.getSnapshot, subscribe: state.subscribe,
     viewOf: (sessionId?: SessionId) => engineSessionView(state.getSnapshot(), sessionId),
-    refreshStatus, patchAuthStatus, fetchSessionCordis, updateSessionCordis, updateConfig, switchEngine, selectAgyModel,
+    refreshStatus, patchAuthStatus, fetchSessionCordis, updateSessionCordis, updateConfig, switchEngine, selectAgyModel, awaitSessionReady: promptGate.awaitSessionReady,
   }
 }
 

@@ -18,7 +18,12 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
   const wrappedPrompt: SessionController['prompt'] = async function (this: SessionController, request, signal) {
     signal.throwIfAborted()
     if (uninstalled) return prompt.call(this, request, signal)
-    if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
+    if (store.isChanging(request.sessionId)) {
+      await store.waitForPendingChange?.(request.sessionId, signal)
+      signal?.throwIfAborted?.()
+      if (uninstalled) return prompt.call(this, request, signal)
+      if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
+    }
     const result = await this.resolveAgent(request.sessionId)
     if (uninstalled) return prompt.call(this, request, signal)
     if ('error' in result) throw result.error
@@ -26,7 +31,12 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
     signal.throwIfAborted()
     if (uninstalled) return prompt.call(this, request, signal)
     driver.watchAgent(result.agent)
-    if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
+    if (store.isChanging(request.sessionId)) {
+      await store.waitForPendingChange?.(request.sessionId, signal)
+      signal?.throwIfAborted?.()
+      if (uninstalled) return prompt.call(this, request, signal)
+      if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
+    }
     if (driver.isAgySession(result.agent)) return driver.admitPrompt(result.agent, request, signal, this.ctx.invocation)
     const currentModel = result.agent.model?.current?.()
     if (currentModel?.provider === AGY_PROVIDER_ID) {

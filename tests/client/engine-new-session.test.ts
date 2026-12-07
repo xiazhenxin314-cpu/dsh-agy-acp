@@ -55,6 +55,7 @@ const { createEngineStore } = loadModule('src/client/features/engine-toggle/stor
     selectAgyModel: (sessionId: string, model: string, reasoningEffort?: string) => Promise<boolean>
     patchAuthStatus: (authStatus: Record<string, unknown>) => void
     refreshStatus: () => Promise<unknown>
+    awaitSessionReady: (sessionId: string, signal?: AbortSignal) => Promise<void>
   }
 }
 
@@ -575,4 +576,33 @@ test('rapid consecutive blank sessions preserve AGY carry while first blank carr
   const posts = fixture.requests.filter((r) => r.path === '/api/agy-acp/session-engine')
   assert.deepEqual(posts.map((p) => JSON.parse(p.body ?? '{}').sessionId), ['blank-1', 'blank-2'])
   assert.equal(engine.viewOf('blank-2').family, 'agy-acp')
+})
+test('awaitSessionReady holds through deferred blank carry and in-flight /session-engine POST', async (t) => {
+  let releasePost: (() => void) | undefined
+  const postGate = new Promise<void>((resolve) => { releasePost = resolve })
+  const h = createEngineFixture({
+    blankProjection: undefined,
+    engineReply: async () => {
+      await postGate
+      return { ok: true, status: 200, json: async () => ({ ok: true, model: 'gemini' }) }
+    },
+  })
+  t.after(() => { releasePost?.(); h.fixture.stop(); h.restore() })
+  await h.ready()
+  await h.navigate()
+
+  let ready = false
+  const waiting = h.engine.awaitSessionReady('blank-old').then(() => { ready = true })
+  await drain()
+  assert.equal(ready, false, 'waits while blank carry is undecided')
+
+  h.blankProjection.set(FREE_RUNTIME)
+  await drain(); await drain()
+  assert.equal(h.posts().length, 1)
+  assert.equal(ready, false, 'continues waiting while carry POST /session-engine is in flight')
+
+  releasePost?.()
+  await waiting
+  assert.equal(ready, true)
+  assert.equal(h.engine.viewOf('blank-old').family, 'agy-acp')
 })

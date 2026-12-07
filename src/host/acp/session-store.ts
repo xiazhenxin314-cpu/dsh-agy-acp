@@ -213,6 +213,54 @@ export class AcpSessionStore {
 
   isChanging(id: string): boolean { return this.changing.has(id) }
 
+  async waitForPendingChange(id: string, signal?: AbortSignal, timeoutMs = 4000): Promise<boolean> {
+    if (!this.changing.has(id)) return true
+    signal?.throwIfAborted()
+    const waitMs = Math.max(0, timeoutMs)
+    const deadline = Date.now() + waitMs
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
+    let timedOut = false
+    const timerPromise = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        resolve('timeout')
+      }, waitMs)
+    })
+    const abortPromise = signal
+      ? new Promise<never>((_, reject) => {
+        onAbort = () => {
+          try { signal.throwIfAborted() } catch (error) { reject(error) }
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      })
+      : undefined
+    try {
+      while (this.changing.has(id)) {
+        signal?.throwIfAborted()
+        if (timedOut || Date.now() >= deadline) break
+        const lane = this.lanes.get(id)
+        if (!lane) {
+          await Promise.resolve()
+          if (!this.changing.has(id)) break
+          const racers: Promise<unknown>[] = [timerPromise]
+          if (abortPromise) racers.push(abortPromise)
+          await Promise.race(racers)
+          break
+        }
+        const racers: Promise<unknown>[] = [lane, timerPromise]
+        if (abortPromise) racers.push(abortPromise)
+        const winner = await Promise.race(racers)
+        if (winner === 'timeout') break
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+    }
+    signal?.throwIfAborted()
+    return !this.changing.has(id)
+  }
+
   mutateEngine<T>(id: string, operation: () => Promise<T>): Promise<T> {
     if (this.changing.has(id)) return Promise.reject(new IncompatibleEngineHistory('Engine change already in progress.'))
     this.changing.add(id)

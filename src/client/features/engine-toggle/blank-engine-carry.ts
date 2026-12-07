@@ -37,6 +37,8 @@ export interface BlankEngineCarry {
     inFlight: number,
     nextFamily: RuntimeFamily,
   ): void
+  /** True while this session has an undecided or in-flight engine carry. */
+  isPending(sessionId: SessionId): boolean
   /** Teardown: a disposed carry never fires. */
   dispose(): void
 }
@@ -44,26 +46,32 @@ export interface BlankEngineCarry {
 export function createBlankEngineCarry(
   run: (sessionId: SessionId) => Promise<void> | void,
   onSettled?: () => void,
+  onStateChange?: () => void,
 ): BlankEngineCarry {
   let pending: SessionId | undefined
   const attempted = new Set<SessionId>()
   const activeCarries = new Set<SessionId>()
   let disposed = false
+  const setPending = (next: SessionId | undefined) => {
+    if (pending === next) return
+    pending = next
+    onStateChange?.()
+  }
   return {
-    clear() { pending = undefined },
+    clear() { setPending(undefined) },
     remember(before, nextSessionId, blank, inFlight) {
       if (disposed || !blank || before.sessionId === nextSessionId) {
-        pending = undefined
+        setPending(undefined)
         return
       }
       const fromCarry = before.sessionId !== undefined
         && (pending === before.sessionId || activeCarries.has(before.sessionId))
       const fromAgy = before.family === AGY_PROVIDER_ID && !before.switching && inFlight === 0
-      pending = fromCarry || fromAgy ? nextSessionId : undefined
+      setPending(fromCarry || fromAgy ? nextSessionId : undefined)
     },
     decide(sessionId, runtime, snapshot, inFlight, nextFamily) {
       if (disposed || pending !== sessionId) return
-      const drop = () => { pending = undefined }
+      const drop = () => { setPending(undefined) }
       // A carry already in flight will wake us once it settles; only drop for non-carry switches.
       if (snapshot.switching || inFlight > 0) {
         if (activeCarries.size > 0) return
@@ -81,8 +89,10 @@ export function createBlankEngineCarry(
       pending = undefined
       attempted.add(sessionId)
       activeCarries.add(sessionId)
+      onStateChange?.()
       const finish = () => {
         activeCarries.delete(sessionId)
+        onStateChange?.()
         if (!disposed && pending !== undefined) onSettled?.()
       }
       let result: Promise<void> | void
@@ -94,6 +104,14 @@ export function createBlankEngineCarry(
       }
       Promise.resolve(result).then(finish, finish)
     },
-    dispose() { disposed = true; pending = undefined; activeCarries.clear() },
+    isPending(sessionId) {
+      return pending === sessionId || activeCarries.has(sessionId)
+    },
+    dispose() {
+      disposed = true
+      pending = undefined
+      activeCarries.clear()
+      onStateChange?.()
+    },
   }
 }

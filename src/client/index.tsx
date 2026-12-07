@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import { installClientPromptGate } from './features/engine-toggle/prompt-gate.js'
 import { createEngineStore } from './features/engine-toggle/store.js'
 import { createAuthStore } from './features/settings-panel/auth-store.js'
 import { createThemeController } from './features/theme-engine/controller.js'
@@ -20,6 +21,7 @@ export function apply(ctx: Context): void {
   installMessages(ctx)
   ctx.effect(mountClientStyles, 'agy-acp: client stylesheet')
   const engine = createEngineStore(ctx)
+  installClientPromptGate(ctx, engine.awaitSessionReady)
   const themes = createThemeController(ctx, engine)
   const auth = createAuthStore(ctx, engine)
   registerSidebarSlot(ctx, engine, themes)
