@@ -22,7 +22,7 @@ export const themeCss = `
   box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
 }
 .agy-acp-theme-swatch[data-theme="gemini-optical"] { background: linear-gradient(135deg, #2b68ec, #008da6); }
-.agy-acp-theme-swatch[data-theme="prism-titanium"] { background: linear-gradient(135deg, #566781, #90a6be); }
+.agy-acp-theme-swatch[data-theme="prism-titanium"] { background: linear-gradient(135deg, #4d2f70, #c88b00); }
 .agy-acp-theme-swatch[data-theme="editorial-warm"] { background: linear-gradient(135deg, #a53f20, #c97a3e); }
 .agy-acp-theme-trigger .agy-acp-theme-swatch:not([data-theme="dsh-native"]) {
   background: linear-gradient(135deg, var(--agy-swatch-start, var(--dsw-alias-label-tertiary)), var(--agy-swatch-end, var(--dsw-alias-label-secondary)));
@@ -106,7 +106,7 @@ html[data-agy-static="true"] .agy-acp-theme-option { transition: none; }
   background: linear-gradient(110deg, #1d4ed8 0%, #3186ff 38%, #7c3aed 72%, #db2777 100%);
 }
 .agy-acp-theme-preview-bar[data-theme="prism-titanium"] {
-  background: linear-gradient(110deg, #1e293b 0%, #475569 40%, #38bdf8 76%, #818cf8 100%);
+  background: linear-gradient(110deg, #4d2f70 0%, #94a3b8 52%, #c88b00 100%);
 }
 .agy-acp-theme-preview-bar[data-theme="editorial-warm"] {
   background: linear-gradient(110deg, #9a3412 0%, #ea580c 40%, #d97706 74%, #f472b6 100%);

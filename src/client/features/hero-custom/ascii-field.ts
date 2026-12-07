@@ -7,7 +7,7 @@
  */
 import type { HeroAsciiCellSize, HeroAsciiColorMode, HeroAsciiLayout, ThemePresetId } from '../../../shared/constants.js'
 
-export const ASCII_RAMP = ' .,:;+t*?%SX8#@'
+export const ASCII_RAMP = ' .,:;!i+*?enmg%#@'
 export const ASCII_GLYPH_COUNT = ASCII_RAMP.length
 export const ASCII_COLOR_BUCKETS = 4
 export const GLITCH_RAMP_INDICES = new Uint8Array([5, 7, 11, 9, 10, 13, 12, 3, 1, 4])
@@ -122,11 +122,11 @@ export function resolveAtlasPalette(
   if (colorMode === 'mono-tint') {
     if (isDark) {
       if (isWarm) return ['#b9b0a2', '#d7cbb9', '#ebb08a', '#fbbf74']
-      if (isPrism) return ['#9fb0c8', '#c3d2e6', '#93c5fd', '#7dd3fc']
+      if (isPrism) return ['#4d2f70', '#94a3b8', '#a4b0c2', '#c88b00']
       return ['#a3b3cf', '#cbd7ec', '#8ec0ff', '#c4b5fd']
     }
     if (isWarm) return ['#78716c', '#57534e', '#b45309', '#c2410c']
-    if (isPrism) return ['#64748b', '#475569', '#335c81', '#1d4ed8']
+    if (isPrism) return ['#4d2f70', '#64748b', '#94a3b8', '#c88b00']
     return ['#64748b', '#475569', '#2563eb', '#6d28d9']
   }
   // Full aurora palette mapped to the 4 star quadrants
@@ -137,8 +137,8 @@ export function resolveAtlasPalette(
   }
   if (isPrism) {
     return isDark
-      ? ['#93c5fd', '#7dd3fc', '#a5b4fc', '#5eead4']
-      : ['#1d4ed8', '#0284c7', '#4f46e5', '#0f766e']
+      ? ['#4d2f70', '#a4b0c2', '#c88b00', '#704d99']
+      : ['#4d2f70', '#64748b', '#c88b00', '#5d4b82']
   }
   return isDark
     ? ['#60a5fa', '#a78bfa', '#f472b6', '#38bdf8']

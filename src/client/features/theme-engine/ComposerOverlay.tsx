@@ -1,5 +1,7 @@
 /**
- * Composer Thunder Rainbow overlay React component driven by the 6-state FSM.
+ * Composer Outer-Border Dot-Matrix Comet overlay React component driven by the 6-state FSM.
+ * Orbits strictly outside `[data-composer-card]` (`0..16px`), charges on typing/working,
+ * and dissipates naturally when typing pauses. Suspends completely in 0-GPU static mode.
  *
  * @module client/features/theme-engine/ComposerOverlay
  */
@@ -10,10 +12,11 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type CSSProperties,
 } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { ThemePresetId } from '../../../shared/constants.js'
 import type { ThemeController } from './controller.js'
+import { mountOuterCometCanvas } from './composer-comet.js'
 import {
   FALLBACK_SNIFFED_FACTS,
   NOOP_BLOCK_STORE,
@@ -63,31 +66,36 @@ interface ComposerBinding {
   readonly cleanups: Array<() => void>
 }
 
-const SPARK_GLYPHS = [
-  { glyph: '0', left: '8%', tone: 'a', dx: '-6px', delay: '0s', dur: '3.4s' },
-  { glyph: '@', left: '16%', tone: 'b', dx: '5px', delay: '-1.1s', dur: '3.9s' },
-  { glyph: 'a', left: '24%', tone: 'a', dx: '-4px', delay: '-2.2s', dur: '3.2s' },
-  { glyph: '◇', left: '33%', tone: 'b', dx: '4px', delay: '-0.6s', dur: '4.1s' },
-  { glyph: '#', left: '42%', tone: 'c', dx: '-5px', delay: '-1.8s', dur: '3.6s' },
-  { glyph: '1', left: '51%', tone: 'c', dx: '6px', delay: '-2.9s', dur: '3.5s' },
-  { glyph: '·', left: '59%', tone: 'b', dx: '-3px', delay: '-0.4s', dur: '3.1s' },
-  { glyph: 'c', left: '67%', tone: 'c', dx: '5px', delay: '-1.5s', dur: '4.0s' },
-  { glyph: '$', left: '75%', tone: 'd', dx: '-6px', delay: '-2.6s', dur: '3.7s' },
-  { glyph: '8', left: '83%', tone: 'd', dx: '4px', delay: '-0.9s', dur: '3.4s' },
-  { glyph: '+', left: '91%', tone: 'd', dx: '-4px', delay: '-2.0s', dur: '3.8s' },
-] as const
-
-function useCustomThemeActive(themes?: ThemeController): boolean {
+function useThemeVisualState(themes?: ThemeController): {
+  active: boolean
+  preset: ThemePresetId
+  scheme: 'light' | 'dark'
+} {
   return useSyncExternalStore(
     themes ? themes.subscribe : subscribeDocumentThemeAttr,
     () => {
       if (themes) {
         const snap = themes.getSnapshot()
-        return snap.available && snap.active !== 'dsh-native'
+        return {
+          active: snap.available && snap.active !== 'dsh-native',
+          preset: snap.active,
+          scheme: snap.colorScheme,
+        }
       }
-      return readDocumentThemeActive()
+      const active = readDocumentThemeActive()
+      const attrPreset = typeof document !== 'undefined'
+        ? (document.documentElement.getAttribute('data-agy-theme') as ThemePresetId | null)
+        : null
+      const attrScheme = typeof document !== 'undefined'
+        ? (document.documentElement.getAttribute('data-agy-scheme') as 'light' | 'dark' | null)
+        : null
+      return {
+        active,
+        preset: attrPreset ?? 'gemini-optical',
+        scheme: attrScheme === 'light' ? 'light' : 'dark',
+      }
     },
-    () => false,
+    () => ({ active: false, preset: 'dsh-native' as ThemePresetId, scheme: 'dark' as const }),
   )
 }
 
@@ -95,12 +103,17 @@ function ComposerStateMarkerCore({
   blockService,
   sessionId,
   sniffed,
+  preset,
+  scheme,
 }: {
   readonly blockService: BlockServiceHandle
   readonly sessionId?: string
   readonly sniffed: SniffedInputFacts
+  readonly preset: ThemePresetId
+  readonly scheme: 'light' | 'dark'
 }) {
   const markerRef = useRef<HTMLSpanElement | null>(null)
+  const cometRef = useRef<HTMLCanvasElement | null>(null)
   const blocksRegistry = useSyncExternalStore(blockService.subscribe, blockService.getSnapshot, () => undefined)
 
   const blockStore = useMemo<BlockStoreLike>(() => {
@@ -112,8 +125,8 @@ function ComposerStateMarkerCore({
   }, [blocksRegistry, sessionId])
 
   const composerBlock = useSyncExternalStore(blockStore.subscribe, blockStore.getSnapshot, () => undefined)
-  const latestPropsRef = useRef({ sessionId, sniffed, composerBlock })
-  latestPropsRef.current = { sessionId, sniffed, composerBlock }
+  const latestPropsRef = useRef({ sessionId, sniffed, composerBlock, preset, scheme })
+  latestPropsRef.current = { sessionId, sniffed, composerBlock, preset, scheme }
 
   const [renderState, setRenderState] = useState<{
     snapshot: ComposerStateSnapshot
@@ -144,6 +157,7 @@ function ComposerStateMarkerCore({
   })
 
   const reconcileRef = useRef<(() => void) | null>(null)
+  const lastTypeTimeRef = useRef(0)
 
   useLayoutEffect(() => {
     const markerEl = markerRef.current
@@ -220,8 +234,14 @@ function ComposerStateMarkerCore({
       }
       if (anchors.textboxEl) {
         const textbox = anchors.textboxEl
+        const onInput = () => {
+          lastTypeTimeRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        }
+        textbox.addEventListener('input', onInput)
+        current.cleanups.push(() => textbox.removeEventListener('input', onInput))
         current.cleanups.push(bindComposerEditingIntent(textbox, active => {
           current.editingIntent = active
+          if (active) onInput()
           applyUpdate()
         }))
       }
@@ -277,8 +297,6 @@ function ComposerStateMarkerCore({
         editorFocused: readTextboxFocused(textboxEl),
         sessionRunning: curSniffed.sessionRunning,
         hasError: Boolean(curSniffed.hasPromptError || curSniffed.hasOpenError || curSniffed.openState === 'error'),
-        // Pinned InputBar.ts treats the workspace trigger as an inert recovery surface,
-        // not a composer lock; blocks.ts reserves undefined for "no block".
         isLocked: Boolean(curSniffed.sessionRemoved || curBlock !== undefined || domDisabled),
       }
       return {
@@ -294,12 +312,12 @@ function ComposerStateMarkerCore({
       preGathered?: { motionStatic: boolean; widthTier: CardWidthTier; workspaceTrigger: boolean },
     ) => {
       const { motionStatic, widthTier, workspaceTrigger } = preGathered ?? gatherFacts()
-      const ringDisabled = motionStatic || nextSnapshot.state === 'hidden' || nextSnapshot.state === 'error-or-locked'
+      const cometDisabled = motionStatic || nextSnapshot.state === 'hidden' || nextSnapshot.state === 'error-or-locked'
       const cardEl = binding?.cardEl ?? null
-      const measuredHeight = !ringDisabled && cardEl ? cardEl.offsetHeight : 0
+      const measuredHeight = !cometDisabled && cardEl ? cardEl.offsetHeight : 0
 
       syncMarkerAttributes(markerEl, nextSnapshot, motionStatic, widthTier, workspaceTrigger)
-      if (ringDisabled || !cardEl) {
+      if (cometDisabled || !cardEl) {
         removeStylePropertyIfPresent(markerEl, '--agy-card-ring-h')
         resizeObserver?.disconnect()
         resizeObserver = undefined
@@ -330,7 +348,7 @@ function ComposerStateMarkerCore({
         && prev.snapshot.runState === nextSnapshot.runState
         && prev.snapshot.lockKind === nextSnapshot.lockKind
         && prev.snapshot.phase === nextSnapshot.phase
-        && prev.snapshot.editorFocused === nextSnapshot.editorFocused
+        && prev.snapshot.editorFocused === nextSnapshot.snapshot.editorFocused
         && prev.motionStatic === motionStatic
         && prev.widthTier === widthTier
         && prev.workspaceTrigger === workspaceTrigger
@@ -378,16 +396,20 @@ function ComposerStateMarkerCore({
   ])
 
   const attrs = buildComposerStateAttributes(renderState.snapshot, renderState.motionStatic)
-  const showRing = !renderState.motionStatic
+  const showComet = !renderState.motionStatic
     && renderState.snapshot.state !== 'hidden'
     && renderState.snapshot.state !== 'error-or-locked'
-  const showSparks = showRing
-    && renderState.widthTier !== 'narrow'
-    && (
-      renderState.snapshot.phase === 'hero'
-      || renderState.snapshot.state === 'typing-active'
-      || renderState.snapshot.state === 'model-working'
-    )
+
+  useEffect(() => {
+    if (!showComet || !cometRef.current) return
+    return mountOuterCometCanvas(cometRef.current, () => ({
+      state: renderState.snapshot.state,
+      editorFocused: renderState.snapshot.editorFocused,
+      preset: latestPropsRef.current.preset,
+      scheme: latestPropsRef.current.scheme,
+      lastTypeTime: lastTypeTimeRef.current,
+    }))
+  }, [showComet, renderState.snapshot.state, renderState.snapshot.editorFocused])
 
   return (
     <span
@@ -399,27 +421,7 @@ function ComposerStateMarkerCore({
       data-agy-workspace-trigger={renderState.workspaceTrigger ? 'true' : 'false'}
       {...attrs}
     >
-      {showSparks ? (
-        <span className="agy-acp-composer-sparks" aria-hidden="true">
-          {SPARK_GLYPHS.map((item, idx) => (
-            <span
-              key={idx}
-              className="agy-acp-composer-spark"
-              data-tone={item.tone}
-              style={{
-                left: item.left,
-                '--agy-spark-dx': item.dx,
-                animationDelay: item.delay,
-                animationDuration: item.dur,
-              } as CSSProperties}
-            >
-              {item.glyph}
-            </span>
-          ))}
-        </span>
-      ) : null}
-      {showRing ? <span className="agy-acp-composer-aura" aria-hidden="true" /> : null}
-      {showRing ? <span key={renderState.snapshot.state} className="agy-acp-composer-ring" aria-hidden="true" /> : null}
+      {showComet ? <canvas ref={cometRef} className="agy-acp-composer-comet" aria-hidden="true" /> : null}
     </span>
   )
 }
@@ -429,11 +431,15 @@ function ComposerStateMarkerWithHooks({
   sessionId,
   useInput,
   useSession,
+  preset,
+  scheme,
 }: {
   blockService: BlockServiceHandle
   sessionId?: string
   useInput: NonNullable<OverlaySlotProps['useInput']>
   useSession: NonNullable<OverlaySlotProps['useSession']>
+  preset: ThemePresetId
+  scheme: 'light' | 'dark'
 }) {
   const hasDraft = useInput(s => Boolean(s?.draft && s.draft.length > 0))
   const attachmentCount = useInput(s => s?.attachmentIds?.length ?? 0)
@@ -449,6 +455,8 @@ function ComposerStateMarkerWithHooks({
     <ComposerStateMarkerCore
       blockService={blockService}
       sessionId={sessionId}
+      preset={preset}
+      scheme={scheme}
       sniffed={{
         hasDraft, attachmentCount, inputPhase, hasClaim,
         sessionRunning, sessionRemoved, hasPromptError, openState, hasOpenError,
@@ -466,8 +474,8 @@ export function renderComposerOverlay({
   readonly blockService: BlockServiceHandle
   readonly themes?: ThemeController
 }) {
-  const customThemeActive = useCustomThemeActive(themes)
-  if (!customThemeActive) return null
+  const { active, preset, scheme } = useThemeVisualState(themes)
+  if (!active) return null
   if (typeof props.useInput === 'function' && typeof props.useSession === 'function') {
     return (
       <ComposerStateMarkerWithHooks
@@ -475,8 +483,10 @@ export function renderComposerOverlay({
         sessionId={props.sessionId}
         useInput={props.useInput}
         useSession={props.useSession}
+        preset={preset}
+        scheme={scheme}
       />
     )
   }
-  return <ComposerStateMarkerCore blockService={blockService} sessionId={props.sessionId} sniffed={FALLBACK_SNIFFED_FACTS} />
+  return <ComposerStateMarkerCore blockService={blockService} sessionId={props.sessionId} preset={preset} scheme={scheme} sniffed={FALLBACK_SNIFFED_FACTS} />
 }

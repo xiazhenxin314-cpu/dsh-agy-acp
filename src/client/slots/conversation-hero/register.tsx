@@ -23,7 +23,7 @@ type OptionsProps = Omit<OptionsRuntime, 'sessionId' | 'useSessions' | 'useProje
   & PropsLocale<typeof LOCALE_NS>
 
 export function registerHeroSlot(ctx: Context, engine: EngineStore, themes?: ThemeController): void {
-  if (themes) registerNativeWhaleFrameGuard(ctx, themes)
+  if (themes) registerNativeWhaleFrameGuard(ctx, themes, engine)
   const translate = typeof ctx.locale?.bind === 'function' ? ctx.locale.bind(LOCALE_NS) : ((key: string) => key)
 
   function ProjectedHeroCordis({ useProjection, sessionId, t }: {
