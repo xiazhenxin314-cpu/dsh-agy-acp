@@ -33,6 +33,7 @@ import {
   type SessionEngineReply,
 } from './store-helpers.js'
 import { engineSessionView } from './view.js'
+import { createBlankEngineCarry } from './blank-engine-carry.js'
 export type { EngineSnapshot }
 
 export function createEngineStore(ctx: Context) {
@@ -61,6 +62,7 @@ export function createEngineStore(ctx: Context) {
   const mutations = createMutationQueue()
   // One in-flight switch per session: a second click is a no-op, never a mirrored POST.
   const switchesInFlight = new Set<SessionId>()
+  const carry = createBlankEngineCarry((sessionId) => { void switchEngine(sessionId).catch(() => {}) })
   let committedStatus: AgyStatusResponse | undefined
   let inFlightConfigPatch: Partial<AgyConfigSnapshot> = {}
   let pendingConfigPatch: Partial<AgyConfigSnapshot> = {}
@@ -121,6 +123,7 @@ export function createEngineStore(ctx: Context) {
         committedStatus = status
         const resolvedStatus = applyOptimisticConfigStatus(status)
         patch({ status: resolvedStatus, statusFailed: false, agySessionIds, ...statusFlags(resolvedStatus) })
+        rebindDirectory?.()
       }
       return status
     } catch {
@@ -244,7 +247,7 @@ export function createEngineStore(ctx: Context) {
         patch({ sessionList: list })
         const id = mainSessionRetention(list)
         // Hold the current theme until uiWorkspace releases the old main-view retain.
-        if (id === null) return
+        if (id === null) { carry.clear(); return }
         const next = id ? service.binding(id) : undefined
         if (binding === next) return
         unwatch?.()
@@ -257,6 +260,7 @@ export function createEngineStore(ctx: Context) {
           patch({ sessionId: undefined, runtime: undefined, family: 'dsh', optimistic: undefined, sessionCordis: undefined, cordisSaving: false, cordisError: false })
           return
         }
+        carry.remember(state.getSnapshot(), next.sessionId, list.byId[next.sessionId]?.blank === true, switchesInFlight.size)
         const projection = next.session.projections.faceOf(AGY_PROJECTION_KEY)
         const model = next.session.projections.faceOf('modelSelection')
         let lastProjectedCordis: boolean | undefined
@@ -291,6 +295,7 @@ export function createEngineStore(ctx: Context) {
           if (clearOptimistic) optimisticSession = undefined
           lastProjectedCordis = cordisEnabled
           patch(nextPatch)
+          carry.decide(next.sessionId, rawRuntime, prev, switchesInFlight.size, nextPatch.family)
         }
         syncCurrent = () => { bindDir(); sync() }
         bindDir()
@@ -309,6 +314,7 @@ export function createEngineStore(ctx: Context) {
         clearDir()
         rebindDirectory = undefined
         sessions = undefined
+        carry.dispose()
         patch({ sessionList: undefined, sessionId: undefined, runtime: undefined, family: 'dsh', optimistic: undefined, sessionCordis: undefined, cordisSaving: false, cordisError: false })
       }
     }, 'agy-acp: main Session projection')
