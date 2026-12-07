@@ -1,13 +1,16 @@
 /**
- * Hero brand mark (with 4-point star spin easter egg & whale replay) and aurora stage frame.
+ * Hero brand mark (with Canvas contour-particle morph, 4-point star spin easter egg,
+ * & whale replay) and aurora stage frame.
  *
  * @module client/features/hero-custom/HeroBrandViews
  */
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import type { ThemePresetId } from '../../../shared/constants.js'
 import type { EngineStore } from '../engine-toggle/store.js'
 import type { ThemeController } from '../theme-engine/controller.js'
 import { GlyphMark } from '../theme-engine/GlyphMark.js'
 import { isMotionStatic, observeMotionMedia, readMotionMediaSnapshot } from '../theme-engine/motion-policy.js'
+import { HeroParticleCanvas } from './HeroParticleCanvas.js'
 import { useHeroCopySync } from './useHeroCopySync.js'
 
 type HeroStatusExtras = {
@@ -21,12 +24,15 @@ type ThemeAvailabilitySnapshot = Pick<ReturnType<ThemeController['getSnapshot']>
 const noopSubscribe = () => () => {}
 const inactiveThemeSnapshot = (): ThemeAvailabilitySnapshot => ({ available: false, active: 'dsh-native' })
 
-function useThemeActive(themes?: ThemeController): boolean {
+function useThemeSnap(themes?: ThemeController): { customThemeActive: boolean; activeTheme: ThemePresetId } {
   const snap = useSyncExternalStore<ThemeAvailabilitySnapshot>(
     themes ? themes.subscribe : noopSubscribe,
     themes ? themes.getSnapshot : inactiveThemeSnapshot,
   )
-  return snap.available && snap.active !== 'dsh-native'
+  return {
+    customThemeActive: snap.available && snap.active !== 'dsh-native',
+    activeTheme: snap.available ? snap.active : 'dsh-native',
+  }
 }
 
 const subscribeMotionMedia = (onStoreChange: () => void) => observeMotionMedia(() => onStoreChange())
@@ -47,7 +53,7 @@ export function HeroBrandMark({
   dshLabel: string
 }) {
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
-  const customThemeActive = useThemeActive(themes)
+  const { customThemeActive, activeTheme } = useThemeSnap(themes)
   const mediaStatic = useMotionMediaStatic()
   const extras = snap.status as (typeof snap.status & HeroStatusExtras) | undefined
   const effectiveStatic = Boolean(extras?.staticVisualMode) || mediaStatic
@@ -57,7 +63,14 @@ export function HeroBrandMark({
   const [spinning, setSpinning] = useState(false)
   const [whaleReplayNonce, setWhaleReplayNonce] = useState(0)
 
-  useHeroCopySync(markRef, snap.family, extras?.heroTitle ?? '', extras?.heroBadge ?? '', effectiveStatic)
+  useHeroCopySync(
+    markRef,
+    snap.family,
+    extras?.heroTitle ?? '',
+    extras?.heroBadge ?? '',
+    effectiveStatic,
+    activeTheme,
+  )
 
   const clearSpinTimer = () => {
     if (spinTimerRef.current !== undefined) {
@@ -117,6 +130,11 @@ export function HeroBrandMark({
         }}
       >
         {showHalo && <span className="agy-acp-hero-mark-halo" aria-hidden="true" />}
+        <HeroParticleCanvas
+          engineFamily="agy-acp"
+          activeTheme={activeTheme}
+          staticMode={effectiveStatic}
+        />
         <GlyphMark
           engineFamily="agy-acp"
           size={size}
@@ -145,6 +163,12 @@ export function HeroBrandMark({
           }
         }}
       >
+        <HeroParticleCanvas
+          engineFamily="dsh"
+          activeTheme={activeTheme}
+          staticMode={effectiveStatic}
+          replayNonce={whaleReplayNonce}
+        />
         <GlyphMark
           engineFamily="dsh"
           size={size}
@@ -159,6 +183,11 @@ export function HeroBrandMark({
 
   return (
     <span ref={markRef} className="agy-acp-hero-whale-wrap">
+      <HeroParticleCanvas
+        engineFamily="dsh"
+        activeTheme={activeTheme}
+        staticMode={effectiveStatic}
+      />
       <GlyphMark
         engineFamily="dsh"
         size={size}
@@ -182,7 +211,7 @@ export function HeroAuroraFrame({
   children?: ReactNode
 }) {
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
-  const customThemeActive = useThemeActive(themes)
+  const { customThemeActive } = useThemeSnap(themes)
   const mediaStatic = useMotionMediaStatic()
   const extras = snap.status as (typeof snap.status & HeroStatusExtras) | undefined
   const active = hero && customThemeActive && !Boolean(extras?.staticVisualMode) && !mediaStatic
