@@ -18,6 +18,7 @@ const childMode = process.argv.includes(FLAG)
 const TITLE = '赛博小夏在反重力环境与大冰共同探索智能的边界~'
 const BADGE = '正在返回地球'
 const NATIVE_TITLE = 'Native Hero'
+const NATIVE_BADGE = 'native-badge'
 const CHILD_TIMEOUT_MS = 8000
 
 async function runScenario(name) {
@@ -58,16 +59,29 @@ async function runScenario(name) {
     return React.createElement('span', { ref, className: 'mark' })
   }
 
-  document.body.innerHTML = [
-    '<div data-conversation-content data-content-phase="hero">',
-    '  <div class="copy-group">',
-    '    <div data-slot="conversation.hero.brand.mark" id="slot"></div>',
-    '    <span id="title">' + NATIVE_TITLE + '</span>',
-    '    <span id="badge">native-badge</span>',
-    '  </div>',
-    '  <div id="messages"></div>',
-    '</div>',
-  ].join('')
+  document.body.innerHTML = name === 'caret-linger-preserves-badge'
+    ? [
+        '<div data-conversation-content data-content-phase="hero">',
+        '  <div class="hero-row">',
+        '    <div class="hitbox"><div data-slot="conversation.hero.brand.mark" id="slot"></div></div>',
+        '    <div class="title-group">',
+        '      <span id="title">' + NATIVE_TITLE + '</span>',
+        '      <span id="badge">' + NATIVE_BADGE + '</span>',
+        '    </div>',
+        '  </div>',
+        '  <div id="messages"></div>',
+        '</div>',
+      ].join('')
+    : [
+        '<div data-conversation-content data-content-phase="hero">',
+        '  <div class="copy-group">',
+        '    <div data-slot="conversation.hero.brand.mark" id="slot"></div>',
+        '    <span id="title">' + NATIVE_TITLE + '</span>',
+        '    <span id="badge">' + NATIVE_BADGE + '</span>',
+        '  </div>',
+        '  <div id="messages"></div>',
+        '</div>',
+      ].join('')
 
   const root = createRoot(document.getElementById('slot'))
   const render = (over) => root.render(React.createElement(Harness, {
@@ -75,7 +89,9 @@ async function runScenario(name) {
   }))
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   const titleEl = () => document.getElementById('title')
+  const badgeEl = () => document.getElementById('badge')
   const text = () => titleEl().textContent
+  const badgeText = () => badgeEl().textContent
   const carets = () => document.querySelectorAll('.agy-acp-hero-caret').length
   const waitFor = async (pred, ms = 1600) => {
     const started = Date.now()
@@ -142,6 +158,32 @@ async function runScenario(name) {
     assert.equal(carets(), 0)
   }
 
+  if (name === 'caret-linger-preserves-badge') {
+    render({})
+    // Wait for expand to finish while the floating caret is still lingering as lastElementChild of .title-group.
+    await ready(
+      () => text() === TITLE
+        && badgeText() === BADGE
+        && titleEl().style.width === ''
+        && carets() > 0
+        && document.querySelector('.title-group')?.lastElementChild?.classList.contains('agy-acp-hero-caret'),
+      'caret linger window reached with caret appended to .title-group',
+    )
+    // Trigger an external host rewrite during the caret linger window so findHeroCopyAnchor re-runs.
+    badgeEl().textContent = NATIVE_BADGE
+    await ready(() => badgeText() === BADGE, 'resync during caret linger must keep badgeSpan and restore custom badge')
+    assert.equal(badgeEl().dataset.agyHeroRole, 'badge')
+    assert.equal(badgeEl().dataset.agyCustomApplied, 'true')
+    await ready(() => carets() === 0, 'floating caret eventually cleans up')
+    root.unmount()
+    await sleep(30)
+    assert.equal(text(), NATIVE_TITLE, 'unmount restores native title')
+    assert.equal(badgeText(), NATIVE_BADGE, 'unmount restores native badge without leaking custom copy')
+    assert.equal(badgeEl().dataset.agyHeroRole, undefined)
+    assert.equal(badgeEl().dataset.agyCustomApplied, undefined)
+    console.log('STEP:badge-linger-ok')
+  }
+
   console.log('RESULT=ok')
 }
 
@@ -190,4 +232,8 @@ test('hero copy: static copy commits instantly and the effect cleans up on unmou
 
 test('hero copy: expand-period host rewrite survives a missing caret', () => {
   assertResponsive('caret-removed-during-expand', /RESULT=ok/)
+})
+
+test('hero copy: resync during caret linger preserves badgeSpan in .title-group and restores on unmount', () => {
+  assertResponsive('caret-linger-preserves-badge', /STEP:badge-linger-ok/)
 })

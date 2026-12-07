@@ -127,22 +127,31 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
       const canQueryDom = typeof document.querySelector === 'function' || typeof document.querySelectorAll === 'function'
       let disposed = false
       let scheduled: ReturnType<typeof setTimeout> | undefined
+      let microtaskScheduled = false
       let observer: MutationObserver | undefined
-      /** Attach to the sidebar anchor once it exists; never observe a wider fallback. */
+      let observedRoot: Element | null = null
+      /** Attach to the sidebar anchor once it exists; rebind if the sidebar node detaches. */
       const ensureObserver = () => {
-        if (observer !== undefined || typeof MutationObserver !== 'function') return
+        if (typeof MutationObserver !== 'function') return
+        if (observer !== undefined && observedRoot && observedRoot.isConnected !== false) return
+        if (observer !== undefined) {
+          observer.disconnect()
+          observer = undefined
+          observedRoot = null
+        }
         const root = resolveSidebarObserveRoot()
-        if (!root) return
+        if (!root || root.isConnected === false) return
         observer = new MutationObserver((records) => {
           if (mutationsTouchSidebarRows(records)) scheduleCoalesced()
         })
         observer.observe(root, { childList: true, subtree: true })
+        observedRoot = root
       }
 
       const sync = () => {
         if (disposed) return
-        // The sidebar anchor may mount after this effect runs; retry here instead
-        // of falling back to a document-wide observer.
+        // The sidebar anchor may mount or remount after this effect runs; recheck here
+        // instead of falling back to a document-wide observer.
         ensureObserver()
         const snap = engine.getSnapshot()
         if (snap.status?.filterSidebarByEngine !== true) {
@@ -176,7 +185,7 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
       }
 
       const scheduleCoalesced = () => {
-        if (disposed || scheduled !== undefined) return
+        if (disposed || scheduled !== undefined || microtaskScheduled) return
         scheduled = setTimeout(() => {
           scheduled = undefined
           sync()
@@ -184,12 +193,20 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
       }
 
       const onStoreChange = () => {
-        if (disposed) return
-        sync()
-        scheduleCoalesced()
+        if (disposed || microtaskScheduled) return
+        microtaskScheduled = true
+        Promise.resolve().then(() => {
+          microtaskScheduled = false
+          if (disposed) return
+          if (scheduled !== undefined) {
+            clearTimeout(scheduled)
+            scheduled = undefined
+          }
+          sync()
+        })
       }
 
-      // EngineStore already publishes list updates; do not scan the DOM twice for one push.
+      // EngineStore already publishes list updates; coalesce bursts into one pass.
       const unsubEngine = engine.subscribe(onStoreChange)
       const unsubWs = workspaces.list?.subscribe?.(onStoreChange)
 
@@ -197,10 +214,13 @@ export function installSidebarOverflowSync(ctx: Context, engine: EngineStore) {
 
       return () => {
         disposed = true
+        microtaskScheduled = false
         if (scheduled !== undefined) clearTimeout(scheduled)
         unsubEngine()
         unsubWs?.()
         observer?.disconnect()
+        observer = undefined
+        observedRoot = null
         style.remove()
       }
     }, 'agy-acp: sidebar overflow sync')

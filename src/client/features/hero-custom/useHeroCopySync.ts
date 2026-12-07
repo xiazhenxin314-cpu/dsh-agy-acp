@@ -21,18 +21,55 @@ const MAX_TITLE_TEXT = 160
 const MAX_BADGE_TEXT = 64
 const HERO_MARK_SLOT = '[data-slot="conversation.hero.brand.mark"]'
 
+function isFloatingCaret(el: Element | null): boolean {
+  if (!el) return false
+  return typeof el.classList?.contains === 'function'
+    ? el.classList.contains(CARET_CLASS)
+    : typeof el.className === 'string' && el.className.split(/\s+/).includes(CARET_CLASS)
+}
+
 function isTextBearingElement(el: HTMLElement | null): el is HTMLElement {
-  if (!el || el.firstElementChild) return false
+  if (!el || el.firstElementChild || isFloatingCaret(el)) return false
   if (typeof el.textContent !== 'string') return false
   const text = el.textContent.trim()
   return (el.dataset?.agyNativeText !== undefined || text.length > 0) && text.length <= MAX_TITLE_TEXT
 }
 
 function copySpanOf(group: Element, edge: 'first' | 'last'): HTMLElement | null {
-  const direct = (edge === 'first' ? group.firstElementChild : group.lastElementChild) as HTMLElement | null
-  if (isTextBearingElement(direct)) return direct
+  let child = (edge === 'first' ? group.firstElementChild : group.lastElementChild) as HTMLElement | null
+  while (child) {
+    if (!isFloatingCaret(child)) {
+      if (isTextBearingElement(child)) return child
+      break
+    }
+    child = (edge === 'first' ? child.nextElementSibling : child.previousElementSibling) as HTMLElement | null
+  }
   const self = group as HTMLElement
   return isTextBearingElement(self) ? self : null
+}
+
+function resolveHeroObserveScope(markEl: HTMLElement | null, groupEl: HTMLElement | null): Element | null {
+  const slotEl = markEl?.closest?.(HERO_MARK_SLOT) as HTMLElement | null | undefined
+  if (groupEl) {
+    if (slotEl && groupEl.contains?.(slotEl)) return groupEl
+    const parent = groupEl.parentElement
+    if (parent && !parent.hasAttribute?.('data-conversation-content') && parent.tagName !== 'HTML' && parent.tagName !== 'BODY') {
+      return parent
+    }
+    return groupEl
+  }
+  const slotParent = slotEl?.parentElement
+  if (slotParent && slotParent.tagName !== 'HTML' && slotParent.tagName !== 'BODY') return slotParent
+  return markEl?.closest?.('[data-conversation-content]') ?? null
+}
+
+function recordsTouchHeroGroup(records: readonly MutationRecord[], group: HTMLElement): boolean {
+  const groupParent = group.parentElement
+  for (const rec of records) {
+    const target = rec.target as Node | null
+    if (target && (target === group || group.contains?.(target) || (rec.type === 'childList' && target === groupParent))) return true
+  }
+  return false
 }
 
 /**
@@ -410,11 +447,18 @@ export function useHeroCopySync(
       }
     }
     let scheduled = false
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver((records) => {
       if (scheduled || disposed) return
+      const markEl = markRef.current
+      if (!markEl || markEl.isConnected === false) return
+      const current = lastTargetRef.current
+      if (current?.groupEl?.isConnected && records.length > 0 && !recordsTouchHeroGroup(records, current.groupEl)) {
+        return
+      }
       scheduled = true
       queueMicrotask(() => {
         scheduled = false
+        if (disposed || !markRef.current || markRef.current.isConnected === false) return
         const active = lastTargetRef.current
         const activeConnected = Boolean(active
           && active.titleSpan.isConnected !== false
@@ -432,9 +476,7 @@ export function useHeroCopySync(
         apply(false)
       })
     })
-    const scopeEl = markRef.current?.closest?.('[data-conversation-content]')
-      ?? lastTargetRef.current?.groupEl?.parentElement
-      ?? lastTargetRef.current?.groupEl
+    const scopeEl = resolveHeroObserveScope(markRef.current, lastTargetRef.current?.groupEl ?? null)
     if (scopeEl) observer.observe(scopeEl, { childList: true, subtree: true, characterData: true })
 
     return () => {

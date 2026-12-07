@@ -104,6 +104,74 @@ export function resolveComposerAnchors(markerEl: HTMLElement | null): ComposerAn
   return { cardEl, contentEl, textboxEl }
 }
 
+export function areComposerAnchorsConnected(anchors: ComposerAnchors | null): boolean {
+  return Boolean(
+    anchors?.cardEl?.isConnected
+    && anchors.contentEl?.isConnected
+    && anchors.textboxEl?.isConnected,
+  )
+}
+
+export function resolveStructureObserveRoot(
+  markerEl: HTMLElement | null,
+  anchors: ComposerAnchors | null,
+): Element | null {
+  if (anchors?.cardEl?.parentElement?.isConnected) return anchors.cardEl.parentElement
+  if (anchors?.contentEl?.isConnected) return anchors.contentEl
+  if (markerEl?.parentElement?.isConnected) return markerEl.parentElement
+  return typeof document !== 'undefined' ? document.documentElement : null
+}
+
+export function observeComposerAttributes(
+  observer: MutationObserver,
+  anchors: ComposerAnchors,
+  staticMode: boolean,
+): void {
+  observer.disconnect()
+  if (typeof document !== 'undefined' && document.documentElement) {
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-agy-static'] })
+  }
+  if (staticMode) return
+  if (anchors.contentEl) {
+    observer.observe(anchors.contentEl, { attributes: true, attributeFilter: ['data-content-phase', 'style', 'hidden'] })
+  }
+  if (anchors.cardEl) {
+    observer.observe(anchors.cardEl, { attributes: true, attributeFilter: ['aria-disabled', 'style', 'hidden'] })
+  }
+  if (anchors.textboxEl) {
+    observer.observe(anchors.textboxEl, { attributes: true, attributeFilter: ['data-composer-composing', 'data-phase', 'aria-disabled', 'aria-haspopup'] })
+  }
+}
+
+export function createFrameCoalescer(run: () => void): { readonly schedule: () => void; readonly cancel: () => void } {
+  let rafId: number | null = null
+  let microtaskPending = false
+  let cancelled = false
+  return {
+    schedule: () => {
+      if (cancelled || rafId !== null || microtaskPending) return
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          rafId = null
+          if (!cancelled) run()
+        })
+        return
+      }
+      microtaskPending = true
+      queueMicrotask(() => {
+        microtaskPending = false
+        if (!cancelled) run()
+      })
+    },
+    cancel: () => {
+      cancelled = true
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+      rafId = null
+      microtaskPending = false
+    },
+  }
+}
+
 export function isElementVisiblyMounted(el: HTMLElement | null): boolean {
   if (!el) return false
   if (el.closest?.('[hidden]') !== null) return false
@@ -142,6 +210,18 @@ export function resolveCardWidthTier(cardEl: HTMLElement | null): CardWidthTier 
   return 'wide'
 }
 
+function setAttrIfChanged(el: HTMLElement, name: string, value: string): void {
+  if (el.getAttribute(name) !== value) el.setAttribute(name, value)
+}
+
+export function setStylePropertyIfChanged(el: HTMLElement, name: string, value: string): void {
+  if (el.style.getPropertyValue(name) !== value) el.style.setProperty(name, value)
+}
+
+export function removeStylePropertyIfPresent(el: HTMLElement, name: string): void {
+  if (el.style.getPropertyValue(name) !== '') el.style.removeProperty(name)
+}
+
 export function syncMarkerAttributes(
   markerEl: HTMLElement,
   snapshot: ComposerStateSnapshot,
@@ -150,16 +230,16 @@ export function syncMarkerAttributes(
   workspaceTrigger: boolean,
 ): void {
   const attrs = buildComposerStateAttributes(snapshot, motionStatic)
-  markerEl.setAttribute('data-agy-composer-state', attrs['data-agy-composer-state'])
-  markerEl.setAttribute('data-agy-run-state', attrs['data-agy-run-state'])
-  markerEl.setAttribute('data-agy-composer-phase', attrs['data-agy-composer-phase'])
-  markerEl.setAttribute('data-agy-motion', attrs['data-agy-motion'])
-  markerEl.setAttribute('data-agy-editor-focused', snapshot.editorFocused ? 'true' : 'false')
-  markerEl.setAttribute('data-agy-card-width', widthTier)
-  markerEl.setAttribute('data-agy-workspace-trigger', workspaceTrigger ? 'true' : 'false')
+  setAttrIfChanged(markerEl, 'data-agy-composer-state', attrs['data-agy-composer-state'])
+  setAttrIfChanged(markerEl, 'data-agy-run-state', attrs['data-agy-run-state'])
+  setAttrIfChanged(markerEl, 'data-agy-composer-phase', attrs['data-agy-composer-phase'])
+  setAttrIfChanged(markerEl, 'data-agy-motion', attrs['data-agy-motion'])
+  setAttrIfChanged(markerEl, 'data-agy-editor-focused', snapshot.editorFocused ? 'true' : 'false')
+  setAttrIfChanged(markerEl, 'data-agy-card-width', widthTier)
+  setAttrIfChanged(markerEl, 'data-agy-workspace-trigger', workspaceTrigger ? 'true' : 'false')
   if (attrs['data-agy-lock-kind']) {
-    markerEl.setAttribute('data-agy-lock-kind', attrs['data-agy-lock-kind'])
-  } else {
+    setAttrIfChanged(markerEl, 'data-agy-lock-kind', attrs['data-agy-lock-kind'])
+  } else if (markerEl.hasAttribute('data-agy-lock-kind')) {
     markerEl.removeAttribute('data-agy-lock-kind')
   }
 }

@@ -17,13 +17,19 @@ import type { ThemeController } from './controller.js'
 import {
   FALLBACK_SNIFFED_FACTS,
   NOOP_BLOCK_STORE,
+  areComposerAnchorsConnected,
+  createFrameCoalescer,
   isElementVisiblyMounted,
+  observeComposerAttributes,
   readComposerPhase,
   readDocumentThemeActive,
   readDomInputPhase,
   readTextboxFocused,
-  resolveComposerAnchors,
+  removeStylePropertyIfPresent,
   resolveCardWidthTier,
+  resolveComposerAnchors,
+  resolveStructureObserveRoot,
+  setStylePropertyIfChanged,
   subscribeDocumentThemeAttr,
   syncMarkerAttributes,
   type BlockServiceHandle,
@@ -143,21 +149,54 @@ function ComposerStateMarkerCore({
     const markerEl = markerRef.current
     if (!markerEl) return
 
+    let disposed = false
     let mediaSnapshot = readMotionMediaSnapshot()
     let resizeObserver: ResizeObserver | undefined
     let resizeObserverCard: HTMLElement | null = null
     let binding: ComposerBinding | null = null
+    let observedStaticMode: boolean | null = null
+    let structureRoot: Element | null = null
     let applyUpdate: () => void = () => {}
 
+    const coalescer = createFrameCoalescer(() => {
+      if (!disposed) applyUpdate()
+    })
     const attributeObserver = typeof MutationObserver === 'function'
-      ? new MutationObserver(() => applyUpdate())
+      ? new MutationObserver(coalescer.schedule)
       : undefined
+    const structureObserver = typeof MutationObserver === 'function'
+      ? new MutationObserver(() => {
+          if (areComposerAnchorsConnected(binding)) return
+          coalescer.schedule()
+        })
+      : undefined
+
+    const syncObservers = (anchors: ComposerAnchors, staticMode: boolean) => {
+      if (attributeObserver && observedStaticMode !== staticMode) {
+        observeComposerAttributes(attributeObserver, anchors, staticMode)
+        observedStaticMode = staticMode
+      }
+      if (!structureObserver) return
+      if (staticMode) {
+        if (structureRoot !== null) {
+          structureObserver.disconnect()
+          structureRoot = null
+        }
+        return
+      }
+      const nextRoot = resolveStructureObserveRoot(markerEl, anchors)
+      if (nextRoot === structureRoot && structureRoot?.isConnected) return
+      structureObserver.disconnect()
+      structureRoot = nextRoot
+      if (nextRoot) structureObserver.observe(nextRoot, { childList: true, subtree: true })
+    }
 
     const disposeBinding = () => {
       resizeObserver?.disconnect()
       resizeObserver = undefined
       resizeObserverCard = null
       attributeObserver?.disconnect()
+      observedStaticMode = null
       for (const cleanup of binding?.cleanups ?? []) cleanup()
       binding = null
     }
@@ -186,20 +225,7 @@ function ComposerStateMarkerCore({
           applyUpdate()
         }))
       }
-      if (attributeObserver) {
-        if (anchors.contentEl) {
-          attributeObserver.observe(anchors.contentEl, { attributes: true, attributeFilter: ['data-content-phase', 'style', 'hidden'] })
-        }
-        if (anchors.cardEl) {
-          attributeObserver.observe(anchors.cardEl, { attributes: true, attributeFilter: ['aria-disabled', 'style', 'hidden'] })
-        }
-        if (anchors.textboxEl) {
-          attributeObserver.observe(anchors.textboxEl, { attributes: true, attributeFilter: ['data-composer-composing', 'data-phase', 'aria-disabled', 'aria-haspopup'] })
-        }
-        if (typeof document !== 'undefined' && document.documentElement) {
-          attributeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-agy-static'] })
-        }
-      }
+      syncObservers(anchors, readDocumentStaticFlag())
     }
 
     const syncAnchors = () => {
@@ -207,7 +233,10 @@ function ComposerStateMarkerCore({
       if (binding
         && binding.cardEl === anchors.cardEl
         && binding.contentEl === anchors.contentEl
-        && binding.textboxEl === anchors.textboxEl) return
+        && binding.textboxEl === anchors.textboxEl) {
+        syncObservers(anchors, readDocumentStaticFlag())
+        return
+      }
       disposeBinding()
       attachBinding(anchors)
     }
@@ -271,12 +300,12 @@ function ComposerStateMarkerCore({
 
       syncMarkerAttributes(markerEl, nextSnapshot, motionStatic, widthTier, workspaceTrigger)
       if (ringDisabled || !cardEl) {
-        markerEl.style.removeProperty('--agy-card-ring-h')
+        removeStylePropertyIfPresent(markerEl, '--agy-card-ring-h')
         resizeObserver?.disconnect()
         resizeObserver = undefined
         resizeObserverCard = null
       } else {
-        if (measuredHeight > 0) markerEl.style.setProperty('--agy-card-ring-h', `${measuredHeight}px`)
+        if (measuredHeight > 0) setStylePropertyIfChanged(markerEl, '--agy-card-ring-h', `${measuredHeight}px`)
         if (resizeObserverCard !== cardEl) {
           resizeObserver?.disconnect()
           resizeObserver = undefined
@@ -287,7 +316,7 @@ function ComposerStateMarkerCore({
           resizeObserver = new ResizeObserver(() => {
             const nextHeight = observedCard.offsetHeight
             const nextTier = resolveCardWidthTier(observedCard)
-            if (nextHeight > 0) markerEl.style.setProperty('--agy-card-ring-h', `${nextHeight}px`)
+            if (nextHeight > 0) setStylePropertyIfChanged(markerEl, '--agy-card-ring-h', `${nextHeight}px`)
             if (markerEl.getAttribute('data-agy-card-width') !== nextTier) {
               markerEl.setAttribute('data-agy-card-width', nextTier)
               setRenderState(prev => prev.widthTier === nextTier ? prev : { ...prev, widthTier: nextTier })
@@ -313,43 +342,27 @@ function ComposerStateMarkerCore({
     syncAnchors()
     const machine = createComposerStateMachine(gatherFacts().facts, nextSnapshot => commitState(nextSnapshot))
     applyUpdate = () => {
+      if (disposed) return
       syncAnchors()
       const gathered = gatherFacts()
       commitState(machine.update(gathered.facts), gathered)
     }
 
-    // The host may replace the composer card (or move the marker) without
-    // remounting this slot; re-resolve and rebind the observers when that happens.
-    const structureObserver = typeof MutationObserver === 'function'
-      && typeof document !== 'undefined'
-      && document.documentElement
-      ? new MutationObserver(() => {
-          const current = binding
-          const anchors = resolveComposerAnchors(markerEl)
-          if (!current && !anchors.cardEl && !anchors.textboxEl && !anchors.contentEl) return
-          if (current
-            && current.cardEl === anchors.cardEl
-            && current.contentEl === anchors.contentEl
-            && current.textboxEl === anchors.textboxEl) return
-          applyUpdate()
-        })
-      : undefined
-
     reconcileRef.current = applyUpdate
     applyUpdate()
-    if (structureObserver && typeof document !== 'undefined' && document.documentElement) {
-      structureObserver.observe(document.documentElement, { childList: true, subtree: true })
-    }
 
     const cleanups: Array<() => void> = []
     cleanups.push(observeMotionMedia((nextMedia) => {
       mediaSnapshot = nextMedia
-      applyUpdate()
+      coalescer.schedule()
     }))
 
     return () => {
+      disposed = true
+      coalescer.cancel()
       reconcileRef.current = null
       structureObserver?.disconnect()
+      structureRoot = null
       disposeBinding()
       for (const cleanup of cleanups) cleanup()
       machine.dispose()
