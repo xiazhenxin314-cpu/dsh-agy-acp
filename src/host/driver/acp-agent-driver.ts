@@ -42,6 +42,7 @@ import {
   unsettledWatermark,
   resolveBrainReader,
   type AcpSessionOpenResult,
+  type LiveAcpSessionEntry,
 } from './driver-helpers.js'
 import type { BrainReaderDep } from './driver-recorder-types.js'
 import { buildAcpTurnPreamble } from './driver-prompt-recording.js'
@@ -76,6 +77,7 @@ type DriverSessionLike = SessionAppendLike & {
 export class AcpAgentDriver {
   private readonly activeTurns = new Map<string, ActiveAgyTurn>()
   private readonly sessionTenants = new Map<string, string>()
+  private readonly liveAcpSessions = new Map<string, LiveAcpSessionEntry>()
   private readonly streamRevisions = new Map<string, number>()
   /** Live attempt counter, monotone within one attached Agent lifecycle and reset with the revisions. */
   private readonly streamAttempts = new Map<string, number>()
@@ -118,6 +120,7 @@ export class AcpAgentDriver {
     this.activity.forget(agent)
     this.streamRevisions.delete(id)
     this.streamAttempts.delete(id)
+    this.liveAcpSessions.delete(id)
     const active = this.activeTurns.get(id)
     active?.controller.abort()
     const tenantKey = this.sessionTenants.get(id)
@@ -287,12 +290,14 @@ export class AcpAgentDriver {
         : await this.deps.pool.ensureLink(signal)
       linkIdentity = link.identity
       saved = this.deps.sessionStore.get(sessionId)
+      const priorLive = this.liveAcpSessions.get(sessionId)
       opened = await openOrReuseAcpSession({
         link,
         sessionId,
         cwd,
         currentReplaceGen,
         saved,
+        liveSession: priorLive,
         systemPromptAppend: promptAssembly.append,
         ctx: this.deps.ctx,
         prepareMcp: () => this.prepareMcpServers(sessionId, agent),
@@ -315,7 +320,16 @@ export class AcpAgentDriver {
         this.deps.config,
         targetSelection,
         signal,
+        opened.reusedLive ? priorLive : undefined,
       )
+      this.liveAcpSessions.set(sessionId, {
+        acpSessionId: activeAcpId,
+        linkIdentity,
+        cwd,
+        replaceGen: currentReplaceGen,
+        ...(targetSelection.modelId ? { modelId: targetSelection.modelId } : {}),
+        ...(targetSelection.reasoningEffort ? { reasoningEffort: targetSelection.reasoningEffort } : {}),
+      })
 
       const { blocks: acpPrompt, nextSyncedCount } = buildDriverPromptBlocks(
         agent,
@@ -389,6 +403,7 @@ export class AcpAgentDriver {
         reasoningEffort: targetSelection.reasoningEffort,
       })
     } catch (err) {
+      if (!signal.aborted) this.liveAcpSessions.delete(sessionId)
       // A cancel we triggered for a persistence failure is an error outcome, not a user abort.
       // The update failure is the original cause: a rejected prompt only reports the
       // aborted link, so the turn is closed with, and later rethrown as, that failure.
@@ -431,6 +446,7 @@ export class AcpAgentDriver {
     await this.activity.dispose()
     for (const key of this.sessionTenants.values()) this.deps.mcpBridge.releaseTenant(key)
     this.sessionTenants.clear()
+    this.liveAcpSessions.clear()
     this.streamRevisions.clear()
     this.streamAttempts.clear()
   }

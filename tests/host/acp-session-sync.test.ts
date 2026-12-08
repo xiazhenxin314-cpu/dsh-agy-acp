@@ -19,6 +19,7 @@ import {
   commitSyncWatermark,
   openOrReuseAcpSession,
   resolveLiveCwd,
+  syncAcpSessionOptions,
   unsettledWatermark,
 } from '../../lib/host/driver/driver-helpers.js'
 import { assembleAcpSystemPrompt, filterAntigravityRuntimeContexts } from '../../lib/host/adapter/trajectory-prompt.js'
@@ -155,6 +156,45 @@ describe('openOrReuseAcpSession', () => {
     const opened = await openOrReuseAcpSession(opts)
     assert.equal(opened.isFreshAcpSession, true)
     assert.deepEqual(link.calls.close, ['acp-1'])
+  })
+
+  it('hot-reuses a live session on the same link without session/load or MCP tenant churn', async () => {
+    const link = fakeLink()
+    let prepareCalls = 0
+    const opts = {
+      ...openOptions({ link, saved: record() }),
+      liveSession: { acpSessionId: 'acp-1', linkIdentity: 'link-a', cwd: '/work', replaceGen: 0 },
+      prepareMcp: async () => { prepareCalls += 1; return { mcpServers: [], tenantKey: 'tenant-2' } },
+    }
+    const opened = await openOrReuseAcpSession(opts)
+    assert.deepEqual(opened, { acpSessionId: 'acp-1', isFreshAcpSession: false, reusedLive: true })
+    assert.equal(prepareCalls, 0)
+    assert.deepEqual(link.calls.load, [])
+    assert.deepEqual(link.calls.create, [])
+    assert.deepEqual(opts.committed, [])
+  })
+
+  it('skips unchanged setConfigOption calls on live reuse and applies only changed options', async () => {
+    const calls = []
+    const link = {
+      closed: false,
+      catalog: { modelOptionId: 'model', thoughtOptionId: 'thought_level', modeOptionId: null, models: [] },
+      async setConfigOption(_sid, configId, value) { calls.push({ configId, value }) },
+    }
+    await syncAcpSessionOptions(
+      {}, link, 'acp-1', 'dsh-1', {}, {},
+      { modelId: 'gemini-4-hydrogen', reasoningEffort: 'high' },
+      undefined,
+      { modelId: 'gemini-4-hydrogen', reasoningEffort: 'high' },
+    )
+    assert.deepEqual(calls, [])
+    await syncAcpSessionOptions(
+      {}, link, 'acp-1', 'dsh-1', {}, {},
+      { modelId: 'gemini-4-hydrogen', reasoningEffort: 'xhigh' },
+      undefined,
+      { modelId: 'gemini-4-hydrogen', reasoningEffort: 'high' },
+    )
+    assert.deepEqual(calls, [{ configId: 'thought_level', value: 'xhigh' }])
   })
 })
 

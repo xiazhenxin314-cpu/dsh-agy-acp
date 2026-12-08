@@ -127,10 +127,11 @@ export async function syncAcpSessionOptions(
   config: AgyAcpPluginConfig,
   target: { readonly modelId?: string; readonly reasoningEffort?: string },
   signal?: AbortSignal,
+  applied?: { readonly modelId?: string; readonly reasoningEffort?: string },
 ): Promise<void> {
   if (typeof link.setConfigOption === 'function') {
     const modelOptionId = link.catalog?.modelOptionId
-    if (target.modelId && modelOptionId && !isBridgedModelId(target.modelId)) {
+    if (target.modelId && modelOptionId && !isBridgedModelId(target.modelId) && applied?.modelId !== target.modelId) {
       try {
         await link.setConfigOption(acpSessionId, modelOptionId, target.modelId, signal)
       } catch (err) {
@@ -139,7 +140,7 @@ export async function syncAcpSessionOptions(
       }
     }
     const thoughtOptionId = link.catalog?.thoughtOptionId
-    if (target.reasoningEffort && thoughtOptionId) {
+    if (target.reasoningEffort && thoughtOptionId && applied?.reasoningEffort !== target.reasoningEffort) {
       try {
         await link.setConfigOption(acpSessionId, thoughtOptionId, target.reasoningEffort, signal)
       } catch (err) {
@@ -162,11 +163,23 @@ export async function syncAcpSessionOptions(
   }
 }
 
+/** In-memory live ACP session already opened on the current link. */
+export interface LiveAcpSessionEntry {
+  readonly acpSessionId: string
+  readonly linkIdentity: string
+  readonly cwd: string
+  readonly replaceGen: number
+  readonly modelId?: string
+  readonly reasoningEffort?: string
+}
+
 /** One ACP session selected for a turn. */
 export interface AcpSessionOpenResult {
   readonly acpSessionId: string
   /** True when a new ACP session was created, so the caller must seed full context. */
   readonly isFreshAcpSession: boolean
+  /** True when the session was already live on this link (no session/load or MCP re-registration). */
+  readonly reusedLive?: boolean
 }
 
 export async function openOrReuseAcpSession(opts: {
@@ -175,6 +188,7 @@ export async function openOrReuseAcpSession(opts: {
   cwd: string
   currentReplaceGen: number
   saved: ReturnType<AcpSessionStore['get']>
+  liveSession?: LiveAcpSessionEntry
   systemPromptAppend: string | undefined
   prepareMcp: () => Promise<{ mcpServers?: McpServer[]; tenantKey?: string }>
   commitTenant: (tenantKey: string | undefined) => void
@@ -184,6 +198,22 @@ export async function openOrReuseAcpSession(opts: {
   ctx?: Context
 }): Promise<AcpSessionOpenResult> {
   const saved = opts.saved
+  const live = opts.liveSession
+  if (
+    saved !== undefined
+    && live !== undefined
+    && !opts.link.closed
+    && live.acpSessionId === saved.acpSessionId
+    && live.linkIdentity === opts.link.identity
+    && saved.linkIdentity === opts.link.identity
+    && live.cwd === opts.cwd
+    && saved.cwd === opts.cwd
+    && live.replaceGen === opts.currentReplaceGen
+    && saved.lastSurfaceReplaceGeneration === opts.currentReplaceGen
+  ) {
+    return { acpSessionId: saved.acpSessionId, isFreshAcpSession: false, reusedLive: true }
+  }
+
   const reusable = saved !== undefined
     && typeof saved.linkIdentity === 'string'
     && saved.linkIdentity === opts.link.identity
