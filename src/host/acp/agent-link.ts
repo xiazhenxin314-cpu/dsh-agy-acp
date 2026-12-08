@@ -247,6 +247,10 @@ export class AcpAgentLink {
     return res
   }
 
+  async authenticate(methodId: string, signal?: AbortSignal): Promise<void> {
+    await this.connection.agent.request(AGENT_METHODS.authenticate, { methodId }, { cancellationSignal: signal, stopWaitingOnCancel: true })
+  }
+
   private handleMetaSessionUpdate(acpSessionId: string, update: SessionUpdate): void {
     if (update.sessionUpdate === 'available_commands_update') {
       const cmds = normalizeAvailableCommands(update.availableCommands)

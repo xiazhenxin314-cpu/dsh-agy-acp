@@ -177,13 +177,13 @@ test('a manual native choice removes the hybrid override immediately and rolls b
   if (typeof change === 'function') change({ target: { value: 'dsh-native' } })
   assert.equal(root.has('data-agy-theme'), false)
   assert.equal(layers.size, 0)
-  assert.equal(fixture.requests[2].path, '/api/agy-acp/config')
-  assert.deepEqual(JSON.parse(fixture.requests[2].body ?? ''), { dshTheme: 'dsh-native' })
+  assert.equal(fixture.requests[3].path, '/api/agy-acp/config')
+  assert.deepEqual(JSON.parse(fixture.requests[3].body ?? ''), { dshTheme: 'dsh-native' })
   await drain()
   assert.equal(root.get('data-agy-theme'), 'editorial-warm')
   assert.equal(layers.size, 1)
   fixture.stop()
-  assert.equal(fixture.requests[2].signal.aborted, true)
+  assert.equal(fixture.requests[3].signal.aborted, true)
   assert.equal(layers.size, 0)
   assert.equal(root.has('data-agy-theme'), false)
 })
@@ -214,9 +214,9 @@ test('a blank switch refreshes the AGY catalog if startup discovery had not comp
   assert.deepEqual(structuredClone(calls), [])
   // pre-flight catalog refresh, the transition, then the authoritative snapshot replace
   assert.deepEqual(fixture.requests.map(request => request.path), [
-    '/api/agy-acp/status', '/api/agy-acp-themes/status', '/api/agy-acp/status', '/api/agy-acp/session-engine', '/api/agy-acp/status',
+    '/api/agy-acp/status', '/api/agy-acp-themes/status', '/api/agy-acp-provider/status', '/api/agy-acp/status', '/api/agy-acp/session-engine', '/api/agy-acp/status',
   ])
-  assert.deepEqual(JSON.parse(fixture.requests[3].body ?? '{}'), {
+  assert.deepEqual(JSON.parse(fixture.requests[4].body ?? '{}'), {
     sessionId: 'source',
     engine: 'agy-acp',
     provider: 'agy-acp',

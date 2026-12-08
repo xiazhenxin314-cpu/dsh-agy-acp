@@ -12,6 +12,7 @@ import { EngineStatusIndicator } from '../../features/engine-toggle/EngineStatus
 import type { EngineStore } from '../../features/engine-toggle/store.js'
 import { AgyModelPicker } from '../../features/model-selector/AgyModelPicker.js'
 import type { ModelLabelSlotRegistry } from '../../features/model-selector/ModelLabelBridge.js'
+import type { ProviderController } from '../../features/dsh-provider/controller.js'
 import type { ThemeController } from '../../features/theme-engine/controller.js'
 import { createOptionalBlockService } from '../../features/theme-engine/composer-dom-bridge.js'
 import { renderComposerOverlay, type OverlaySlotProps } from '../../features/theme-engine/ComposerOverlay.js'
@@ -21,13 +22,14 @@ type LeftProps = PropsRuntime<'conversation.input.left'> & PropsLocale<typeof LO
 type RightProps = PropsRuntime<'conversation.input.right'> & PropsLocale<typeof LOCALE_NS>
 
 function RightModelPicker({
-  sessionId, engine, slots, useProjection, useDocumentPortal, t,
-}: RightProps & { engine: EngineStore; slots?: ModelLabelSlotRegistry }) {
+  sessionId, engine, provider, slots, useProjection, useDocumentPortal, t,
+}: RightProps & { engine: EngineStore; provider?: ProviderController; slots?: ModelLabelSlotRegistry }) {
   const runtime = useProjection?.(AGY_PROJECTION_KEY)
   return (
     <AgyModelPicker
       sessionId={sessionId}
       engine={engine}
+      provider={provider}
       slots={slots}
       runtime={runtime}
       useDocumentPortal={useDocumentPortal}
@@ -36,7 +38,7 @@ function RightModelPicker({
   )
 }
 
-export function registerInputSlot(ctx: Context, themes?: ThemeController, engine?: EngineStore): void {
+export function registerInputSlot(ctx: Context, themes?: ThemeController, engine?: EngineStore, provider?: ProviderController): void {
   const blockService = createOptionalBlockService(ctx)
 
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
@@ -55,7 +57,7 @@ export function registerInputSlot(ctx: Context, themes?: ThemeController, engine
       id: `${PLUGIN_ID}/agy-model-picker`,
       order: 50,
       locale: LOCALE_NS,
-    }, (props: RightProps) => <RightModelPicker {...props} engine={engine} slots={slots} />))
+    }, (props: RightProps) => <RightModelPicker {...props} engine={engine} provider={provider} slots={slots} />))
   }
 
   ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({

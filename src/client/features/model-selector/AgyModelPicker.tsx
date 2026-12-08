@@ -12,14 +12,15 @@ import {
 } from 'react'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { AGY_PROVIDER_ID } from '../../../shared/constants.js'
+import { AGY_PROVIDER_ID, isBridgedModelId } from '../../../shared/constants.js'
 import type { AgyAdvertisedModel, AgyRuntimeProjectionView } from '../../../shared/contracts.js'
 import type { AgyTranslate } from '../../messages.js'
 import { GeminiAuroraIcon } from '../brand-marks/BrandIcons.js'
 import { LockIcon } from '../engine-toggle/EngineToggleBar.js'
+import type { ProviderController } from '../dsh-provider/controller.js'
 import type { EngineStore } from '../engine-toggle/store.js'
 import { engineSessionView } from '../engine-toggle/view.js'
-import { AgyModelMenu, ChevronDownIcon, type PickerPane } from './AgyModelMenu.js'
+import { AgyModelMenu, ChevronDownIcon, type ModelSourceTab, type PickerPane } from './AgyModelMenu.js'
 import {
   computePopoverCoords,
   filterAgyModels,
@@ -37,6 +38,7 @@ import {
 export interface AgyModelPickerProps {
   sessionId: SessionId
   engine: EngineStore
+  provider?: ProviderController
   t: AgyTranslate
   /** Optional slot registry used to bridge `conversation.input.model.label` safely. */
   slots?: ModelLabelSlotRegistry
@@ -45,12 +47,15 @@ export interface AgyModelPickerProps {
   useDocumentPortal?: GlobalStandardProps['useDocumentPortal']
 }
 
+const EMPTY_PROVIDER_SUB = () => () => {}
+const EMPTY_PROVIDER_STATE = { enabled: false, loading: false, saving: false, saveFailed: false, availableDshModels: [], enabledModels: [], advertisedBridgedModels: [] } as const
 const MENU_ITEM_SELECTOR = 'button[role="menuitem"]:not([disabled]), button[role="menuitemradio"]:not([disabled])'
 
 export function AgyModelPicker({
-  sessionId, engine, t, slots, runtime, useDocumentPortal,
+  sessionId, engine, provider, t, slots, runtime, useDocumentPortal,
 }: AgyModelPickerProps) {
   const view = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
+  const providerSnap = useSyncExternalStore(provider ? provider.subscribe : EMPTY_PROVIDER_SUB, provider ? provider.getSnapshot : () => EMPTY_PROVIDER_STATE)
   const Portal = useDocumentPortal?.()
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -63,6 +68,7 @@ export function AgyModelPicker({
 
   const [open, setOpen] = useState(false)
   const [pane, setPane] = useState<PickerPane>('root')
+  const [sourceTab, setSourceTab] = useState<ModelSourceTab>('agy')
   const [query, setQuery] = useState('')
   const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null)
   const [selectionFocus, setSelectionFocus] = useState(false)
@@ -80,9 +86,14 @@ export function AgyModelPicker({
   const switching = session.switching
   const inactive = lockedDisabled || switching
 
-  const models = view.status?.availableAgyModels ?? []
+  const agyModels = view.status?.availableAgyModels ?? []
+  const dshModels = providerSnap.enabled ? providerSnap.advertisedBridgedModels : []
+  const showSourceTabs = dshModels.length > 0
+  const effectiveSourceTab: ModelSourceTab = showSourceTabs ? sourceTab : 'agy'
+  const allModels = useMemo(() => [...agyModels, ...dshModels], [agyModels, dshModels])
+  const models = effectiveSourceTab === 'dsh' ? dshModels : agyModels
   const { activeModel, efforts, activeEffort } = resolveActiveModelAndEffort(
-    models, session.model, session.reasoningEffort,
+    allModels, session.model, session.reasoningEffort,
   )
   const activeEffortId = activeEffort?.id
   const showSearch = models.length > 4
@@ -190,6 +201,7 @@ export function AgyModelPicker({
     setSelectionFocus(false)
     setQuery('')
     setHighlightedIndex(null)
+    setSourceTab(showSourceTabs && isBridgedModelId(activeModel?.id ?? session.model) ? 'dsh' : 'agy')
     if (!activeModel) paneFocusRef.current = 'drill'
     setPane(activeModel ? 'root' : 'model')
     setOpen(true)
@@ -342,6 +354,9 @@ export function AgyModelPicker({
       switching={switching}
       inactive={inactive}
       modelsCount={models.length}
+      showSourceTabs={showSourceTabs}
+      sourceTab={effectiveSourceTab}
+      onSourceTabChange={(next) => { setSourceTab(next); setQuery(''); setHighlightedIndex(0) }}
       showSearch={showSearch}
       query={query}
       onQueryChange={(next) => { setQuery(next); setHighlightedIndex(0) }}

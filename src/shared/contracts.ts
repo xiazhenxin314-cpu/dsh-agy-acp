@@ -104,6 +104,41 @@ export interface AgyAdvertisedModel {
   readonly contextWindow: number
   readonly efforts: readonly { readonly id: string; readonly name: string }[]
   readonly defaultEffort?: string
+  readonly source?: 'agy' | 'dsh'
+  readonly providerName?: string
+  readonly supportsImages?: boolean
+}
+
+/** One DSH model allowlisted by the `./provider` subpath plugin for AGY ACP bridging. */
+export interface AgyBridgedModelRef {
+  readonly provider: string
+  readonly model: string
+}
+
+/** One live DSH `ctx.llm` model discovered for the Settings Models allowlist tab. */
+export interface AgyDshCatalogModel {
+  readonly provider: string
+  readonly providerName: string
+  readonly model: string
+  readonly name: string
+  readonly description?: string
+  readonly contextWindow: number
+  readonly supportsImages: boolean
+  readonly efforts: readonly { readonly id: string; readonly name: string }[]
+  readonly defaultEffort?: string
+}
+
+/** Reply of `GET /api/agy-acp-provider/status`; reachable only while `./provider` is active. */
+export interface AgyProviderStatusResponse {
+  readonly enabled: true
+  readonly availableDshModels: readonly AgyDshCatalogModel[]
+  readonly enabledModels: readonly AgyBridgedModelRef[]
+  readonly advertisedBridgedModels: readonly AgyAdvertisedModel[]
+}
+
+/** Body of `POST /api/agy-acp-provider/config`. */
+export interface UpdateAgyProviderConfigRequest {
+  readonly enabledModels: readonly AgyBridgedModelRef[]
 }
 
 export interface AgyThemeConfigSnapshot {

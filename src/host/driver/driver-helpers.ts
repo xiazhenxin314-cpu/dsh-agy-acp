@@ -3,6 +3,7 @@ import type { ContentBlock as AcpContentBlock, McpServer } from '@agentclientpro
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock as DshContentBlock, RequestMessage, UserMessage } from '@deepseek-ai/dsh-llm'
+import { isBridgedModelId } from '../../shared/constants.js'
 import { buildAcpPromptForTurn } from '../adapter/compaction-guard.js'
 import type { AcpAgentLink } from '../acp/agent-link.js'
 import type { AcpSessionRecord, AcpSessionStore } from '../acp/session-store.js'
@@ -129,7 +130,7 @@ export async function syncAcpSessionOptions(
 ): Promise<void> {
   if (typeof link.setConfigOption === 'function') {
     const modelOptionId = link.catalog?.modelOptionId
-    if (target.modelId && modelOptionId) {
+    if (target.modelId && modelOptionId && !isBridgedModelId(target.modelId)) {
       try {
         await link.setConfigOption(acpSessionId, modelOptionId, target.modelId, signal)
       } catch (err) {

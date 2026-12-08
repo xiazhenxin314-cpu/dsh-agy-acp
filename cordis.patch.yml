@@ -5,6 +5,9 @@
     - id: agy-acp-themes
       name: '@xiaoxia/dsh-agy-acp/themes'
       config: {}
+    - id: agy-acp-provider
+      name: '@xiaoxia/dsh-agy-acp/provider'
+      config: {}
     - id: agy-acp-memory
       name: '@xiaoxia/dsh-agy-acp/memory'
       config: {}

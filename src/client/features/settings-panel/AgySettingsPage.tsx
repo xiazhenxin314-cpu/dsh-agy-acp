@@ -6,9 +6,11 @@ import type { EngineStore } from '../engine-toggle/store.js'
 import type { ThemeController } from '../theme-engine/controller.js'
 import { ThemeGlyph } from '../theme-engine/ThemeGlyph.js'
 import { ThemeSettingsPanel } from '../theme-engine/ThemeSettingsPage.js'
+import type { ProviderController } from '../dsh-provider/controller.js'
+import { ModelsGlyph, ProviderSettingsPanel } from '../dsh-provider/ProviderSettingsPanel.js'
 import type { AuthStore } from './auth-store.js'
 
-interface SettingsPageProps { engine: EngineStore; auth: AuthStore; themes: ThemeController; t: AgyTranslate }
+interface SettingsPageProps { engine: EngineStore; auth: AuthStore; themes: ThemeController; provider?: ProviderController; t: AgyTranslate }
 
 function formatResetTime(raw: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw || null
@@ -247,25 +249,28 @@ function RuntimeCard({ engine, status, t }: {
   )
 }
 
-export function AgySettingsPage({ engine, auth, themes, t }: SettingsPageProps) {
+const EMPTY_SUB = () => () => {}
+const EMPTY_PROVIDER_SNAP = { enabled: false, loading: false, saving: false, saveFailed: false, availableDshModels: [], enabledModels: [], advertisedBridgedModels: [] } as const
+export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsPageProps) {
   const engineSnap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const authSnap = useSyncExternalStore(auth.subscribe, auth.getSnapshot)
   const themeSnap = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
-  const [tab, setTab] = useState<'main' | 'theme'>('main')
+  const providerSnap = useSyncExternalStore(provider ? provider.subscribe : EMPTY_SUB, provider ? provider.getSnapshot : () => EMPTY_PROVIDER_SNAP)
+  const [tab, setTab] = useState<'main' | 'models' | 'theme'>('main')
   const status = engineSnap.status
   const loginState = (authSnap.authStatus ?? status?.authStatus)?.loginState
-  // The theme entry exists only while the `./themes` subpath plugin answers enabled:true.
+  const modelsTabVisible = Boolean(provider && providerSnap.enabled)
   const themeTabVisible = themeSnap.enabled
-  const activeTab = tab === 'theme' && themeTabVisible ? 'theme' : 'main'
+  const visibleTabs: Array<'main' | 'models' | 'theme'> = ['main', ...(modelsTabVisible ? ['models' as const] : []), ...(themeTabVisible ? ['theme' as const] : [])]
+  const activeTab = visibleTabs.includes(tab) ? tab : 'main'
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    let nextTab: 'main' | 'theme'
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      nextTab = activeTab === 'main' && themeTabVisible ? 'theme' : 'main'
-    } else if (event.key === 'Home') {
-      nextTab = 'main'
-    } else if (event.key === 'End' && themeTabVisible) {
-      nextTab = 'theme'
-    } else return
+    const idx = visibleTabs.indexOf(activeTab)
+    let nextTab: 'main' | 'models' | 'theme'
+    if (event.key === 'ArrowRight') nextTab = visibleTabs[(idx + 1) % visibleTabs.length]!
+    else if (event.key === 'ArrowLeft') nextTab = visibleTabs[(idx - 1 + visibleTabs.length) % visibleTabs.length]!
+    else if (event.key === 'Home') nextTab = visibleTabs[0]!
+    else if (event.key === 'End') nextTab = visibleTabs[visibleTabs.length - 1]!
+    else return
     event.preventDefault()
     setTab(nextTab)
     event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`#agy-acp-tab-${nextTab}`)?.focus()
@@ -274,6 +279,7 @@ export function AgySettingsPage({ engine, auth, themes, t }: SettingsPageProps) 
   useEffect(() => { void engine.refreshStatus() }, [engine])
   // Re-read the theme entry once on open: a plugin enable/disable then shows up without polling.
   useEffect(() => { void themes.refresh() }, [themes])
+  useEffect(() => { if (provider) void provider.refresh() }, [provider])
   useEffect(() => {
     auth.setPollingActive(loginState === 'pending')
     return () => auth.setPollingActive(false)
@@ -322,6 +328,15 @@ export function AgySettingsPage({ engine, auth, themes, t }: SettingsPageProps) 
             <GeminiAuroraIcon size={15} />
             <span>{t('settings.subTab.main')}</span>
           </button>
+          {modelsTabVisible && (
+            <button type="button" role="tab" id="agy-acp-tab-models" className="agy-acp-settings-tab"
+              aria-selected={activeTab === 'models'} aria-controls="agy-acp-models-panel"
+              tabIndex={activeTab === 'models' ? 0 : -1} data-active={activeTab === 'models' ? 'true' : undefined}
+              onClick={() => setTab('models')} onKeyDown={onTabKeyDown}>
+              <ModelsGlyph size={15} />
+              <span>{t('settings.subTab.models')}</span>
+            </button>
+          )}
           {themeTabVisible && (
             <button type="button" role="tab" id="agy-acp-tab-theme" className="agy-acp-settings-tab"
               aria-selected={activeTab === 'theme'} aria-controls="agy-acp-theme-panel"
@@ -382,6 +397,10 @@ export function AgySettingsPage({ engine, auth, themes, t }: SettingsPageProps) 
           </div>
         </section>
             <RuntimeCard status={status} engine={engine} t={t} />
+          </div>
+        ) : activeTab === 'models' && provider ? (
+          <div className="agy-acp-settings-tabpanel" role="tabpanel" id="agy-acp-models-panel" aria-labelledby="agy-acp-tab-models">
+            <ProviderSettingsPanel provider={provider} t={t} />
           </div>
         ) : (
           <div className="agy-acp-settings-tabpanel" role="tabpanel" id="agy-acp-theme-panel" aria-labelledby="agy-acp-tab-theme">

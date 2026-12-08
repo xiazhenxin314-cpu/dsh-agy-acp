@@ -15,7 +15,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionPromptRequest, SessionPromptValue } from '@deepseek-ai/dsh-api-session-controller'
 import { RemoteError, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
-import { AGY_PROVIDER_ID } from '../../shared/constants.js'
+import { AGY_PROVIDER_ID, parseBridgedModelId } from '../../shared/constants.js'
 import type { AgyAcpPluginConfig } from '../config.js'
 import type { AgyProcessPool } from '../acp/process-pool.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
@@ -26,6 +26,7 @@ import { bridgeAcpPermission } from '../approval/permission-bridge.js'
 import { announceEngineState, stateWithTurn } from '../gate/engine-control.js'
 import type { FamilyDefaultTracker } from '../gate/family-defaults.js'
 import type { McpBridge } from '../mcp/mcp-bridge.js'
+import { getActiveProviderRuntime } from '../provider-state.js'
 import { getOptionalService } from '../service-lookup.js'
 import type { McpToolCatalog } from '../tools/mcp-catalog.js'
 import { hasAcceptedRequest } from './admission-acceptance.js'
@@ -276,7 +277,14 @@ export class AcpAgentDriver {
 
     const cancelRemote = () => { void active.cancelRemote?.().catch(() => {}) }
     try {
-      const link = await this.deps.pool.ensureLink(signal)
+      const bridgedTarget = parseBridgedModelId(targetSelection.modelId)
+      const link = bridgedTarget
+        ? await (() => {
+            const providerRuntime = getActiveProviderRuntime()
+            if (!providerRuntime) throw new Error('dsh-agy-acp: DSH model bridge (./provider) is disabled.')
+            return providerRuntime.ensureBridgedLink(bridgedTarget, targetSelection.reasoningEffort, signal)
+          })()
+        : await this.deps.pool.ensureLink(signal)
       linkIdentity = link.identity
       saved = this.deps.sessionStore.get(sessionId)
       opened = await openOrReuseAcpSession({

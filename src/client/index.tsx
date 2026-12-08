@@ -3,6 +3,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { installClientPromptGate } from './features/engine-toggle/prompt-gate.js'
 import { createEngineStore } from './features/engine-toggle/store.js'
 import { createAuthStore } from './features/settings-panel/auth-store.js'
+import { createProviderController } from './features/dsh-provider/controller.js'
 import { createThemeController } from './features/theme-engine/controller.js'
 import { installMessages } from './messages.js'
 import { registerToolSlot } from './slots/conversation-chat/register.js'
@@ -24,12 +25,13 @@ export function apply(ctx: Context): void {
   installClientPromptGate(ctx, engine.awaitSessionReady)
   const themes = createThemeController(ctx, engine)
   const auth = createAuthStore(ctx, engine)
+  const provider = createProviderController(ctx)
   registerSidebarSlot(ctx, engine, themes)
   registerSidebarSessionSlots(ctx, engine)
   registerHeroSlot(ctx, engine, themes)
   registerToolSlot(ctx)
-  registerInputSlot(ctx, themes, engine)
+  registerInputSlot(ctx, themes, engine, provider)
   registerConversationDockSlot(ctx, engine)
   registerWorkbenchRightSidebar(ctx, engine)
-  registerSettingsSlot(ctx, engine, themes, auth)
+  registerSettingsSlot(ctx, engine, themes, auth, provider)
 }

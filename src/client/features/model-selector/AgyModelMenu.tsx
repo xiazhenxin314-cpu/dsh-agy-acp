@@ -10,6 +10,7 @@ import type { AgyModelGroup } from './helpers.js'
 import { AgyModelLabel, type SafeModelLabelComponent } from './ModelLabelBridge.js'
 
 export type PickerPane = 'root' | 'model' | 'effort'
+export type ModelSourceTab = 'agy' | 'dsh'
 
 export function ChevronDownIcon() {
   return (
@@ -54,6 +55,9 @@ export interface AgyModelMenuProps {
   readonly switching: boolean
   readonly inactive: boolean
   readonly modelsCount: number
+  readonly showSourceTabs?: boolean
+  readonly sourceTab?: ModelSourceTab
+  readonly onSourceTabChange?: (next: ModelSourceTab) => void
   readonly showSearch: boolean
   readonly query: string
   readonly onQueryChange: (next: string) => void
@@ -73,7 +77,7 @@ export interface AgyModelMenuProps {
 
 export function AgyModelMenu({
   id, pane, menuRef, searchRef, itemRefs, anchorCss, t, switching, inactive,
-  modelsCount, showSearch, query, onQueryChange, groupedModels, activeModel,
+  modelsCount, showSourceTabs, sourceTab = 'agy', onSourceTabChange, showSearch, query, onQueryChange, groupedModels, activeModel,
   displayModelName, activeModelIndex, onHighlight, efforts, activeEffort,
   labelComponent, errorKey, onDrill, onPickModel, onPickEffort,
 }: AgyModelMenuProps) {
@@ -137,6 +141,30 @@ export function AgyModelMenu({
 
       {pane === 'model' && (
         <>
+          {showSourceTabs && onSourceTabChange && (
+            <div className="agy-acp-model-source-tabs" role="tablist" aria-label={t('model.sourceTabsLabel')}>
+              <button
+                type="button"
+                role="tab"
+                className="agy-acp-model-source-tab"
+                data-source-tab="agy"
+                aria-selected={sourceTab === 'agy'}
+                data-active={sourceTab === 'agy' ? 'true' : undefined}
+                disabled={inactive}
+                onClick={() => onSourceTabChange('agy')}
+              >{t('model.sourceTabAgy')}</button>
+              <button
+                type="button"
+                role="tab"
+                className="agy-acp-model-source-tab"
+                data-source-tab="dsh"
+                aria-selected={sourceTab === 'dsh'}
+                data-active={sourceTab === 'dsh' ? 'true' : undefined}
+                disabled={inactive}
+                onClick={() => onSourceTabChange('dsh')}
+              >{t('model.sourceTabDsh')}</button>
+            </div>
+          )}
           {showSearch && (
             <div className="agy-acp-model-search-row">
               <input

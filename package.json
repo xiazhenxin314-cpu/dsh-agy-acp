@@ -16,6 +16,10 @@
       "types": "./lib/host/themes.d.ts",
       "default": "./lib/host/themes.js"
     },
+    "./provider": {
+      "types": "./lib/host/provider.d.ts",
+      "default": "./lib/host/provider.js"
+    },
     "./memory": {
       "types": "./lib/host/memory.d.ts",
       "default": "./lib/host/memory.js"
@@ -45,6 +49,8 @@
     "./icon": "./icon.svg",
     "./themes/locale/*.json": "./locale/themes/*.json",
     "./themes/icon": "./assets/themes-icon.svg",
+    "./provider/locale/*.json": "./locale/provider/*.json",
+    "./provider/icon": "./assets/provider-icon.svg",
     "./memory/locale/*.json": "./locale/memory/*.json",
     "./memory/icon": "./assets/memory-icon.svg",
     "./cordis/locale/*.json": "./locale/cordis/*.json",
@@ -67,6 +73,7 @@
     "locale",
     "icon.svg",
     "assets/themes-icon.svg",
+    "assets/provider-icon.svg",
     "assets/memory-icon.svg",
     "assets/cordis-icon.svg",
     "assets/present-icon.svg",

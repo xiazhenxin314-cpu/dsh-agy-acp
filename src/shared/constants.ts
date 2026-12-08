@@ -2,6 +2,7 @@
 
 export const PLUGIN_ID = '@xiaoxia/dsh-agy-acp'
 export const THEMES_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/themes'
+export const PROVIDER_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/provider'
 export const MEMORY_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/memory'
 export const CORDIS_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/cordis'
 export const PRESENT_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/present'
@@ -47,6 +48,32 @@ export const THEMES_ENTRY_ID = 'agy-acp-themes'
 export const API_THEMES_PREFIX = '/api/agy-acp-themes'
 export const API_THEMES_STATUS_PATH = `${API_THEMES_PREFIX}/status`
 export const API_THEMES_CONFIG_PATH = `${API_THEMES_PREFIX}/config`
+
+/** `./provider` subpath plugin: bridges existing DSH `ctx.llm` models into `agy acp`. */
+export const PROVIDER_ENTRY_ID = 'agy-acp-provider'
+export const API_PROVIDER_PREFIX = '/api/agy-acp-provider'
+export const API_PROVIDER_STATUS_PATH = `${API_PROVIDER_PREFIX}/status`
+export const API_PROVIDER_CONFIG_PATH = `${API_PROVIDER_PREFIX}/config`
+export const DSH_BRIDGE_MODEL_PREFIX = 'dsh-bridge:'
+
+export function encodeBridgedModelId(provider: string, model: string): string {
+  return `${DSH_BRIDGE_MODEL_PREFIX}${provider}/${model}`
+}
+
+export function parseBridgedModelId(modelId: string | undefined | null): { readonly provider: string; readonly model: string } | null {
+  if (typeof modelId !== 'string' || !modelId.startsWith(DSH_BRIDGE_MODEL_PREFIX)) return null
+  const rest = modelId.slice(DSH_BRIDGE_MODEL_PREFIX.length)
+  const slash = rest.indexOf('/')
+  if (slash <= 0 || slash >= rest.length - 1) return null
+  const provider = rest.slice(0, slash).trim()
+  const model = rest.slice(slash + 1).trim()
+  if (!provider || !model) return null
+  return { provider, model }
+}
+
+export function isBridgedModelId(modelId: string | undefined | null): boolean {
+  return parseBridgedModelId(modelId) !== null
+}
 
 export const MEMORY_MCP_TOOL_NAMES = [
   'memory_recall',

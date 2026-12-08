@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP DSH 模型桥接",
+    "description": "通过零补丁本地 Gemini API 回环将 DeepSeek Harness 现有（pi-ai / ctx.llm）模型接入 Antigravity ACP，保留推理档位切换与视觉输入能力，并提供设置页模型白名单与 Hero 选择器切换标签。"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP DSH model bridge",
+    "description": "Bridges existing DeepSeek Harness (pi-ai / ctx.llm) models into Antigravity ACP over a local zero-patch Gemini API loopback, preserving selectable reasoning efforts and vision support with Settings model allowlist and Hero picker tabs."
+  }
+}
