@@ -353,12 +353,14 @@ async function dispatchGet(
     if (!(await requireSessionAccess(res, deps, sessionId))) return
     if (!deps.getCommandsSnapshot) return sendJson(res, 200, buildFallbackCommandsSnapshot(deps, sessionId))
     const controller = new AbortController()
-    const onClose = () => controller.abort()
-    req.once?.('close', onClose)
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort()
+    }
+    res.once?.('close', onClose)
     try {
       return sendJson(res, 200, await deps.getCommandsSnapshot(sessionId, controller.signal))
     } finally {
-      req.off?.('close', onClose)
+      res.off?.('close', onClose)
     }
   }
   if (pathname === API_WORKBENCH_PATH) {

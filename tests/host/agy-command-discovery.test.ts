@@ -332,6 +332,112 @@ describe('AGY automatic command & skill discovery', () => {
     }
   })
 
+  it('aborts GET /api/agy-acp/commands only on premature response close, not req close or ended response close', async () => {
+    let handler: ((req: any, res: any, peer?: any) => Promise<void>) | undefined
+    const ctx = {
+      get: (name: string) =>
+        name === 'webServer'
+          ? {
+              register(opts: { handler: typeof handler }) {
+                handler = opts.handler
+                return () => {}
+              },
+            }
+          : undefined,
+    }
+    const observedSignals: AbortSignal[] = []
+    let releaseSnapshot!: () => void
+    let snapshotGate!: Promise<void>
+    const resetGate = () => {
+      snapshotGate = new Promise<void>((resolve) => { releaseSnapshot = resolve })
+    }
+
+    const unregister = registerAgyWebRoutes({
+      ctx: ctx as never,
+      config: {} as never,
+      pool: { probeBinary: async () => ({ installed: false, path: null, version: null, versionWarning: null }), getCachedModels: () => [] } as never,
+      defaultsTracker: { getDshDefault: () => null, getAgyDefault: () => null, record() {} } as never,
+      authorizeSession: async () => true,
+      getCommandsSnapshot: async (id: string, signal?: AbortSignal) => {
+        if (signal) observedSignals.push(signal)
+        await snapshotGate
+        return {
+          sessionId: id,
+          acpSessionId: null,
+          commands: [],
+          skills: [],
+          commandsRevision: 1,
+          mode: 'default',
+          availableModes: ['default'],
+        }
+      },
+    })
+
+    const makeRes = () => {
+      const ee = new EventEmitter() as EventEmitter & {
+        statusCode: number
+        writableEnded: boolean
+        setHeader(): void
+        end(chunk: string): void
+        body: string
+      }
+      ee.statusCode = 200
+      ee.writableEnded = false
+      ee.body = ''
+      ee.setHeader = () => {}
+      ee.end = (chunk: string) => {
+        ee.writableEnded = true
+        ee.body = chunk
+      }
+      return ee
+    }
+
+    try {
+      // 1. req 'close' (e.g. from req.resume() middleware) must NOT abort getCommandsSnapshot;
+      //    post-end res 'close' must also leave signal un-aborted and detach its listener.
+      resetGate()
+      const req1 = new EventEmitter() as EventEmitter & { method: string; url: string }
+      req1.method = 'GET'
+      req1.url = '/api/agy-acp/commands?sessionId=s1'
+      const res1 = makeRes()
+      const p1 = handler!(req1, res1, { principal: { kind: 'owner' } })
+      await new Promise((r) => setImmediate(r))
+      assert.equal(observedSignals.length, 1)
+      assert.equal(res1.listenerCount('close'), 1)
+
+      req1.emit('close')
+      assert.equal(observedSignals[0]?.aborted, false)
+
+      res1.writableEnded = true
+      res1.emit('close')
+      assert.equal(observedSignals[0]?.aborted, false)
+
+      releaseSnapshot()
+      await p1
+      assert.equal(res1.listenerCount('close'), 0)
+
+      // 2. Premature res 'close' (!res.writableEnded) aborts getCommandsSnapshot.
+      resetGate()
+      const req2 = new EventEmitter() as EventEmitter & { method: string; url: string }
+      req2.method = 'GET'
+      req2.url = '/api/agy-acp/commands?sessionId=s1'
+      const res2 = makeRes()
+      const p2 = handler!(req2, res2, { principal: { kind: 'owner' } })
+      await new Promise((r) => setImmediate(r))
+      assert.equal(observedSignals.length, 2)
+      assert.equal(res2.listenerCount('close'), 1)
+
+      res2.emit('close')
+      assert.equal(observedSignals[1]?.aborted, true)
+
+      releaseSnapshot()
+      await p2
+      assert.equal(res2.listenerCount('close'), 0)
+    } finally {
+      unregister()
+    }
+  })
+
   it('prevents pre-Turn-1 cross-workspace leaks, updates secondary cwds on global changes, and fails closed on empty/non-AGY fallback', async (t) => {
     const store = await createDurableStore()
     t.after(() => store.close())
