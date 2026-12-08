@@ -245,6 +245,7 @@ export class AcpAgentDriver {
     /** Set once this turn selected an ACP session; the failure path still records it. */
     let opened: AcpSessionOpenResult | undefined
     let linkIdentity: string | undefined
+    let openedMappingCommitted = false
     let saved: ReturnType<AcpSessionStore['get']>
     const forwardWorkspaceInstructions = this.deps.config.forwardWorkspaceInstructions?.get?.() ?? true
     const promptAssembly: AcpSystemPromptAssembly = await assembleAcpSystemPrompt(
@@ -307,6 +308,23 @@ export class AcpAgentDriver {
       })
       acpSessionId = opened.acpSessionId
       const activeAcpId = opened.acpSessionId
+      if (opened.isFreshAcpSession || saved?.acpSessionId !== activeAcpId || saved?.linkIdentity !== linkIdentity) {
+        saved = await commitSyncWatermark(
+          this.deps.sessionStore,
+          sessionId,
+          saved,
+          unsettledWatermark(saved, opened.isFreshAcpSession),
+          {
+            acpSessionId: activeAcpId,
+            cwd,
+            lastSurfaceReplaceGeneration: currentReplaceGen,
+            linkIdentity,
+            ...targetSelection,
+            reasoningEffort: targetSelection.reasoningEffort,
+          },
+        )
+        openedMappingCommitted = true
+      }
       active.cancelRemote = () => link.cancel(activeAcpId)
       if (signal.aborted) cancelRemote()
       signal.addEventListener('abort', cancelRemote, { once: true })
@@ -394,14 +412,16 @@ export class AcpAgentDriver {
       // either way, because this turn did open that ACP session.
       const settledCleanly = !aborted && (response.stopReason === 'end_turn' || response.stopReason === 'max_tokens')
       const syncedMessageCount = settledCleanly ? nextSyncedCount : unsettledWatermark(saved, opened.isFreshAcpSession)
-      await commitSyncWatermark(this.deps.sessionStore, sessionId, saved, syncedMessageCount, {
-        acpSessionId: activeAcpId,
-        cwd,
-        lastSurfaceReplaceGeneration: currentReplaceGen,
-        linkIdentity,
-        ...targetSelection,
-        reasoningEffort: targetSelection.reasoningEffort,
-      })
+      if (settledCleanly || !openedMappingCommitted) {
+        await commitSyncWatermark(this.deps.sessionStore, sessionId, saved, syncedMessageCount, {
+          acpSessionId: activeAcpId,
+          cwd,
+          lastSurfaceReplaceGeneration: currentReplaceGen,
+          linkIdentity,
+          ...targetSelection,
+          reasoningEffort: targetSelection.reasoningEffort,
+        })
+      }
     } catch (err) {
       if (!signal.aborted) this.liveAcpSessions.delete(sessionId)
       // A cancel we triggered for a persistence failure is an error outcome, not a user abort.
@@ -418,7 +438,7 @@ export class AcpAgentDriver {
       // A failed turn keeps no context, but it did open an ACP session: register it
       // with the same conservative watermark, best effort, so the next turn can
       // address it instead of leaking it. The turn's own error stays the outcome.
-      if (opened !== undefined && acpSessionId !== undefined) {
+      if (opened !== undefined && acpSessionId !== undefined && !openedMappingCommitted) {
         await commitSyncWatermark(this.deps.sessionStore, sessionId, saved,
           unsettledWatermark(saved, opened.isFreshAcpSession), {
             acpSessionId,
