@@ -3,6 +3,7 @@
  *
  * @module client/features/model-selector/helpers
  */
+import { parseBridgedModelId } from '../../../shared/constants.js'
 import type { AgyAdvertisedModel } from '../../../shared/contracts.js'
 
 export interface AgyModelGroup {
@@ -28,22 +29,41 @@ export function classifyAgyModelGroup(model: AgyAdvertisedModel): string {
 }
 
 export function groupAgyModels(models: readonly AgyAdvertisedModel[]): readonly AgyModelGroup[] {
-  const buckets = new Map<string, AgyAdvertisedModel[]>()
+  const agyBuckets = new Map<string, AgyAdvertisedModel[]>()
+  const dshBuckets = new Map<string, { label: string; models: AgyAdvertisedModel[] }>()
+
   for (const model of models) {
+    const bridged = parseBridgedModelId(model.id)
+    if (model.source === 'dsh' || bridged) {
+      const label = model.providerName?.trim() || bridged?.provider || 'DSH'
+      const key = `dsh:${label.toLowerCase()}`
+      let bucket = dshBuckets.get(key)
+      if (!bucket) {
+        bucket = { label, models: [] }
+        dshBuckets.set(key, bucket)
+      }
+      bucket.models.push(model)
+      continue
+    }
     const groupId = classifyAgyModelGroup(model)
-    let list = buckets.get(groupId)
+    let list = agyBuckets.get(groupId)
     if (!list) {
       list = []
-      buckets.set(groupId, list)
+      agyBuckets.set(groupId, list)
     }
     list.push(model)
   }
+
   const out: AgyModelGroup[] = []
   for (const spec of GROUP_ORDER) {
-    const list = buckets.get(spec.id)
+    const list = agyBuckets.get(spec.id)
     if (list && list.length > 0) {
       out.push({ id: spec.id, label: spec.label, models: list })
     }
+  }
+  const sortedDsh = [...dshBuckets.entries()].sort(([, a], [, b]) => a.label.localeCompare(b.label))
+  for (const [id, bucket] of sortedDsh) {
+    out.push({ id, label: bucket.label, models: bucket.models })
   }
   return out
 }
@@ -89,6 +109,7 @@ export function filterAgyModels(models: readonly AgyAdvertisedModel[], query: st
   return models.filter((m) =>
     m.name.toLowerCase().includes(q)
     || m.id.toLowerCase().includes(q)
+    || (m.providerName?.toLowerCase().includes(q) ?? false)
     || (m.description?.toLowerCase().includes(q) ?? false))
 }
 

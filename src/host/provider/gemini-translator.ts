@@ -5,7 +5,8 @@
  * and live `agy acp 1.5.25` L2 tests:
  * 1. Canonical base64 `thoughtSignature` on outgoing `functionCall` parts.
  * 2. Cross-role `functionResponse` extraction (`agy` emits tool results in `role:"model"`).
- * 3. Deterministic `call_<16-hex>` IDs + FIFO correlation + orphan tool-pair sanitization.
+ * 3. Deterministic `call_<16-hex>` IDs + FIFO correlation + native DSH `createAssistantMessage`
+ *    & `createToolResultMessage` construction with cached reasoning / `replayState` replay.
  * 4. Gemini Schema normalization (lowercase `type`, int64 bounds, `properties:{}`).
  * 5. `thinkingConfig` (`thinkingLevel` / `thinkingBudget` incl. `0` and `-1`) alignment.
  * 6. Non-vision model graceful image omission & standard Google Error envelopes.
@@ -22,6 +23,7 @@ import type {
   ToolCallBlock,
   ToolSchema,
 } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm/message'
 
 /** Standard base64 of `"skip_thought_signature_validator"` required by `agy`'s Go protobuf client. */
 export const PLACEHOLDER_THOUGHT_SIGNATURE = Buffer.from('skip_thought_signature_validator').toString('base64')
@@ -80,7 +82,13 @@ export interface TranslationTarget {
   readonly explicitEffort?: string
 }
 
+export interface CachedAssistantReplay {
+  readonly reasoningBlocks: readonly ContentBlock[]
+  readonly replayState?: unknown
+}
+
 export type InlineImageResolver = (bytes: Uint8Array, mimeType: string) => Promise<ImageAttachmentRef | null>
+export type AssistantReplayLookup = (toolCallId: string) => CachedAssistantReplay | undefined
 
 const INT_SCHEMA_KEYS = new Set(['minItems', 'maxItems', 'minLength', 'maxLength', 'minProperties', 'maxProperties'])
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
@@ -195,22 +203,25 @@ export function toGeminiErrorEnvelope(status: number, message: string): {
   return { error: { code: status, message, status: grpcStatus } }
 }
 
-function serializeToolResponse(response: unknown): string {
-  if (typeof response === 'string') return response
+function serializeToolResponse(response: unknown): { readonly text: string; readonly isError: boolean } {
+  if (typeof response === 'string') return { text: response, isError: false }
   if (response && typeof response === 'object' && !Array.isArray(response)) {
     const keys = Object.keys(response)
     const rec = response as Record<string, unknown>
+    const isError = typeof rec.error === 'string' && rec.error.length > 0
     if (keys.length === 1 && (keys[0] === 'output' || keys[0] === 'result') && typeof rec[keys[0]!] === 'string') {
-      return rec[keys[0]!] as string
+      return { text: rec[keys[0]!] as string, isError: false }
     }
+    return { text: JSON.stringify(response), isError }
   }
-  return JSON.stringify(response ?? {})
+  return { text: JSON.stringify(response ?? {}), isError: false }
 }
 
 export async function geminiRequestToDshOptions(
   body: GeminiGenerateRequest,
   target: TranslationTarget,
   resolveImage?: InlineImageResolver,
+  lookupReplay?: AssistantReplayLookup,
 ): Promise<GenerateOptions> {
   const sysParts = (body.systemInstruction ?? body.system_instruction)?.parts ?? []
   const system = sysParts.map((p) => p.text ?? '').filter(Boolean).join('\n') || undefined
@@ -259,14 +270,23 @@ export async function geminiRequestToDshOptions(
 
     if (turn.role === 'model' && !hasFR) {
       const content: ContentBlock[] = []
+      let hasReasoning = false
+      let matchedReplay: CachedAssistantReplay | undefined
+
       for (let partIdx = 0; partIdx < parts.length; partIdx++) {
         const p = parts[partIdx]!
         if (typeof p.text === 'string' && p.text.length > 0) {
-          content.push(p.thought ? { type: 'reasoning', text: p.text } : { type: 'text', text: p.text })
+          if (p.thought) {
+            hasReasoning = true
+            content.push({ type: 'reasoning', text: p.text })
+          } else {
+            content.push({ type: 'text', text: p.text })
+          }
         } else if (p.functionCall) {
           const id = p.functionCall.id || deriveDeterministicToolCallId(turnIdx, partIdx, p.functionCall.name, p.functionCall.args)
           pendingCalls.push({ id, name: p.functionCall.name })
           knownCallIds.add(id)
+          if (!matchedReplay && lookupReplay) matchedReplay = lookupReplay(id)
           content.push({
             type: 'tool-call',
             id: id as ToolCallBlock['id'],
@@ -275,8 +295,22 @@ export async function geminiRequestToDshOptions(
           })
         }
       }
-      if (content.length > 0) {
-        messages.push({ role: 'assistant', content } as unknown as RequestMessage)
+
+      // `agy` strips `thought: true` parts when re-sending model tool-call turns;
+      // restore the exact reasoning blocks & replayState cached when we emitted them.
+      const finalContent = !hasReasoning && matchedReplay && matchedReplay.reasoningBlocks.length > 0
+        ? [...matchedReplay.reasoningBlocks, ...content]
+        : content
+
+      if (finalContent.length > 0) {
+        messages.push(createAssistantMessage({
+          content: finalContent,
+          source: {
+            provider: target.provider,
+            model: target.model,
+            ...(matchedReplay?.replayState !== undefined ? { replayState: matchedReplay.replayState } : {}),
+          },
+        }))
       }
       continue
     }
@@ -293,18 +327,18 @@ export async function geminiRequestToDshOptions(
           const idx = pendingCalls.findIndex((x) => x.name === fr.name)
           if (idx >= 0) matchedId = pendingCalls.splice(idx, 1)[0]!.id
         }
-        const text = serializeToolResponse(fr.response)
+        const { text, isError } = serializeToolResponse(fr.response)
         const nestedBlocks: ContentBlock[] = []
         for (const sub of fr.parts ?? []) {
           const b = await resolvePartToBlock(sub)
           if (b) nestedBlocks.push(b)
         }
         if (matchedId && knownCallIds.has(matchedId)) {
-          messages.push({
-            role: 'tool',
-            toolCallId: matchedId,
+          messages.push(createToolResultMessage({
+            callId: matchedId as ToolCallBlock['id'],
             content: [{ type: 'text', text }, ...nestedBlocks],
-          } as unknown as RequestMessage)
+            isError,
+          }))
         } else {
           userContent.push({ type: 'text', text: `[Earlier tool result (${fr.name})]\n${text}` }, ...nestedBlocks)
         }
@@ -314,7 +348,7 @@ export async function geminiRequestToDshOptions(
       }
     }
     if (userContent.length > 0) {
-      messages.push({ role: 'user', content: userContent } as unknown as RequestMessage)
+      messages.push({ role: 'user', content: userContent })
     }
   }
 
@@ -349,10 +383,11 @@ export interface GeminiStreamState {
   outputTokens: number
   totalTokens: number
   cachedReadTokens: number
+  reasoningTokens: number
 }
 
 export function createGeminiStreamState(): GeminiStreamState {
-  return { inputTokens: 0, outputTokens: 0, totalTokens: 0, cachedReadTokens: 0 }
+  return { inputTokens: 0, outputTokens: 0, totalTokens: 0, cachedReadTokens: 0, reasoningTokens: 0 }
 }
 
 /** Translate one DSH `StreamChunk` into zero or more Gemini SSE JSON payloads. */
@@ -386,9 +421,11 @@ export function dshChunkToGeminiPayloads(
     state.outputTokens = chunk.usage.outputTokens
     state.totalTokens = chunk.usage.totalTokens ?? (chunk.usage.inputTokens + chunk.usage.outputTokens)
     state.cachedReadTokens = chunk.usage.cacheReadTokens ?? 0
+    state.reasoningTokens = chunk.usage.reasoningTokens ?? 0
     return []
   }
   if (chunk.type === 'finish') {
+    if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted') return []
     const finishReason = chunk.reason.kind === 'max-tokens' ? 'MAX_TOKENS' : 'STOP'
     return [{
       candidates: [{ content: { role: 'model', parts: [] }, finishReason, index: 0 }],
@@ -397,6 +434,7 @@ export function dshChunkToGeminiPayloads(
         candidatesTokenCount: state.outputTokens,
         totalTokenCount: state.totalTokens || (state.inputTokens + state.outputTokens),
         ...(state.cachedReadTokens > 0 ? { cachedContentTokenCount: state.cachedReadTokens } : {}),
+        ...(state.reasoningTokens > 0 ? { thoughtsTokenCount: state.reasoningTokens } : {}),
       },
     }]
   }

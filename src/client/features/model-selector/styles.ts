@@ -182,6 +182,61 @@ html[data-agy-engine="agy-acp"] [data-slot="conversation.input.model"] {
   pointer-events: none;
 }
 
+/* Segmented AGY / DSH model source tabs. */
+.agy-acp-model-source-tabs {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  flex-shrink: 0;
+  margin: 2px 2px 4px;
+  padding: 2px;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.1));
+}
+
+.agy-acp-model-source-tab {
+  appearance: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: calc(var(--dsw-radius-md, 8px) - 2px);
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: 500 12px/16px var(--dsw-font-family, system-ui, sans-serif);
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.agy-acp-model-source-tab[data-active="true"],
+.agy-acp-model-source-tab[aria-selected="true"] {
+  background: var(--dsw-alias-bg-elevated, #ffffff);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+@media (hover: hover) {
+  .agy-acp-model-source-tab:hover:not(:disabled):not([aria-selected="true"]) {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.agy-acp-model-source-tab:focus-visible {
+  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #2563eb));
+}
+
+.agy-acp-model-source-tab:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 /* Two-level root cells (1:1 with DSH ModelSelect.module.css .cell). */
 .agy-acp-model-cell {
   box-sizing: border-box;
@@ -415,14 +470,16 @@ html[data-agy-engine="agy-acp"] [data-slot="conversation.input.model"] {
 }
 
 html[data-agy-static="true"] .agy-acp-model-chevron,
-html[data-agy-static="true"] .agy-acp-model-spinner {
+html[data-agy-static="true"] .agy-acp-model-spinner,
+html[data-agy-static="true"] .agy-acp-model-source-tab {
   transition: none !important;
   animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .agy-acp-model-chevron,
-  .agy-acp-model-spinner {
+  .agy-acp-model-spinner,
+  .agy-acp-model-source-tab {
     transition: none;
     animation: none;
   }

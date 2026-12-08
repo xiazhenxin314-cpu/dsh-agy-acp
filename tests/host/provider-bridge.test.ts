@@ -36,7 +36,7 @@ describe('dsh-agy-acp/provider bridge', () => {
     assert.equal(parseBridgedModelId('dsh-bridge:subq/'), null)
   })
 
-  it('normalizes Gemini tool schemas and extracts cross-role functionResponse turns', async () => {
+  it('normalizes Gemini tool schemas and builds native DSH AssistantMessage and ToolResultMessage', async () => {
     const schema = normalizeGeminiToolSchema({
       $schema: 'http://json-schema.org/draft-07/schema#',
       type: 'OBJECT',
@@ -56,25 +56,56 @@ describe('dsh-agy-acp/provider bridge', () => {
         systemInstruction: { parts: [{ text: 'System prompt' }] },
         contents: [
           { role: 'user', parts: [{ text: 'Read file' }] },
-          { role: 'model', parts: [{ functionCall: { name: 'read_file', args: { Path: '/a.txt' } } }] },
+          { role: 'model', parts: [{ functionCall: { id: 'call_read_1', name: 'read_file', args: { Path: '/a.txt' } } }] },
           // Antigravity places functionResponse inside role:"model"
-          { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { output: 'ALPHA-7749' } } }] },
+          { role: 'model', parts: [{ functionResponse: { id: 'call_read_1', name: 'read_file', response: { output: 'ALPHA-7749' } } }] },
         ],
         tools: [{ functionDeclarations: [{ name: 'read_file', description: 'Read', parameters: { type: 'OBJECT' } }] }],
         generationConfig: { thinkingConfig: { includeThoughts: true, thinkingBudget: -1 } },
       },
-      { provider: 'subq', model: 'subq-savant-latest', supportsImages: true, supportedEfforts: ['low', 'high', 'max'] },
+      { provider: 'deepseek-official', model: 'DeepSeek-V4.1-Flash', supportsImages: false, supportedEfforts: ['low', 'high'] },
+      undefined,
+      (callId) => callId === 'call_read_1'
+        ? { reasoningBlocks: [{ type: 'reasoning', text: 'Need to inspect /a.txt' }], replayState: { v: 1 } }
+        : undefined,
     )
 
     assert.equal(opts.system, 'System prompt')
     assert.equal(opts.reasoningEffort, 'high')
     assert.equal(opts.tools?.length, 1)
     assert.equal(opts.messages.length, 3)
-    const assistantMsg = opts.messages[1] as unknown as { role: string; content: Array<{ type: string; id: string }> }
-    const toolMsg = opts.messages[2] as unknown as { role: string; toolCallId: string; content: Array<{ text: string }> }
+
+    const assistantMsg = opts.messages[1] as unknown as {
+      id: string
+      role: string
+      source: { kind: string; provider: string; model: string; replayState?: unknown }
+      content: Array<{ type: string; id?: string; text?: string }>
+    }
+    const toolMsg = opts.messages[2] as unknown as {
+      id: string
+      role: string
+      source: { kind: string; callId: string }
+      toolCallId: string
+      isError: boolean
+      content: Array<{ text: string }>
+    }
+    assert.ok(assistantMsg.id)
     assert.equal(assistantMsg.role, 'assistant')
+    assert.equal(assistantMsg.source.kind, 'model')
+    assert.equal(assistantMsg.source.provider, 'deepseek-official')
+    assert.equal(assistantMsg.source.model, 'DeepSeek-V4.1-Flash')
+    assert.deepEqual(assistantMsg.source.replayState, { v: 1 })
+    assert.equal(assistantMsg.content[0]!.type, 'reasoning')
+    assert.equal(assistantMsg.content[0]!.text, 'Need to inspect /a.txt')
+    assert.equal(assistantMsg.content[1]!.type, 'tool-call')
+    assert.equal(assistantMsg.content[1]!.id, 'call_read_1')
+
+    assert.ok(toolMsg.id)
     assert.equal(toolMsg.role, 'tool')
-    assert.equal(toolMsg.toolCallId, assistantMsg.content[0]!.id)
+    assert.equal(toolMsg.source.kind, 'tool')
+    assert.equal(toolMsg.source.callId, 'call_read_1')
+    assert.equal(toolMsg.toolCallId, 'call_read_1')
+    assert.equal(toolMsg.isError, false)
     assert.equal(toolMsg.content[0]!.text, 'ALPHA-7749')
   })
 
@@ -115,22 +146,47 @@ describe('dsh-agy-acp/provider bridge', () => {
     assert.equal(part.thoughtSignature, PLACEHOLDER_THOUGHT_SIGNATURE)
     assert.deepEqual((part.functionCall as { args: unknown }).args, {})
 
-    dshChunkToGeminiPayloads({ type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }, state)
+    dshChunkToGeminiPayloads({ type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, reasoningTokens: 3 } }, state)
     const finishPayloads = dshChunkToGeminiPayloads({ type: 'finish', reason: { kind: 'stop' } }, state)
-    assert.equal((finishPayloads[0]!.usageMetadata as { totalTokenCount: number }).totalTokenCount, 15)
+    assert.equal((finishPayloads[0]!.usageMetadata as { totalTokenCount: number; thoughtsTokenCount: number }).totalTokenCount, 15)
+    assert.equal((finishPayloads[0]!.usageMetadata as { thoughtsTokenCount: number }).thoughtsTokenCount, 3)
+
+    // Terminal error finish must not synthesize a STOP chunk.
+    const errPayloads = dshChunkToGeminiPayloads(
+      { type: 'finish', reason: { kind: 'error', failure: { message: 'bad request' } as never } },
+      state,
+    )
+    assert.equal(errPayloads.length, 0)
   })
 
-  it('serves real loopback SSE, short-circuits flash-lite titles, and defers 200 on empty stream', async () => {
-    let streamMode: 'ok' | 'empty' = 'ok'
+  it('replays cached reasoning+replayState across tool turns and surfaces terminal LlmRuntime errors as 400', async () => {
+    let streamMode: 'tool-turn-1' | 'tool-turn-2' | 'empty' | 'error' = 'tool-turn-1'
+    let capturedTurn2Options: GenerateOptions | undefined
     let llmCalls = 0
     const fakeCtx = {
       llm: {
-        stream: async function* (_opts: GenerateOptions): AsyncIterable<StreamChunk> {
+        stream: async function* (opts: GenerateOptions): AsyncIterable<StreamChunk> {
           llmCalls += 1
           if (streamMode === 'empty') return
-          yield { type: 'reasoning-delta', index: 0, text: 'thinking...' }
-          yield { type: 'text-delta', index: 1, text: '391' }
-          yield { type: 'usage', usage: { inputTokens: 20, outputTokens: 4, totalTokens: 24 } }
+          if (streamMode === 'error') {
+            yield { type: 'finish', reason: { kind: 'error', failure: { message: 'Missing reasoning_content', retryable: false } as never } }
+            return
+          }
+          if (streamMode === 'tool-turn-1') {
+            yield { type: 'reasoning-delta', index: 0, text: 'Plan to run echo' }
+            yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'Plan to run echo' } }
+            yield {
+              type: 'block-end',
+              index: 1,
+              block: { type: 'tool-call', id: 'call_echo_1' as never, name: 'run_command', arguments: '{"CommandLine":"echo ok"}' },
+            }
+            yield { type: 'usage', usage: { inputTokens: 20, outputTokens: 4, totalTokens: 24 } }
+            yield { type: 'finish', reason: { kind: 'tool-calls' }, replayState: { token: 'r1' } as never }
+            return
+          }
+          capturedTurn2Options = opts
+          yield { type: 'text-delta', index: 0, text: '391' }
+          yield { type: 'usage', usage: { inputTokens: 30, outputTokens: 2, totalTokens: 32 } }
           yield { type: 'finish', reason: { kind: 'stop' } }
         },
       },
@@ -139,9 +195,9 @@ describe('dsh-agy-acp/provider bridge', () => {
     const server = new GeminiLoopbackServer(fakeCtx)
     try {
       const route = await server.registerRoute({
-        provider: 'subq',
-        model: 'subq-savant-latest',
-        supportsImages: true,
+        provider: 'deepseek-official',
+        model: 'DeepSeek-V4.1-Flash',
+        supportsImages: false,
       })
 
       // 1. Auth rejection on wrong key
@@ -170,19 +226,53 @@ describe('dsh-agy-acp/provider bridge', () => {
       assert.equal(titleRes.status, 200)
       assert.equal(llmCalls, 0)
 
-      // 4. Live SSE streaming
-      const sseRes = await fetch(`${route.baseUrl}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse`, {
+      // 4. Turn 1 tool call caches reasoning + replayState
+      const turn1Res = await fetch(`${route.baseUrl}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': route.routeToken },
-        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: '17*23' }] }] }),
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'run echo' }] }] }),
       })
-      assert.equal(sseRes.status, 200)
-      const sseText = await sseRes.text()
-      assert.match(sseText, /"thought":true/)
-      assert.match(sseText, /"text":"391"/)
-      assert.equal(llmCalls, 1)
+      assert.equal(turn1Res.status, 200)
+      const turn1Sse = await turn1Res.text()
+      assert.match(turn1Sse, /"thought":true/)
+      assert.match(turn1Sse, /"call_echo_1"/)
 
-      // 5. Deferred 200 commit: empty upstream returns 502 Gemini error envelope
+      // 5. Turn 2 (agy strips thought part from contents[1]): loopback restores cached reasoning + replayState
+      streamMode = 'tool-turn-2'
+      const turn2Res = await fetch(`${route.baseUrl}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': route.routeToken },
+        body: JSON.stringify({
+          contents: [
+            { role: 'user', parts: [{ text: 'run echo' }] },
+            { role: 'model', parts: [{ functionCall: { id: 'call_echo_1', name: 'run_command', args: { CommandLine: 'echo ok' } } }] },
+            { role: 'model', parts: [{ functionResponse: { id: 'call_echo_1', name: 'run_command', response: { output: 'ok' } } }] },
+          ],
+        }),
+      })
+      assert.equal(turn2Res.status, 200)
+      assert.match(await turn2Res.text(), /"text":"391"/)
+      const turn2Assistant = capturedTurn2Options?.messages[1] as unknown as {
+        source: { replayState?: unknown }
+        content: Array<{ type: string; text?: string }>
+      }
+      assert.equal(turn2Assistant.content[0]!.type, 'reasoning')
+      assert.equal(turn2Assistant.content[0]!.text, 'Plan to run echo')
+      assert.deepEqual(turn2Assistant.source.replayState, { token: 'r1' })
+
+      // 6. Terminal LlmRuntime error finish surfaces fast as 400 INVALID_ARGUMENT (never 502 retry loop)
+      streamMode = 'error'
+      const errRes = await fetch(`${route.baseUrl}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': route.routeToken },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'err' }] }] }),
+      })
+      assert.equal(errRes.status, 400)
+      const errJson = (await errRes.json()) as { error: { code: number; status: string; message: string } }
+      assert.equal(errJson.error.status, 'INVALID_ARGUMENT')
+      assert.match(errJson.error.message, /Missing reasoning_content/)
+
+      // 7. Empty upstream returns 502 Gemini error envelope
       streamMode = 'empty'
       const emptyRes = await fetch(`${route.baseUrl}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse`, {
         method: 'POST',

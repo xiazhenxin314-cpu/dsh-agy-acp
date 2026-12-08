@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { getOptionalService } from '../service-lookup.js'
 import {
   createGeminiStreamState,
@@ -19,12 +19,14 @@ import {
   geminiRequestToDshOptions,
   isBackgroundTitleRequest,
   toGeminiErrorEnvelope,
+  type CachedAssistantReplay,
   type GeminiGenerateRequest,
   type InlineImageResolver,
   type TranslationTarget,
 } from './gemini-translator.js'
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024
+const MAX_REPLAY_ENTRIES_PER_ROUTE = 64
 
 interface LlmStreamService {
   stream(options: GenerateOptions): AsyncIterable<StreamChunk>
@@ -39,6 +41,11 @@ export interface BridgedRouteHandle {
   readonly baseUrl: string
   updateTarget(target: TranslationTarget): void
   release(): void
+}
+
+interface RouteState {
+  target: TranslationTarget
+  readonly replayByToolCallId: Map<string, CachedAssistantReplay>
 }
 
 function readBoundedBody(req: IncomingMessage): Promise<string> {
@@ -68,11 +75,52 @@ function sendJsonError(res: ServerResponse, status: number, message: string): vo
   res.end(JSON.stringify(toGeminiErrorEnvelope(status, message)))
 }
 
+function extractFailureStatus(failure: unknown): { readonly status: number; readonly message: string } {
+  const rec = failure && typeof failure === 'object' ? (failure as Record<string, unknown>) : {}
+  const rawStatus = typeof rec.status === 'number'
+    ? rec.status
+    : typeof rec.statusCode === 'number'
+      ? rec.statusCode
+      : undefined
+  const message = typeof rec.message === 'string' && rec.message.trim().length > 0
+    ? rec.message
+    : failure instanceof Error
+      ? failure.message
+      : String(failure || 'Upstream DSH model error')
+  if (rawStatus !== undefined && rawStatus >= 400 && rawStatus <= 599) {
+    return { status: rawStatus, message }
+  }
+  // Fail fast with 400 on non-retryable client/validation errors so `agy` does not spin in retry loops.
+  const retryable = rec.retryable === true
+  return { status: retryable ? 503 : 400, message }
+}
+
+function rememberReplay(
+  cache: Map<string, CachedAssistantReplay>,
+  toolCallIds: readonly string[],
+  reasoningBlocks: readonly ContentBlock[],
+  replayState: unknown,
+): void {
+  if (toolCallIds.length === 0) return
+  if (reasoningBlocks.length === 0 && replayState === undefined) return
+  const entry: CachedAssistantReplay = {
+    reasoningBlocks,
+    ...(replayState !== undefined ? { replayState } : {}),
+  }
+  for (const id of toolCallIds) {
+    if (cache.size >= MAX_REPLAY_ENTRIES_PER_ROUTE) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+    cache.set(id, entry)
+  }
+}
+
 export class GeminiLoopbackServer {
   private server: Server | undefined
   private startPromise: Promise<number> | undefined
   private port: number | undefined
-  private readonly routes = new Map<string, TranslationTarget>()
+  private readonly routes = new Map<string, RouteState>()
 
   constructor(private readonly ctx: Context) {}
 
@@ -105,12 +153,16 @@ export class GeminiLoopbackServer {
   async registerRoute(initialTarget: TranslationTarget): Promise<BridgedRouteHandle> {
     const port = await this.start()
     const routeToken = randomBytes(24).toString('hex')
-    this.routes.set(routeToken, initialTarget)
+    this.routes.set(routeToken, {
+      target: initialTarget,
+      replayByToolCallId: new Map(),
+    })
     return {
       routeToken,
       baseUrl: `http://127.0.0.1:${port}/r/${routeToken}`,
       updateTarget: (next) => {
-        if (this.routes.has(routeToken)) this.routes.set(routeToken, next)
+        const state = this.routes.get(routeToken)
+        if (state) state.target = next
       },
       release: () => {
         this.routes.delete(routeToken)
@@ -146,8 +198,9 @@ export class GeminiLoopbackServer {
     if (!match) return sendJsonError(res, 404, 'Unknown bridge route')
 
     const [, routeToken, subPath] = match
-    const target = this.routes.get(routeToken!)
-    if (!target) return sendJsonError(res, 404, 'Bridge route expired')
+    const routeState = this.routes.get(routeToken!)
+    if (!routeState) return sendJsonError(res, 404, 'Bridge route expired')
+    const target = routeState.target
 
     const headerKey = String(req.headers['x-goog-api-key'] ?? '')
     const queryKey = url.searchParams.get('key') ?? ''
@@ -213,14 +266,19 @@ export class GeminiLoopbackServer {
       return sendJsonError(res, 503, 'DSH ctx.llm service unavailable')
     }
 
+    // Listen on `res` (not `req`): in Node 18+, `req` emits 'close' as soon as its body finishes reading.
     const controller = new AbortController()
     const onClose = () => { if (!res.writableEnded) controller.abort() }
-    req.once('close', onClose)
+    res.once('close', onClose)
 
     let headersCommitted = false
     let emittedCount = 0
     const streamState = createGeminiStreamState()
     const bufferedPayloads: Record<string, unknown>[] = []
+    const emittedToolCallIds: string[] = []
+    const completedReasoningBlocks: ContentBlock[] = []
+    let reasoningDeltaFallback = ''
+    let terminalError: { readonly status: number; readonly message: string } | undefined
 
     const commitStreamHeaders = (): void => {
       if (headersCommitted) return
@@ -238,10 +296,36 @@ export class GeminiLoopbackServer {
     }
 
     try {
-      const options = await geminiRequestToDshOptions(body, target, this.createImageResolver())
+      const options = await geminiRequestToDshOptions(
+        body,
+        target,
+        this.createImageResolver(),
+        (callId) => routeState.replayByToolCallId.get(callId),
+      )
       const stream = llm.stream({ ...options, signal: controller.signal })
 
       for await (const chunk of stream) {
+        if (chunk.type === 'reasoning-delta' && chunk.text) {
+          reasoningDeltaFallback += chunk.text
+        } else if (chunk.type === 'block-end') {
+          if (chunk.block.type === 'reasoning') completedReasoningBlocks.push(chunk.block)
+          else if (chunk.block.type === 'tool-call') emittedToolCallIds.push(String(chunk.block.id))
+        } else if (chunk.type === 'finish') {
+          if (chunk.reason.kind === 'error') {
+            terminalError = extractFailureStatus(chunk.reason.failure)
+            this.ctx.logger?.warn?.(`dsh-agy-acp/provider: upstream DSH stream error (${target.provider}/${target.model}): ${terminalError.message}`)
+            break
+          }
+          if (chunk.reason.kind === 'aborted') {
+            if (!res.writableEnded) res.end()
+            return
+          }
+          const reasoningBlocks: readonly ContentBlock[] = completedReasoningBlocks.length > 0
+            ? completedReasoningBlocks
+            : (reasoningDeltaFallback.length > 0 ? [{ type: 'reasoning', text: reasoningDeltaFallback }] : [])
+          rememberReplay(routeState.replayByToolCallId, emittedToolCallIds, reasoningBlocks, chunk.replayState)
+        }
+
         const payloads = dshChunkToGeminiPayloads(chunk, streamState)
         for (const payload of payloads) {
           emittedCount += 1
@@ -254,6 +338,9 @@ export class GeminiLoopbackServer {
         }
       }
 
+      if (terminalError) {
+        return sendJsonError(res, terminalError.status, terminalError.message)
+      }
       if (emittedCount === 0) {
         return sendJsonError(res, 502, 'Upstream DSH provider returned an empty stream')
       }
@@ -268,17 +355,11 @@ export class GeminiLoopbackServer {
         if (!res.writableEnded) res.end()
         return
       }
-      const status = typeof (err as { status?: unknown })?.status === 'number'
-        ? (err as { status: number }).status
-        : 502
-      const msg = err instanceof Error ? err.message : String(err)
-      if (!headersCommitted) {
-        sendJsonError(res, status >= 400 && status <= 599 ? status : 502, msg)
-      } else if (!res.writableEnded) {
-        res.end()
-      }
+      const { status, message } = extractFailureStatus(err)
+      this.ctx.logger?.warn?.(`dsh-agy-acp/provider: bridge request failed (${target.provider}/${target.model}): ${message}`)
+      sendJsonError(res, status, message)
     } finally {
-      req.off('close', onClose)
+      res.off('close', onClose)
     }
   }
 }
