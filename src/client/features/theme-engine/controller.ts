@@ -26,6 +26,22 @@ interface ThemeState {
 
 type ThemePatch = UpdateAgyThemesConfigRequest
 
+/** Bounded cold-boot windows: a hung status response or a tab that never binds must not pin the hint. */
+const THEMES_STATUS_TIMEOUT_MS = 3_000
+const PROVISIONAL_BOOT_TIMEOUT_MS = 4_000
+const BOOT_PENDING_ATTRIBUTE = 'data-agy-theme-boot-pending'
+
+/**
+ * DOM-layer view of the resolved theme. Provisional pre-hydration tokens may paint here
+ * while `state.available` stays authoritative-only, so React animation consumers never
+ * mount from a hint whose config is not authoritative yet.
+ */
+interface ThemeLayer {
+  available: boolean
+  active: ThemePresetId
+  staticVisualMode: boolean
+}
+
 function readAuthoritativeColorScheme(themeService: unknown): 'light' | 'dark' | undefined {
   const svc = themeService as {
     getTheme?: () => { active?: { colorScheme?: string } }
@@ -77,6 +93,10 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
   const lifetime = new AbortController()
   let installed = false
   let provisionalHint: ThemeBootHint | undefined = readThemeBootHint()
+  let provisionalExpired = false
+  let bootTimer: ReturnType<typeof setTimeout> | undefined
+  let disposed = false
+  const layer: ThemeLayer = { available: false, active: 'dsh-native', staticVisualMode: true }
   let committedConfig: AgyThemesConfigSnapshot | undefined
   let inFlightChanges: ThemePatch = {}
   let pendingChanges: ThemePatch = {}
@@ -84,11 +104,44 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
   let flushPromise: Promise<void> | undefined
   let statusRequest: Promise<void> | undefined
 
+  function clearBootDeadline() {
+    if (bootTimer === undefined) return
+    clearTimeout(bootTimer)
+    bootTimer = undefined
+  }
+
+  /** Hide the fallback Hero only while an AGY engine is still expected to bind. */
+  function syncBootPendingMarker(pending: boolean) {
+    if (typeof document === 'undefined') return
+    const root = document.documentElement
+    if (!root) return
+    if (pending) {
+      if (root.getAttribute(BOOT_PENDING_ATTRIBUTE) !== 'true') root.setAttribute(BOOT_PENDING_ATTRIBUTE, 'true')
+    } else if (root.getAttribute(BOOT_PENDING_ATTRIBUTE) !== null) {
+      root.removeAttribute(BOOT_PENDING_ATTRIBUTE)
+    }
+  }
+
   function update(patch: Partial<ThemeState> & { resetConfig?: boolean } = {}) {
     const previous = state.getSnapshot()
     const snapshot = engine.getSnapshot()
+    const engineBound = snapshot.handoff !== true && snapshot.sessionId !== undefined
+    const boundFamily: RuntimeFamily | undefined = engineBound ? snapshot.family : undefined
+    const familyMatchesHint = boundFamily !== undefined
+      && provisionalHint !== undefined && boundFamily === provisionalHint.family
+    const configReady = committedConfig !== undefined
+    // The hint keeps the pre-hydration theme only until the retained engine settles it:
+    // the engine disagrees with the hinted family, or the hinted family's authoritative
+    // config is known. A status reply that arrives first must never end it.
+    const bindingSettlesProvisional = boundFamily !== undefined && (!familyMatchesHint || configReady)
+    const usingProvisional = installed
+      && provisionalHint !== undefined
+      && !provisionalExpired
+      && !bindingSettlesProvisional
     // A main-view handoff has no session: hold the theme instead of flashing native.
-    const family = snapshot.handoff ? previous.family : snapshot.family
+    const family = usingProvisional
+      ? provisionalHint!.family
+      : snapshot.handoff ? previous.family : snapshot.family
     const optimisticOverlay = { ...inFlightChanges, ...pendingChanges }
     const derivedConfig = committedConfig
       ? (hasPatch(optimisticOverlay) ? applyOptimisticPatch(committedConfig, optimisticOverlay) : committedConfig)
@@ -97,27 +150,49 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
       ? undefined
       : patch.config !== undefined ? patch.config : derivedConfig
     const enabled = patch.enabled ?? previous.enabled
-    const authoritativeAvailable = installed && enabled && nextConfig !== undefined
-    const usingProvisional = !authoritativeAvailable && installed && provisionalHint !== undefined && committedConfig === undefined
-    const available = authoritativeAvailable || usingProvisional
+    const authoritativeAvailable = installed && enabled && nextConfig !== undefined && !usingProvisional
+    const available = authoritativeAvailable
     const active = authoritativeAvailable
       ? resolveActiveTheme(true, family === 'agy-acp', nextConfig)
       : usingProvisional
         ? provisionalHint!.active
         : 'dsh-native'
-    if (authoritativeAvailable) {
+    layer.available = usingProvisional || authoritativeAvailable
+    layer.active = active
+    layer.staticVisualMode = usingProvisional
+      ? provisionalHint!.staticVisualMode
+      : nextConfig ? Boolean(nextConfig.staticVisualMode) : true
+    const provisionalPending = usingProvisional
+      && provisionalHint!.family === 'agy-acp'
+      && !engineBound
+    if (installed && !usingProvisional && provisionalHint !== undefined) {
       provisionalHint = undefined
+      clearBootDeadline()
+      // Disposal is not a status failure: keep the last written hint for this tab.
+      if (!authoritativeAvailable && !disposed) clearThemeBootHint()
+    }
+    if (authoritativeAvailable) {
       if (active !== 'dsh-native') {
         writeThemeBootHint({ active, family, staticVisualMode: Boolean(nextConfig?.staticVisualMode) })
       } else {
         clearThemeBootHint()
       }
     }
+    if (usingProvisional && bootTimer === undefined && !provisionalExpired) {
+      bootTimer = setTimeout(() => {
+        bootTimer = undefined
+        if (provisionalHint === undefined) return
+        provisionalExpired = true
+        update()
+      }, PROVISIONAL_BOOT_TIMEOUT_MS)
+    }
+    // Provisional config stays internal: React only sees an authoritative config.
+    const stateConfig = usingProvisional ? undefined : nextConfig
     const colorScheme = patch.colorScheme ?? previous.colorScheme
     const nextSaving = patch.saving ?? previous.saving
     const nextSaveFailed = patch.saveFailed ?? previous.saveFailed
     if (
-      nextConfig !== previous.config
+      stateConfig !== previous.config
       || enabled !== previous.enabled
       || available !== previous.available
       || active !== previous.active
@@ -130,7 +205,7 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
         ...previous,
         ...patch,
         enabled,
-        config: nextConfig,
+        config: stateConfig,
         available,
         active,
         family,
@@ -139,6 +214,7 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
         saveFailed: nextSaveFailed,
       })
     }
+    syncBootPendingMarker(provisionalPending)
   }
   function refresh() {
     return statusRequest ??= loadThemes().finally(() => { statusRequest = undefined })
@@ -149,41 +225,50 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
     const dropProvisionalOnFailure = () => {
       if (committedConfig === undefined && provisionalHint !== undefined) {
         provisionalHint = undefined
+        clearBootDeadline()
         clearThemeBootHint()
         update({ enabled: false, resetConfig: true, saving: false, saveFailed: false })
       }
     }
+    // A hung status request must not pin the provisional window, and the deadline also
+    // releases `statusRequest` so a later refresh can retry the endpoint.
+    const request = new AbortController()
+    const abortOnDispose = () => request.abort()
+    lifetime.signal.addEventListener('abort', abortOnDispose, { once: true })
+    const deadline = setTimeout(() => request.abort(), THEMES_STATUS_TIMEOUT_MS)
     try {
-      const response = await fetch(API_THEMES_STATUS_PATH, { signal: lifetime.signal, credentials: 'same-origin' })
+      const response = await fetch(API_THEMES_STATUS_PATH, { signal: request.signal, credentials: 'same-origin' })
       if (!response.ok && response.status !== 404) {
-        dropProvisionalOnFailure()
+        if (!lifetime.signal.aborted) dropProvisionalOnFailure()
         return
       }
       const data = response.ok ? await response.json() as AgyThemesStatusResponse : undefined
       if (lifetime.signal.aborted || flushPromise || committedConfig !== startConfig) return
       if (data?.enabled !== true) {
         provisionalHint = undefined
+        clearBootDeadline()
         clearThemeBootHint()
         committedConfig = undefined
         update({ enabled: false, resetConfig: true, saving: false, saveFailed: false })
         return
       }
-      provisionalHint = undefined
+      // Keep the hint: `update` decides whether the retained engine already settled it.
       committedConfig = data
       update({ enabled: true, config: data, saving: false, saveFailed: false })
     } catch {
-      // A transient status failure does not deactivate an already committed theme,
-      // but a cold-boot provisional hint must fail closed so it never gets stuck.
-      dropProvisionalOnFailure()
+      // A teardown abort is not a status failure. A transient error on an already
+      // committed theme stays quiet, but a cold-boot hint must fail closed.
+      if (!lifetime.signal.aborted) dropProvisionalOnFailure()
+    } finally {
+      clearTimeout(deadline)
+      lifetime.signal.removeEventListener('abort', abortOnDispose)
     }
   }
 
   ctx.effect(() => {
     const root = typeof document === 'undefined' ? undefined : document.documentElement
     const syncStatic = () => {
-      const { available, config } = state.getSnapshot()
-      const staticOn = available && Boolean(config ? config.staticVisualMode : (provisionalHint?.staticVisualMode ?? true))
-      const value = String(staticOn)
+      const value = String(layer.available && layer.staticVisualMode)
       if (root && root.getAttribute('data-agy-static') !== value) root.setAttribute('data-agy-static', value)
     }
     const stop = engine.subscribe(() => update())
@@ -194,8 +279,10 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
     return () => {
       stop()
       stopStatic()
+      clearBootDeadline()
       lifetime.abort()
       root?.removeAttribute('data-agy-static')
+      root?.removeAttribute(BOOT_PENDING_ATTRIBUTE)
     }
   }, 'agy-acp: theme status subscription and static flag')
 
@@ -231,15 +318,15 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
       }
 
       const sync = () => {
-        const { available, active, colorScheme } = state.getSnapshot()
+        const { colorScheme } = state.getSnapshot()
         if (root) {
-          if (available) {
+          if (layer.available) {
             if (root.getAttribute('data-agy-scheme') !== colorScheme) root.setAttribute('data-agy-scheme', colorScheme)
           } else {
             root.removeAttribute('data-agy-scheme')
           }
         }
-        const target: ThemePresetId = available ? active : 'dsh-native'
+        const target: ThemePresetId = layer.available ? layer.active : 'dsh-native'
         // Native/disabled themes keep zero token overrides and no transition rAF.
         if (target === 'dsh-native') {
           if (applied !== 'dsh-native' || disposeTokens !== undefined) disposeLayer()
@@ -282,9 +369,12 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
         disposeTokens?.()
         disposeTokens = undefined
         applied = 'dsh-native'
+        disposed = true
+        clearBootDeadline()
         root?.removeAttribute('data-agy-theme')
         root?.removeAttribute('data-agy-theme-transitioning')
         root?.removeAttribute('data-agy-scheme')
+        root?.removeAttribute(BOOT_PENDING_ATTRIBUTE)
         installed = false
         update()
       }

@@ -45,6 +45,15 @@ html[data-agy-engine="agy-acp"] [data-slot="conversation.session.header.actions"
   display: none !important;
 }
 
+/* ── Cold-boot provisional AGY binding: keep the fallback Hero unpainted until the retained engine is authoritative ── */
+/* The controller sets the marker only while an AGY cold-boot hint is pending and no engine has bound yet;
+   it is removed on binding, status failure/disable, timer expiry, and dispose. The ':not([data-agy-engine="agy-acp"])'
+   is a hard guarantee that an active AGY/DOM theme is never hidden even if a marker removal races a paint. */
+html[data-agy-theme-boot-pending="true"]:not([data-agy-engine="agy-acp"]) [data-conversation-content][data-content-phase="hero"] {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 /* ── Hero Frame & Atmospheric Aurora Stage (theme-gated; never touches host canvas or adds isolation) ── */
 .agy-acp-hero-frame {
   position: relative;
