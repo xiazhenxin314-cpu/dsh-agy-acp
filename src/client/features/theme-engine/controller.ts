@@ -8,6 +8,7 @@ import type {
 import type { RuntimeFamily } from '../../../shared/family.js'
 import { createState } from '../../state.js'
 import type { EngineStore } from '../engine-toggle/store.js'
+import { clearThemeBootHint, readThemeBootHint, writeThemeBootHint, type ThemeBootHint } from './boot-hint.js'
 import { presetTokens } from './presets.js'
 import { resolveActiveTheme } from './priority.js'
 
@@ -75,6 +76,7 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
   })
   const lifetime = new AbortController()
   let installed = false
+  let provisionalHint: ThemeBootHint | undefined = readThemeBootHint()
   let committedConfig: AgyThemesConfigSnapshot | undefined
   let inFlightChanges: ThemePatch = {}
   let pendingChanges: ThemePatch = {}
@@ -95,8 +97,22 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
       ? undefined
       : patch.config !== undefined ? patch.config : derivedConfig
     const enabled = patch.enabled ?? previous.enabled
-    const available = installed && enabled && nextConfig !== undefined
-    const active = resolveActiveTheme(available, family === 'agy-acp', nextConfig)
+    const authoritativeAvailable = installed && enabled && nextConfig !== undefined
+    const usingProvisional = !authoritativeAvailable && installed && provisionalHint !== undefined && committedConfig === undefined
+    const available = authoritativeAvailable || usingProvisional
+    const active = authoritativeAvailable
+      ? resolveActiveTheme(true, family === 'agy-acp', nextConfig)
+      : usingProvisional
+        ? provisionalHint!.active
+        : 'dsh-native'
+    if (authoritativeAvailable) {
+      provisionalHint = undefined
+      if (active !== 'dsh-native') {
+        writeThemeBootHint({ active, family, staticVisualMode: Boolean(nextConfig?.staticVisualMode) })
+      } else {
+        clearThemeBootHint()
+      }
+    }
     const colorScheme = patch.colorScheme ?? previous.colorScheme
     const nextSaving = patch.saving ?? previous.saving
     const nextSaveFailed = patch.saveFailed ?? previous.saveFailed
@@ -130,20 +146,35 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
 
   async function loadThemes() {
     const startConfig = committedConfig
+    const dropProvisionalOnFailure = () => {
+      if (committedConfig === undefined && provisionalHint !== undefined) {
+        provisionalHint = undefined
+        clearThemeBootHint()
+        update({ enabled: false, resetConfig: true, saving: false, saveFailed: false })
+      }
+    }
     try {
       const response = await fetch(API_THEMES_STATUS_PATH, { signal: lifetime.signal, credentials: 'same-origin' })
-      if (!response.ok && response.status !== 404) return
+      if (!response.ok && response.status !== 404) {
+        dropProvisionalOnFailure()
+        return
+      }
       const data = response.ok ? await response.json() as AgyThemesStatusResponse : undefined
       if (lifetime.signal.aborted || flushPromise || committedConfig !== startConfig) return
       if (data?.enabled !== true) {
+        provisionalHint = undefined
+        clearThemeBootHint()
         committedConfig = undefined
         update({ enabled: false, resetConfig: true, saving: false, saveFailed: false })
         return
       }
+      provisionalHint = undefined
       committedConfig = data
       update({ enabled: true, config: data, saving: false, saveFailed: false })
     } catch {
-      // A transient status failure does not deactivate an already running theme.
+      // A transient status failure does not deactivate an already committed theme,
+      // but a cold-boot provisional hint must fail closed so it never gets stuck.
+      dropProvisionalOnFailure()
     }
   }
 
@@ -151,7 +182,7 @@ export function createThemeController(ctx: Context, engine: EngineStore) {
     const root = typeof document === 'undefined' ? undefined : document.documentElement
     const syncStatic = () => {
       const { available, config } = state.getSnapshot()
-      const staticOn = available && Boolean(config?.staticVisualMode)
+      const staticOn = available && Boolean(config ? config.staticVisualMode : (provisionalHint?.staticVisualMode ?? true))
       const value = String(staticOn)
       if (root && root.getAttribute('data-agy-static') !== value) root.setAttribute('data-agy-static', value)
     }
