@@ -252,7 +252,7 @@ describe('Standalone AcpAgentDriver (v3) architectural and lifecycle invariants'
       assert.equal(saved.cwd, '/repo')
       const ended = agent.session.snapshotEvents().at(-1)
       assert.equal(ended.type, 'turn/end')
-      assert.deepEqual(ended.data.reason, { kind: 'aborted', reason: { kind: 'user' } })
+      assert.deepEqual(ended.data.reason, { kind: 'aborted', reason: { kind: 'hook', reason: 'acp:peer-cancelled' } })
     } finally {
       await driver.dispose()
     }
@@ -313,6 +313,53 @@ describe('Standalone AcpAgentDriver (v3) architectural and lifecycle invariants'
     } finally {
       await driver.dispose()
     }
+  })
+
+  it('distinguishes dispose and peer-cancelled aborts from user cancels (F04)', async () => {
+    const ctx = makeCtx({ agents: { turnBoundaryOf: () => ({ lastTurn: 0 }) } })
+    const store = makeStore({ family: AGY, turnStarted: true, model: 'gemini-4-hydrogen-high' })
+    const link = {
+      identity: 'link-peer-cancel',
+      supportsLoadSession: false,
+      newSession: async () => ({ sessionId: 'acp-peer-1' }),
+      registerSession: () => () => {},
+      prompt: async () => ({ stopReason: 'cancelled' as const }),
+      cancel: async () => {},
+    }
+    const { driver } = makeDriver({ ctx, pool: { ensureLink: async () => link }, store })
+    const { agent } = makeAgent({ id: 'driver-sess-peer-cancel', cwd: '/repo' })
+    const session: any = agent.session
+    await driver.admitMessage(agent, createUserMessage({ content: [{ type: 'text', text: 'peer cancel' }] }), new AbortController().signal)
+    await waitFor(() => driver.isActive(agent) === false)
+    const ended = session.snapshotEvents().at(-1)!
+    assert.equal(ended.type, 'turn/end')
+    assert.deepEqual((ended.data as any).reason, { kind: 'aborted', reason: { kind: 'hook', reason: 'acp:peer-cancelled' } })
+  })
+
+  it('records disposed cancel cause when driver.dispose() aborts an in-flight turn (F04)', async () => {
+    const ctx = makeCtx({ agents: { turnBoundaryOf: () => ({ lastTurn: 0 }) } })
+    const store = makeStore({ family: AGY, turnStarted: true, model: 'gemini-4-hydrogen-high' })
+    let releasePrompt!: () => void
+    const link = {
+      identity: 'link-dispose-cancel',
+      supportsLoadSession: false,
+      newSession: async () => ({ sessionId: 'acp-disp-1' }),
+      registerSession: () => () => {},
+      prompt: async (_id: string, _blocks: unknown, sig?: AbortSignal) => new Promise((resolve) => {
+        sig?.addEventListener('abort', () => resolve({ stopReason: 'cancelled' as const }), { once: true })
+        releasePrompt = () => resolve({ stopReason: 'end_turn' as const })
+      }),
+      cancel: async () => {},
+    }
+    const { driver } = makeDriver({ ctx, pool: { ensureLink: async () => link }, store })
+    const { agent } = makeAgent({ id: 'driver-sess-dispose-cancel', cwd: '/repo' })
+    const session: any = agent.session
+    await driver.admitMessage(agent, createUserMessage({ content: [{ type: 'text', text: 'dispose cancel' }] }), new AbortController().signal)
+    await waitFor(() => typeof releasePrompt === 'function')
+    await driver.dispose()
+    const ended = session.snapshotEvents().at(-1)!
+    assert.equal(ended.type, 'turn/end')
+    assert.deepEqual((ended.data as any).reason, { kind: 'aborted', reason: { kind: 'disposed' } })
   })
 
   it('ends the turn as a persistence failure when an ACP update cannot be recorded', async () => {

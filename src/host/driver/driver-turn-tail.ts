@@ -19,7 +19,7 @@ import type { PromptResponse } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
-import type { TurnEndReason } from '@deepseek-ai/dsh-session'
+import type { TurnEndCancelCause, TurnEndReason } from '@deepseek-ai/dsh-session'
 import { parsePromptResponseUsage } from '../acp/turn-helpers.js'
 import { recordAcpTurnTelemetry, turnUsageFromParsed } from './driver-native-events.js'
 import type { AcpTurnCompletion } from './driver-recorder-types.js'
@@ -81,7 +81,7 @@ export interface AcpTurnTailOps {
 /** The two terminal entry points the recorder exposes. */
 export interface AcpTurnTail {
   completeTurn(response: PromptResponse, completion?: AcpTurnCompletion): void
-  failTurn(error: unknown, completion?: { readonly aborted?: boolean }): void
+  failTurn(error: unknown, completion?: { readonly aborted?: boolean; readonly cancelCause?: TurnEndCancelCause }): void
 }
 
 /** Build the finish paths around one recorder's live state. */
@@ -170,14 +170,14 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
     ops.markEnded()
   }
 
-  const finishAborted = (turnUsage: TokenUsage | undefined): void => {
+  const finishAborted = (turnUsage: TokenUsage | undefined, cancelCause?: TurnEndCancelCause): void => {
     if (ops.appendFailed()) ops.abandonFailedTail()
     try {
       closeTail(turnUsage, {
         code: ACP_TOOL_ABORTED,
         reason: 'The AGY turn was cancelled before this tool call reported a result.',
       }, { interrupted: true, totals: false })
-      ops.appendEvent('turn/end', { turn: ops.turn, reason: { kind: 'aborted', reason: { kind: 'user' } } })
+      ops.appendEvent('turn/end', { turn: ops.turn, reason: { kind: 'aborted', reason: cancelCause ?? { kind: 'user' } } })
     } catch {
       ops.abandonFailedTail()
     }
@@ -205,7 +205,9 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
       })
     }
     if (completion?.aborted === true || stopReason === 'cancelled') {
-      finishAborted(turnUsage)
+      const cause: TurnEndCancelCause = completion?.cancelCause
+        ?? (completion?.aborted === true ? { kind: 'user' } : { kind: 'hook', reason: 'acp:peer-cancelled' })
+      finishAborted(turnUsage, cause)
       return
     }
     if (stopReason === 'max_tokens') {
@@ -243,10 +245,10 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
     finishTurn({ kind: 'error', error: failure }, turnUsage, false, { code: failure.code, reason: failure.message })
   }
 
-  const failTurn = (error: unknown, completion?: { readonly aborted?: boolean }): void => {
+  const failTurn = (error: unknown, completion?: { readonly aborted?: boolean; readonly cancelCause?: TurnEndCancelCause }): void => {
     if (!ops.canFinish()) return
     if (completion?.aborted === true) {
-      finishAborted(undefined)
+      finishAborted(undefined, completion.cancelCause)
       return
     }
     ops.emitAgentError(error)

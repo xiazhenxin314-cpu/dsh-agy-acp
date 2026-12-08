@@ -13,6 +13,7 @@ import type { McpServer } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type { TurnEndCancelCause } from '@deepseek-ai/dsh-session'
 import type { SessionPromptRequest, SessionPromptValue } from '@deepseek-ai/dsh-api-session-controller'
 import { RemoteError, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import { AGY_PROVIDER_ID, parseBridgedModelId } from '../../shared/constants.js'
@@ -64,6 +65,7 @@ export interface AcpAgentDriverDeps {
 
 interface ActiveAgyTurn {
   readonly controller: AbortController
+  cancelCause?: TurnEndCancelCause
   cancelRemote?: () => Promise<void>
   done?: Promise<void>
 }
@@ -122,7 +124,10 @@ export class AcpAgentDriver {
     this.streamAttempts.delete(id)
     this.liveAcpSessions.delete(id)
     const active = this.activeTurns.get(id)
-    active?.controller.abort()
+    if (active) {
+      active.cancelCause ??= { kind: 'disposed' }
+      active.controller.abort()
+    }
     const tenantKey = this.sessionTenants.get(id)
     if (tenantKey) {
       this.sessionTenants.delete(id)
@@ -133,6 +138,7 @@ export class AcpAgentDriver {
   cancelSession(id: string): boolean {
     const active = this.activeTurns.get(id)
     if (!active) return false
+    active.cancelCause ??= { kind: 'user' }
     active.controller.abort()
     return true
   }
@@ -406,7 +412,12 @@ export class AcpAgentDriver {
       if (!aborted && response.stopReason === 'end_turn' && !sawOutput) {
         throw new AcpEmptyResponseError(link.getDiagnosticSummary?.())
       }
-      recorder.completeTurn(response, { aborted, startedAt })
+      const cancelCause: TurnEndCancelCause | undefined = signal.aborted
+        ? (active.cancelCause ?? { kind: 'user' })
+        : response.stopReason === 'cancelled'
+          ? { kind: 'hook', reason: 'acp:peer-cancelled' }
+          : undefined
+      recorder.completeTurn(response, { aborted, startedAt, ...(cancelCause ? { cancelCause } : {}) })
       // Only a settled prompt may advance the watermark; an aborted or non-completed turn keeps the
       // context its next turn must still resend. The mapping identity is persisted
       // either way, because this turn did open that ACP session.
@@ -430,7 +441,10 @@ export class AcpAgentDriver {
       const failure = updateFailure ?? err
       let recorderFailure: unknown
       try {
-        recorder.failTurn(failure, { aborted: signal.aborted && updateFailure === undefined })
+        recorder.failTurn(failure, {
+          aborted: signal.aborted && updateFailure === undefined,
+          ...(active.cancelCause ? { cancelCause: active.cancelCause } : {}),
+        })
       } catch (tailError: unknown) {
         // The recorder reports its own tail outcome; the turn's cause stays `failure`.
         recorderFailure = tailError
@@ -461,7 +475,7 @@ export class AcpAgentDriver {
   async dispose(): Promise<void> {
     this.disposed = true
     const active = [...this.activeTurns.values()]
-    for (const turn of active) turn.controller.abort()
+    for (const turn of active) { turn.cancelCause ??= { kind: 'disposed' }; turn.controller.abort() }
     await Promise.allSettled(active.map(turn => turn.done))
     await this.activity.dispose()
     for (const key of this.sessionTenants.values()) this.deps.mcpBridge.releaseTenant(key)

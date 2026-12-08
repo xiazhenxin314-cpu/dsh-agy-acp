@@ -12,7 +12,7 @@ import type { PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SystemMessage, UserMessage } from '@deepseek-ai/dsh-llm'
-import type { EpochHeader, RequestHeaderReason } from '@deepseek-ai/dsh-session'
+import type { EpochHeader, RequestHeaderReason, TurnEndCancelCause } from '@deepseek-ai/dsh-session'
 import type { MergedAcpToolState } from '../acp/tool-mapper.js'
 import type { AgyBrainReader } from '../workbench/brain-reader.js'
 import type { AdvertisedToolCall } from './stream-attempt.js'
@@ -49,7 +49,7 @@ export interface AcpTurnRecorderOptions {
 }
 
 /** Optional context for completeTurn: caller abort state and prompt dispatch time. */
-export interface AcpTurnCompletion { readonly aborted?: boolean; readonly startedAt?: number }
+export interface AcpTurnCompletion { readonly aborted?: boolean; readonly startedAt?: number; readonly cancelCause?: TurnEndCancelCause }
 
 /** Optional system prompt, request header (bridged MCP tool schemas), and `<system-reminder>` context messages committed with step 1. */
 export interface AcpTurnStartPreamble {
@@ -69,7 +69,7 @@ export interface AcpTurnRecorder {
   /** Close the turn after `prompt()` resolved, mapping its stop reason. */
   completeTurn(response: PromptResponse, completion?: AcpTurnCompletion): void
   /** Close the turn after `prompt()` rejected; the caller still rethrows the original error. */
-  failTurn(error: unknown, completion?: { readonly aborted?: boolean }): void
+  failTurn(error: unknown, completion?: { readonly aborted?: boolean; readonly cancelCause?: TurnEndCancelCause }): void
 }
 
 /** One declared ACP call and exactly how much of it reached the log. */
