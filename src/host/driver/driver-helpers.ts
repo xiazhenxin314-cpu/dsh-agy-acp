@@ -143,6 +143,10 @@ export async function syncAcpSessionOptions(
         try {
           await link.setConfigOption(acpSessionId, modelOptionId, target.modelId, signal)
           appliedModelId = target.modelId
+          // A confirmed effort belongs to the model it was confirmed under: the agent may
+          // reset or clamp the thought level with the model, so the same level must be
+          // re-asserted instead of trusting the previous model's confirmation.
+          appliedReasoningEffort = undefined
         } catch (err) {
           if (signal?.aborted || link.closed) throw err
           appliedModelId = undefined
@@ -150,6 +154,10 @@ export async function syncAcpSessionOptions(
         }
       }
     } else if (target.modelId && isBridgedModelId(target.modelId)) {
+      // A bridged logical model owns its own link (and therefore its own ACP session), so a
+      // switch normally never reaches this live-reuse path; invalidate defensively anyway so a
+      // link that ever carries a changed logical model cannot keep a stale effort confirmation.
+      if (appliedModelId !== target.modelId) appliedReasoningEffort = undefined
       appliedModelId = target.modelId
     }
     const thoughtOptionId = link.catalog?.thoughtOptionId

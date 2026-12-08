@@ -244,6 +244,66 @@ describe('openOrReuseAcpSession', () => {
     assert.equal(attempts, 2)
     assert.deepEqual(second, { modelId: 'gemini-4-hydrogen', reasoningEffort: 'xhigh' })
   })
+
+  it('re-asserts the same reasoning effort under the newly selected model, and stays quiet otherwise', async () => {
+    const calls = []
+    const link = {
+      closed: false,
+      catalog: { modelOptionId: 'model', thoughtOptionId: 'thought_level', modeOptionId: null, models: [] },
+      async setConfigOption(_sid, configId, value) { calls.push({ configId, value }) },
+    }
+    const sync = (target, applied) => syncAcpSessionOptions(
+      {}, link, 'acp-1', 'dsh-1', {}, {}, target, undefined, applied,
+    )
+
+    // A fresh session confirms both options once.
+    const first = await sync({ modelId: 'gemini-4-neon', reasoningEffort: 'high' })
+    assert.deepEqual(calls, [
+      { configId: 'model', value: 'gemini-4-neon' },
+      { configId: 'thought_level', value: 'high' },
+    ])
+
+    // A truly unchanged adjacent turn writes nothing.
+    calls.length = 0
+    const second = await sync({ modelId: 'gemini-4-neon', reasoningEffort: 'high' }, first)
+    assert.deepEqual(calls, [])
+    assert.deepEqual(second, first)
+
+    // A -> B keeps the requested 'high', but the confirmation belonged to A: re-assert it under B.
+    calls.length = 0
+    const third = await sync({ modelId: 'gemini-4-hydrogen', reasoningEffort: 'high' }, second)
+    assert.deepEqual(calls, [
+      { configId: 'model', value: 'gemini-4-hydrogen' },
+      { configId: 'thought_level', value: 'high' },
+    ])
+    assert.deepEqual(third, { modelId: 'gemini-4-hydrogen', reasoningEffort: 'high' })
+
+    // B is confirmed now, so the next unchanged turn is quiet again.
+    calls.length = 0
+    assert.deepEqual(await sync({ modelId: 'gemini-4-hydrogen', reasoningEffort: 'high' }, third), third)
+    assert.deepEqual(calls, [])
+  })
+
+  it('keeps the confirmed effort when the model push itself fails', async () => {
+    const calls = []
+    const link = {
+      closed: false,
+      catalog: { modelOptionId: 'model', thoughtOptionId: 'thought_level', modeOptionId: null, models: [] },
+      async setConfigOption(_sid, configId, value) {
+        if (configId === 'model') throw new Error('rejected model')
+        calls.push({ configId, value })
+      },
+    }
+    const applied = await syncAcpSessionOptions(
+      { logger: { warn() {} } }, link, 'acp-1', 'dsh-1', {}, {},
+      { modelId: 'gemini-4-hydrogen', reasoningEffort: 'high' },
+      undefined,
+      { modelId: 'gemini-4-neon', reasoningEffort: 'high' },
+    )
+    // The agent still runs the previously selected model, whose effort is already confirmed.
+    assert.deepEqual(calls, [])
+    assert.deepEqual(applied, { reasoningEffort: 'high' })
+  })
 })
 
 describe('resolveLiveCwd', () => {
