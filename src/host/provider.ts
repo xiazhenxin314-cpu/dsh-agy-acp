@@ -19,7 +19,7 @@ import {
   type AgyProviderPluginConfig,
   type ProviderConfigEditor,
 } from './provider-config.js'
-import { registerProviderActivation } from './provider-state.js'
+import { registerProviderActivation, resolveAgyBin } from './provider-state.js'
 import { BridgedAcpPool } from './provider/bridged-pool.js'
 import { GeminiLoopbackServer } from './provider/loopback-server.js'
 import { registerProviderWebRoutes } from './routes/provider-api.js'
@@ -39,7 +39,7 @@ export function apply(ctx: Context, config: AgyProviderPluginConfig): void {
   const bridgedPool = new BridgedAcpPool(
     ctx,
     loopback,
-    () => process.env.AGY_BIN || 'agy',
+    () => resolveAgyBin(),
     async (ref, explicitEffort) => {
       const catalog = await listDshCatalogModels(ctx)
       const match = catalog.find((m) => m.provider === ref.provider && m.model === ref.model)
@@ -70,9 +70,10 @@ export function apply(ctx: Context, config: AgyProviderPluginConfig): void {
     'dsh-agy-acp-provider: bridge runtime activation',
   )
 
-  ctx.effect(() => () => {
-    void bridgedPool.dispose().catch(() => {})
-    void loopback.dispose().catch(() => {})
+  ctx.effect(() => async () => {
+    // Close bridged child links first so active loopback HTTP connections drain before closing the listener.
+    await bridgedPool.dispose().catch(() => {})
+    await loopback.dispose().catch(() => {})
   }, 'dsh-agy-acp-provider: loopback & bridged pool teardown')
 
   const scope = (ctx.inject as unknown as (

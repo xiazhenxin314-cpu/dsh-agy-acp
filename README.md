@@ -2,12 +2,13 @@
 
 Integrates the local Antigravity CLI (`agy acp`) as a native DeepSeek Harness (DSH) model provider with truthful trajectory and tool-card projection, a strict Turn-1 DeepSeek Harness / Antigravity model-family hard gate, per-session slash-command & Turbo permission bridging, live telemetry & context occupancy, an Antigravity Subagents & Swarm Workbench, sticky per-family default model + thinking-effort persistence, and an optical/prismatic multi-theme UI engine.
 
-## Components (8 Entrypoints in One Bundle)
+## Components (9 Entrypoints in One Bundle)
 
 | Subpath | Plugin Name | Role |
 | :--- | :--- | :--- |
 | `@xiaoxia/dsh-agy-acp` | `agy-acp` | Core ACP v1 stdio runtime (`AgyAcpLlmAdapter`), Turn-1 hard gate, slash-command & Turbo permission bridge, truthful Trajectory filter, Loopback HTTP+SSE MCP bridge, sticky per-family model tracker, Auth/Quota manager, and Client UI |
 | `@xiaoxia/dsh-agy-acp/themes` | `agy-acp-themes` | Enables independent per-engine skins (`DSH Native`, `Gemini Optical`, `Prism Titanium`, `Editorial Warm`), Thunder Rainbow 6-state composer neon flow, glyph sparks, and Paradigm C Hero mark |
+| `@xiaoxia/dsh-agy-acp/provider` | `agy-acp-provider` | Bridges allowlisted DSH `ctx.llm` models into `agy acp` via an isolated `GOOGLE_GEMINI_BASE_URL` loopback server and adds the Settings `Models` tab + AGY/DSH picker tabs |
 | `@xiaoxia/dsh-agy-acp/memory` | `agy-acp-memory` | Captures per-`DSH_HOME` `deployment:soul` & `deployment:memory` sections and exposes `memory_*` MCP tools together |
 | `@xiaoxia/dsh-agy-acp/cordis` | `agy-acp-cordis` | Exposes Cordis Dev Toolbox MCP tools (`cordis_inspect`, `plugin_manager`, `plugin_market`; strictly excludes `run_code`), togglable per session in Hero |
 | `@xiaoxia/dsh-agy-acp/present` | `agy-acp-present` | Exposes DSH `present` deliverable tool over MCP and emits `deliverables/presented` so Chat renders native file cards |
@@ -28,8 +29,8 @@ Integrates the local Antigravity CLI (`agy acp`) as a native DeepSeek Harness (D
 ## Repository Layout
 
 - `src/shared/` — Pure TypeScript constants, contracts, and family helpers (zero Node or DOM dependencies).
-- `src/host/` — Cordis Host runtime (`acp/`, `adapter/`, `approval/`, `commands/`, `gate/`, `mcp/`, `routes/`, `submodules/`, `telemetry/`, `tools/`, `workbench/`, and subpath entries `themes.ts`, `memory.ts`, `cordis.ts`, `present.ts`, `image-gen.ts`, `telemetry.ts`, `swarm.ts`).
-- `src/client/` — Browser React runtime bundled with `tsdown` (`clean: false`) into `lib/client.js`, separated into `slots/` adapters and `features/` domain modules (`acp-tool-cards`, `brand-marks`, `engine-toggle`, `hero-cordis`, `hero-custom`, `model-selector`, `settings-panel`, `sidebar-sessions`, `telemetry`, `theme-engine`, `workbench`), with zero runtime `@deepseek-ai/dsh-client-ui-*` imports.
+- `src/host/` — Cordis Host runtime (`acp/`, `adapter/`, `approval/`, `commands/`, `gate/`, `mcp/`, `provider/`, `routes/`, `submodules/`, `telemetry/`, `tools/`, `workbench/`, and subpath entries `themes.ts`, `provider.ts`, `memory.ts`, `cordis.ts`, `present.ts`, `image-gen.ts`, `telemetry.ts`, `swarm.ts`).
+- `src/client/` — Browser React runtime bundled with `tsdown` (`clean: false`) into `lib/client.js`, separated into `slots/` adapters and `features/` domain modules (`brand-marks`, `chat-file-mentions`, `dsh-provider`, `engine-toggle`, `hero-cordis`, `hero-custom`, `model-selector`, `settings-panel`, `sidebar-sessions`, `telemetry`, `theme-engine`, `workbench`), with zero runtime `@deepseek-ai/dsh-client-ui-*` imports.
 - `tests/` — Host and Client unit/VM/`happy-dom` test suites (`pnpm test` builds first, then runs them).
 
 ## Configuration

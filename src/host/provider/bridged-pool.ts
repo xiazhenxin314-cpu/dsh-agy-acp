@@ -27,6 +27,27 @@ interface BridgedEntry {
   isolatedHome?: string
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new Error('dsh-agy-acp/provider: connection aborted'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('dsh-agy-acp/provider: connection aborted'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(val)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
+}
+
 export class BridgedAcpPool {
   private readonly entries = new Map<string, BridgedEntry>()
   private readonly disposeController = new AbortController()
@@ -48,8 +69,10 @@ export class BridgedAcpPool {
     signal?: AbortSignal,
   ): Promise<AcpAgentLink> {
     if (this.disposed) throw new Error('dsh-agy-acp/provider: bridged pool is disposed')
+    if (signal?.aborted) throw (signal.reason ?? new Error('dsh-agy-acp/provider: connection aborted'))
     const key = `${ref.provider}\0${ref.model}`
-    const target = await this.resolveTarget(ref, explicitEffort)
+    const target = await raceWithAbort(this.resolveTarget(ref, explicitEffort), signal)
+    if (this.disposed) throw new Error('dsh-agy-acp/provider: bridged pool is disposed')
 
     let entry = this.entries.get(key)
     if (!entry) {
@@ -59,7 +82,7 @@ export class BridgedAcpPool {
     entry.route?.updateTarget(target)
 
     if (entry.link && !entry.link.closed) return entry.link
-    if (entry.connectPromise) return entry.connectPromise
+    if (entry.connectPromise) return raceWithAbort(entry.connectPromise, signal)
 
     entry.connectPromise = (async () => {
       const route = entry.route ?? await this.loopback.registerRoute(target)
@@ -109,9 +132,7 @@ export class BridgedAcpPool {
         child.once('error', reject)
       })
 
-      const connectSignal = signal
-        ? AbortSignal.any([signal, this.disposeController.signal])
-        : this.disposeController.signal
+      const connectSignal = this.disposeController.signal
 
       try {
         await Promise.race([link.initialize(connectSignal), spawnPromise])
@@ -131,7 +152,7 @@ export class BridgedAcpPool {
       }
     })()
 
-    return entry.connectPromise
+    return raceWithAbort(entry.connectPromise, signal)
   }
 
   async dispose(): Promise<void> {

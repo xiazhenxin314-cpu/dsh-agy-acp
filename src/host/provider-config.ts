@@ -75,37 +75,43 @@ export function createProviderWriter(deps: {
   readonly getEntry: () => unknown
   readonly getEditor: () => ProviderConfigEditor | undefined
 }): ProviderConfigWriter {
+  let writeQueue: Promise<void> = Promise.resolve()
+
   return {
     snapshot(): readonly AgyBridgedModelRef[] {
       return readProviderEnabledModels(deps.config)
     },
 
-    async write(payload: Record<string, unknown>): Promise<ProviderWriteResult> {
-      if (!('enabledModels' in payload)) {
-        return { status: 400, error: 'enabledModels is required' }
-      }
-      const next = parseEnabledModelsInput(payload.enabledModels)
-      if (!next) {
-        return { status: 400, error: 'Invalid enabledModels list' }
-      }
-      const editor = deps.getEditor()
-      const entry = deps.getEntry()
-      if (editor && entry !== undefined) {
-        try {
-          await editor.edit(entry, (current) => ({
-            ...current,
-            enabledModels: next.map((m) => ({ provider: m.provider, model: m.model })),
-          }))
-        } catch (err) {
-          return {
-            status: 500,
-            error: err instanceof Error ? err.message : 'Failed to persist provider config',
-          }
+    write(payload: Record<string, unknown>): Promise<ProviderWriteResult> {
+      const task = writeQueue.then(async (): Promise<ProviderWriteResult> => {
+        if (!('enabledModels' in payload)) {
+          return { status: 400, error: 'enabledModels is required' }
         }
-      } else {
-        deps.config.enabledModels?.set?.(next.map((m) => ({ provider: m.provider, model: m.model })))
-      }
-      return { status: 200, enabledModels: readProviderEnabledModels(deps.config) }
+        const next = parseEnabledModelsInput(payload.enabledModels)
+        if (!next) {
+          return { status: 400, error: 'Invalid enabledModels list' }
+        }
+        const editor = deps.getEditor()
+        const entry = deps.getEntry()
+        if (editor && entry !== undefined) {
+          try {
+            await editor.edit(entry, (current) => ({
+              ...current,
+              enabledModels: next.map((m) => ({ provider: m.provider, model: m.model })),
+            }))
+          } catch (err) {
+            return {
+              status: 500,
+              error: err instanceof Error ? err.message : 'Failed to persist provider config',
+            }
+          }
+        } else {
+          deps.config.enabledModels?.set?.(next.map((m) => ({ provider: m.provider, model: m.model })))
+        }
+        return { status: 200, enabledModels: readProviderEnabledModels(deps.config) }
+      })
+      writeQueue = task.then(() => undefined, () => undefined)
+      return task
     },
   }
 }

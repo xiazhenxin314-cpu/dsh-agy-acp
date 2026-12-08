@@ -6,11 +6,12 @@
  *
  * @module host/provider/loopback-server
  */
-import { randomBytes } from 'node:crypto'
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { ContentBlock, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { describeError, openLoopbackServer, type LoopbackServer } from '../mcp/loopback-server.js'
 import { getOptionalService } from '../service-lookup.js'
 import {
   createGeminiStreamState,
@@ -27,6 +28,16 @@ import {
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024
 const MAX_REPLAY_ENTRIES_PER_ROUTE = 64
+const HEADERS_TIMEOUT_MS = 30_000
+const REQUEST_TIMEOUT_MS = 120_000
+const KEEP_ALIVE_TIMEOUT_MS = 5_000
+
+function constantTimeTokenMatch(actual: string | undefined, expected: string): boolean {
+  if (!actual) return false
+  const actualDigest = createHash('sha256').update(actual, 'utf8').digest()
+  const expectedDigest = createHash('sha256').update(expected, 'utf8').digest()
+  return timingSafeEqual(actualDigest, expectedDigest)
+}
 
 interface LlmStreamService {
   stream(options: GenerateOptions): AsyncIterable<StreamChunk>
@@ -66,8 +77,11 @@ function readBoundedBody(req: IncomingMessage): Promise<string> {
   })
 }
 
-function sendJsonError(res: ServerResponse, status: number, message: string): void {
+function sendJsonError(res: ServerResponse, status: number, message: string, sseStarted = false): void {
   if (res.headersSent) {
+    if (sseStarted && !res.writableEnded) {
+      res.write(`data: ${JSON.stringify(toGeminiErrorEnvelope(status, message))}\n\n`)
+    }
     if (!res.writableEnded) res.end()
     return
   }
@@ -117,37 +131,45 @@ function rememberReplay(
 }
 
 export class GeminiLoopbackServer {
-  private server: Server | undefined
+  private live: LoopbackServer | undefined
   private startPromise: Promise<number> | undefined
-  private port: number | undefined
+  private generation = 0
   private readonly routes = new Map<string, RouteState>()
 
   constructor(private readonly ctx: Context) {}
 
   async start(): Promise<number> {
-    if (this.port !== undefined) return this.port
+    if (this.live) return this.live.port
     if (this.startPromise) return this.startPromise
 
-    this.startPromise = new Promise<number>((resolve, reject) => {
-      const srv = createServer((req, res) => {
-        void this.handleRequest(req, res)
-      })
-      srv.once('error', reject)
-      srv.listen(0, '127.0.0.1', () => {
-        const addr = srv.address()
-        if (!addr || typeof addr === 'string') {
-          reject(new Error('dsh-agy-acp/provider: failed to bind loopback port'))
-          return
-        }
-        this.server = srv
-        this.port = addr.port
-        resolve(addr.port)
-      })
-    }).finally(() => {
-      this.startPromise = undefined
+    const gen = this.generation
+    const opening = openLoopbackServer({
+      onRequest: (req, res) => {
+        void this.handleRequest(req, res).catch((err) => {
+          this.ctx.logger?.warn?.(`dsh-agy-acp/provider: unhandled request error: ${describeError(err)}`)
+          if (!res.writableEnded) sendJsonError(res, 500, 'Internal bridge error')
+        })
+      },
+      log: (msg) => this.ctx.logger?.debug?.(msg),
+      label: 'provider-bridge',
+      headersTimeoutMs: HEADERS_TIMEOUT_MS,
+      requestTimeoutMs: REQUEST_TIMEOUT_MS,
+      keepAliveTimeoutMs: KEEP_ALIVE_TIMEOUT_MS,
     })
+      .then(async (opened) => {
+        if (this.generation !== gen) {
+          await opened.close()
+          throw new Error('dsh-agy-acp/provider: loopback server closed during startup')
+        }
+        this.live = opened
+        return opened.port
+      })
+      .finally(() => {
+        if (this.startPromise === opening) this.startPromise = undefined
+      })
 
-    return this.startPromise
+    this.startPromise = opening
+    return opening
   }
 
   async registerRoute(initialTarget: TranslationTarget): Promise<BridgedRouteHandle> {
@@ -171,12 +193,13 @@ export class GeminiLoopbackServer {
   }
 
   async dispose(): Promise<void> {
+    this.generation += 1
     this.routes.clear()
-    const srv = this.server
-    this.server = undefined
-    this.port = undefined
-    if (!srv) return
-    await new Promise<void>((resolve) => { srv.close(() => resolve()) })
+    const pending = this.startPromise
+    if (pending) await pending.catch(() => {})
+    const live = this.live
+    this.live = undefined
+    if (live) await live.close()
   }
 
   private createImageResolver(): InlineImageResolver | undefined {
@@ -193,7 +216,12 @@ export class GeminiLoopbackServer {
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    let url: URL
+    try {
+      url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    } catch {
+      return sendJsonError(res, 400, 'Malformed request URL')
+    }
     const match = url.pathname.match(/^\/r\/([a-f0-9]+)(\/.*)$/)
     if (!match) return sendJsonError(res, 404, 'Unknown bridge route')
 
@@ -202,9 +230,9 @@ export class GeminiLoopbackServer {
     if (!routeState) return sendJsonError(res, 404, 'Bridge route expired')
     const target = routeState.target
 
-    const headerKey = String(req.headers['x-goog-api-key'] ?? '')
-    const queryKey = url.searchParams.get('key') ?? ''
-    if (headerKey !== routeToken && queryKey !== routeToken) {
+    const headerKey = typeof req.headers['x-goog-api-key'] === 'string' ? req.headers['x-goog-api-key'] : undefined
+    const queryKey = url.searchParams.get('key') ?? undefined
+    if (!constantTimeTokenMatch(headerKey, routeToken!) && !constantTimeTokenMatch(queryKey, routeToken!)) {
       return sendJsonError(res, 403, 'Invalid bridge route key')
     }
 
@@ -339,10 +367,10 @@ export class GeminiLoopbackServer {
       }
 
       if (terminalError) {
-        return sendJsonError(res, terminalError.status, terminalError.message)
+        return sendJsonError(res, terminalError.status, terminalError.message, wantSse)
       }
       if (emittedCount === 0) {
-        return sendJsonError(res, 502, 'Upstream DSH provider returned an empty stream')
+        return sendJsonError(res, 502, 'Upstream DSH provider returned an empty stream', wantSse)
       }
       if (wantSse) {
         res.end()
@@ -357,7 +385,7 @@ export class GeminiLoopbackServer {
       }
       const { status, message } = extractFailureStatus(err)
       this.ctx.logger?.warn?.(`dsh-agy-acp/provider: bridge request failed (${target.provider}/${target.model}): ${message}`)
-      sendJsonError(res, status, message)
+      sendJsonError(res, status, message, wantSse)
     } finally {
       res.off('close', onClose)
     }

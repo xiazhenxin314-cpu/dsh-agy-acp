@@ -2,7 +2,7 @@
 
 ## 1. HTTP API & Configuration Contract
 
-### Registered WebServer Routes (`src/host/routes/api.ts`, `auth-routes.ts`)
+### Registered WebServer Routes (`src/host/routes/api.ts`, `auth-routes.ts`, `themes-api.ts`, `provider-api.ts`)
 | Method | Path | Responsibility |
 |---|---|---|
 | `GET` | `/api/agy-acp/status` | Active subpaths, ACP binary/version availability, `availableAgyModels`, Turn-1 projection readiness, persisted config snapshot. |
@@ -13,6 +13,8 @@
 | `GET` | `/api/agy-acp/telemetry` | Current & historical `agyAcpTelemetry` summary + turn breakdown. |
 | `GET` | `/api/agy-acp/workbench{,/transcript,/artifact}` | Antigravity conversation discovery, subagent tree, Swarm board state, guarded transcript/artifact reads (`./swarm`). |
 | `GET` / `POST` | `/api/agy-acp/auth/{status,login,callback,logout}` | Official `agy acp --login` OAuth code-paste flow, persisted `accountEmail`, and `Gemini` + `Claude and GPT models` quota bars. |
+| `GET` / `POST` | `/api/agy-acp-themes/{status,config}` | Theme engine activation status, active skin, ASCII starfield, static mode, and Hero copy (`./themes`). |
+| `GET` / `POST` | `/api/agy-acp-provider/{status,config}` | Bridged DSH `ctx.llm` catalog and allowlist persistence (`./provider`). |
 
 ---
 

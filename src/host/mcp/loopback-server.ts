@@ -21,6 +21,7 @@ export interface LoopbackServerOptions {
   readonly onRequest: (req: IncomingMessage, res: ServerResponse) => void
   /** Stable context only; the bridge adds no headers or tokens here. */
   readonly log: (message: string) => void
+  readonly label?: string
   readonly headersTimeoutMs: number
   readonly requestTimeoutMs: number
   readonly keepAliveTimeoutMs: number
@@ -70,13 +71,14 @@ export async function openLoopbackServer(options: LoopbackServerOptions): Promis
     })
   }
 
+  const label = options.label ?? 'mcp-bridge'
   // Never an unhandled 'error' event, and never a token in the log: these
   // handlers only report a stable error code.
   const onError = (error: Error): void => {
-    options.log(`mcp-bridge: server error: ${describeError(error)}`)
+    options.log(`${label}: server error: ${describeError(error)}`)
   }
   const onClientError = (error: NodeJS.ErrnoException, socket: Socket): void => {
-    options.log(`mcp-bridge: client error: ${describeError(error)}`)
+    options.log(`${label}: client error: ${describeError(error)}`)
     try {
       if (socket.destroyed || !socket.writable) {
         socket.destroy()

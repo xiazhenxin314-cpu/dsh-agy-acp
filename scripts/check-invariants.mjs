@@ -80,7 +80,7 @@ for (const [file, text] of srcText) {
   if (/\.append\(\s*(?:AGY_ENGINE_EVENT_TYPE|['"]agy-acp\/engine['"])/.test(code)) errors.push(`[ENGINE-RECORD] ${file} appends the engine marker through Session.append; only publishEngineHint (appendPluginRecord) may write it`)
   if (file.startsWith('src/host/driver/') && /cancelled:\s*true/.test(code)) errors.push(`[CANCEL-RECEIPT] ${file} returns { cancelled: true }; the DSH contract is { accepted: true }`)
   if (file === 'src/host/tools/mcp-catalog.ts' && /\b(?:tool|definition|def)\.execute\(/.test(code)) errors.push(`[TOOL-PIPELINE] ${file} calls a tool body directly; go through ctx.tools.execute`)
-  if ((file === 'src/host/routes/api.ts' || file === 'src/host/routes/auth-routes.ts') && !code.includes('isOwnerPeer(')) errors.push(`[ROUTE-OWNER] ${file} must admit only the owner peer`)
+  if (file.startsWith('src/host/routes/') && file !== 'src/host/routes/helpers.ts' && !code.includes('isOwnerPeer(')) errors.push(`[ROUTE-OWNER] ${file} must admit only the owner peer`)
   if (file === 'src/host/approval/permission-bridge.ts' && /['"]allow_always['"]/.test(code)) errors.push(`[ONE-SHOT-GRANT] ${file} may widen a grant; only allow_once is permitted`)
 }
 

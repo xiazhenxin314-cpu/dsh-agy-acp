@@ -21,6 +21,7 @@ import {
 } from './gate/projection.js'
 import { FamilyDefaultTracker } from './gate/family-defaults.js'
 import { McpBridge } from './mcp/mcp-bridge.js'
+import { registerAgyBinResolver } from './provider-state.js'
 import { registerAgyWebRoutes } from './routes/api.js'
 import { getOptionalService } from './service-lookup.js'
 import { clearSubmoduleSessionState } from './submodules/registry.js'
@@ -99,6 +100,7 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
   const mcpCatalog = new McpToolCatalog(ctx, config)
 
   const pool = new AgyProcessPool(ctx, () => config.agyBin, () => {})
+  ctx.effect(() => registerAgyBinResolver(() => config.agyBin), 'dsh-agy-acp: shared agyBin resolver')
 
   const authManager = new AgyAuthManager({
     getAgyBin: () => config.agyBin,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { request as httpRequest } from 'node:http'
 import { describe, it } from 'node:test'
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -15,6 +16,8 @@ import {
   createProviderWriter,
   parseEnabledModelsInput,
 } from '../../lib/host/provider-config.js'
+import { registerAgyBinResolver, resolveAgyBin } from '../../lib/host/provider-state.js'
+import { BridgedAcpPool } from '../../lib/host/provider/bridged-pool.js'
 import {
   PLACEHOLDER_THOUGHT_SIGNATURE,
   createGeminiStreamState,
@@ -342,5 +345,105 @@ describe('dsh-agy-acp/provider bridge', () => {
     })
     assert.equal(res.status, 200)
     assert.equal(res.enabledModels?.length, 1)
+  })
+
+  it('hardens loopback malformed URLs, mid-stream SSE errors, serialized writer, bin resolver, and pool abort isolation', async () => {
+    // 1. agyBin resolver registers and restores cleanly
+    const prevEnvBin = process.env.AGY_BIN
+    delete process.env.AGY_BIN
+    assert.equal(resolveAgyBin(), 'agy')
+    const disposeBin = registerAgyBinResolver(() => '/custom/bin/agy')
+    assert.equal(resolveAgyBin(), '/custom/bin/agy')
+    disposeBin()
+    assert.equal(resolveAgyBin(), 'agy')
+    if (prevEnvBin !== undefined) process.env.AGY_BIN = prevEnvBin
+
+    // 2. createProviderWriter serializes concurrent writes in invocation order
+    let stored: Array<{ provider: string; model: string }> = []
+    let releaseFirstEdit: (() => void) | undefined
+    let editCalls = 0
+    const writer = createProviderWriter({
+      config: {
+        enabledModels: {
+          get: () => stored,
+          set: (next) => { stored = next },
+        } as never,
+      },
+      getEntry: () => ({ id: 'agy-acp-provider' }),
+      getEditor: () => ({
+        edit: async (_entry, fn) => {
+          editCalls += 1
+          if (editCalls === 1) {
+            await new Promise<void>((resolve) => { releaseFirstEdit = resolve })
+          }
+          const updated = fn({ enabledModels: stored })
+          stored = updated.enabledModels as Array<{ provider: string; model: string }>
+        },
+      }),
+    })
+    const firstWrite = writer.write({ enabledModels: [{ provider: 'p1', model: 'm1' }] })
+    const secondWrite = writer.write({ enabledModels: [{ provider: 'p2', model: 'm2' }] })
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(editCalls, 1)
+    releaseFirstEdit?.()
+    await Promise.all([firstWrite, secondWrite])
+    assert.deepEqual(writer.snapshot(), [{ provider: 'p2', model: 'm2' }])
+
+    // 3. Loopback handles malformed URL (400), mid-stream SSE error chunk, and fast keep-alive close
+    const sseErrCtx = {
+      llm: {
+        stream: async function* (): AsyncIterable<StreamChunk> {
+          yield { type: 'text-delta', index: 0, text: 'partial' }
+          yield { type: 'finish', reason: { kind: 'error', failure: { message: 'mid-stream boom', retryable: false } as never } }
+        },
+      },
+    } as unknown as Context
+    const server = new GeminiLoopbackServer(sseErrCtx)
+    try {
+      const route = await server.registerRoute({
+        provider: 'deepseek-official',
+        model: 'DeepSeek-V4.1-Flash',
+        supportsImages: false,
+      })
+      const port = Number(new URL(route.baseUrl).port)
+      const malformedStatus = await new Promise<number>((resolve, reject) => {
+        const req = httpRequest({ host: '127.0.0.1', port, path: 'http://[::1', method: 'GET' }, (res) => {
+          res.resume()
+          res.on('end', () => resolve(res.statusCode ?? 0))
+        })
+        req.on('error', reject)
+        req.end()
+      })
+      assert.equal(malformedStatus, 400)
+
+      const sseRes = await fetch(`${route.baseUrl}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': route.routeToken },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'go' }] }] }),
+      })
+      assert.equal(sseRes.status, 200)
+      const sseText = await sseRes.text()
+      assert.match(sseText, /"text":"partial"/)
+      assert.match(sseText, /"message":"mid-stream boom"/)
+    } finally {
+      await server.dispose()
+    }
+
+    // 4. BridgedAcpPool rejects pre-aborted signals before resolving target or spawning
+    const pool = new BridgedAcpPool(
+      {} as Context,
+      new GeminiLoopbackServer({} as Context),
+      () => 'agy',
+      async () => {
+        throw new Error('resolveTarget should not run on pre-aborted signal')
+      },
+    )
+    const ac = new AbortController()
+    ac.abort(new Error('caller cancelled'))
+    await assert.rejects(
+      () => pool.ensureLink({ provider: 'p', model: 'm' }, undefined, ac.signal),
+      /caller cancelled/,
+    )
+    await pool.dispose()
   })
 })

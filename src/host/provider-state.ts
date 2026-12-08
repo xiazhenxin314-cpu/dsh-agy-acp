@@ -46,3 +46,24 @@ export function isProviderPluginEnabled(): boolean {
 export function getActiveProviderRuntime(): ActiveProviderRuntime | undefined {
   return activeRuntime
 }
+
+const binResolvers = new Map<symbol, () => string>()
+
+export function registerAgyBinResolver(resolve: () => string): () => void {
+  const token = Symbol('agy-bin-resolver')
+  binResolvers.set(token, resolve)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    binResolvers.delete(token)
+  }
+}
+
+export function resolveAgyBin(): string {
+  let latest: (() => string) | undefined
+  for (const fn of binResolvers.values()) latest = fn
+  const configured = latest?.().trim()
+  if (configured) return configured
+  return process.env.AGY_BIN || 'agy'
+}
