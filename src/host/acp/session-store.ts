@@ -21,9 +21,17 @@ export interface AcpSessionRecord {
   readonly currentEffort?: string
   /**
    * Identity of the ACP link (one spawned `agy` process) that owned
-   * {@link acpSessionId}. A saved session id is only meaningful to the process
-   * that created it, so readers must not reuse the id when this is absent
-   * (every row written before domain version 3) or differs from the live link.
+   * {@link acpSessionId}. The live-reuse path, engine fencing and bridged
+   * (isolated-HOME) links still require an exact match with the current link.
+   *
+   * A bare process-v4 UUID marks a native link (`randomUUID()` in the process
+   * pool). Native sessions persist in the shared HOME, so for such a row the
+   * driver may attempt the agent's supported `session/load` on a *new* native
+   * process. A refused load falls back to a fresh session; a successful load
+   * rebinds the recorded identity before the next prompt.
+   *
+   * Absent means the row predates domain version 3 and recorded no identity:
+   * such a row is never reused, whatever the link. Fail closed.
    */
   readonly linkIdentity?: string
 }

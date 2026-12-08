@@ -182,6 +182,9 @@ export interface AcpSessionOpenResult {
   readonly reusedLive?: boolean
 }
 
+// Native pool links use randomUUID() without the bridge's isolated-HOME prefix.
+const nativeLinkIdentity = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 export async function openOrReuseAcpSession(opts: {
   link: AcpAgentLink
   sessionId: string
@@ -189,6 +192,8 @@ export async function openOrReuseAcpSession(opts: {
   currentReplaceGen: number
   saved: ReturnType<AcpSessionStore['get']>
   liveSession?: LiveAcpSessionEntry
+  /** Native ACP uses a persistent HOME shared across its own process restarts. */
+  allowNativeDiskLoad?: boolean
   systemPromptAppend: string | undefined
   prepareMcp: () => Promise<{ mcpServers?: McpServer[]; tenantKey?: string }>
   commitTenant: (tenantKey: string | undefined) => void
@@ -216,7 +221,10 @@ export async function openOrReuseAcpSession(opts: {
 
   const reusable = saved !== undefined
     && typeof saved.linkIdentity === 'string'
-    && saved.linkIdentity === opts.link.identity
+    && (saved.linkIdentity === opts.link.identity
+      || (opts.allowNativeDiskLoad === true
+        && nativeLinkIdentity.test(saved.linkIdentity)
+        && nativeLinkIdentity.test(opts.link.identity)))
     && opts.link.supportsLoadSession === true
     && typeof opts.link.loadSession === 'function'
     && saved.cwd === opts.cwd

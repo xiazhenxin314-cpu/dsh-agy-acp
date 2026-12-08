@@ -305,6 +305,7 @@ export class AcpAgentDriver {
         currentReplaceGen,
         saved,
         liveSession: priorLive,
+        allowNativeDiskLoad: bridgedTarget === null,
         systemPromptAppend: promptAssembly.append,
         ctx: this.deps.ctx,
         prepareMcp: () => this.prepareMcpServers(sessionId, agent),

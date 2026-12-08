@@ -96,6 +96,26 @@ describe('openOrReuseAcpSession', () => {
     assert.deepEqual(link.calls.create, ['/work'])
   })
 
+  it('loads persisted native ACP across a native reconnect, but does not cross bridge ownership', async () => {
+    const oldId = '15df42e7-3ac7-4ac3-a57d-dd5d86c0e8a4'
+    const newId = '79c69265-973a-4b12-952c-ff20a8d99a2d'
+    const cases = [
+      { old: oldId, next: newId, native: true, reused: true },
+      { old: oldId, next: newId, native: false, reused: false },
+      { old: `dsh-bridge:${oldId}`, next: newId, native: true, reused: false },
+      { old: `dsh-bridge:${oldId}`, next: `dsh-bridge:${newId}`, native: false, reused: false },
+    ]
+    for (const item of cases) {
+      const link = fakeLink({ identity: item.next })
+      const opts = { ...openOptions({ link, saved: record({ linkIdentity: item.old }) }), allowNativeDiskLoad: item.native }
+      const opened = await openOrReuseAcpSession(opts)
+      assert.deepEqual(opened, item.reused
+        ? { acpSessionId: 'acp-1', isFreshAcpSession: false }
+        : { acpSessionId: 'acp-new', isFreshAcpSession: true })
+      assert.deepEqual(link.calls.load, item.reused ? [{ acpSessionId: 'acp-1', cwd: '/work' }] : [])
+    }
+  })
+
   it('opens a fresh session when the mapping predates link identities', async () => {
     const { linkIdentity: _retired, ...preV3 } = record()
     const link = fakeLink()
