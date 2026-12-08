@@ -17,7 +17,6 @@ import {
   API_WORKBENCH_TRANSCRIPT_PATH,
 } from '../../shared/constants.js'
 import type {
-  AgyCommandsSnapshot,
   AgyConfigSnapshot,
   AgyStatusResponse,
   AgyThemesConfigSnapshot,
@@ -26,11 +25,6 @@ import type {
   UpdateAgyConfigRequest,
   UpdateSessionOptionsRequest,
 } from '../../shared/contracts.js'
-import {
-  getAcpSessionAvailableModes,
-  getAcpSessionMode,
-  getLatestAcpCommands,
-} from '../acp/agent-link.js'
 import { getOptionalService } from '../service-lookup.js'
 import {
   getSubmodulesStatus,
@@ -45,6 +39,7 @@ import { handleAgyAuthRoutes } from './auth-routes.js'
 import {
   API_TELEMETRY_PATH,
   MAX_ACCOUNT_REMARK_LEN,
+  buildFallbackCommandsSnapshot,
   emptyWorkbenchSnapshot,
   fallbackAuthStatus,
   CONFIG_ENUM_VALIDATORS,
@@ -353,24 +348,18 @@ async function dispatchGet(
     return sendJson(res, 200, await readSessionAgyTelemetry(sessionId, deps.ctx, deps.getTelemetryProjectionHandle?.()))
   }
   if (pathname === API_COMMANDS_PATH) {
-    const rawSession = url.searchParams.get('sessionId')
-    const sessionId = rawSession === null ? '' : readSessionId(rawSession)
-    if (sessionId === undefined) return sendJson(res, 400, { error: 'Invalid sessionId' })
-    if (sessionId && !(await requireSessionAccess(res, deps, sessionId))) return
-    const acpSessionId = sessionId ? (deps.sessionStore?.get(sessionId)?.acpSessionId ?? null) : null
-    const mode = acpSessionId
-      ? getAcpSessionMode(acpSessionId)
-      : sessionId && deps.getDesiredModeForSession
-        ? deps.getDesiredModeForSession(sessionId)
-        : (deps.config.acpPermissionMode?.get?.() ?? 'default')
-    const body: AgyCommandsSnapshot = {
-      sessionId,
-      acpSessionId,
-      commands: getLatestAcpCommands(acpSessionId ?? undefined),
-      mode,
-      availableModes: getAcpSessionAvailableModes(acpSessionId ?? undefined),
+    const sessionId = readSessionId(url.searchParams.get('sessionId'))
+    if (!sessionId) return sendJson(res, 400, { error: 'Invalid sessionId' })
+    if (!(await requireSessionAccess(res, deps, sessionId))) return
+    if (!deps.getCommandsSnapshot) return sendJson(res, 200, buildFallbackCommandsSnapshot(deps, sessionId))
+    const controller = new AbortController()
+    const onClose = () => controller.abort()
+    req.once?.('close', onClose)
+    try {
+      return sendJson(res, 200, await deps.getCommandsSnapshot(sessionId, controller.signal))
+    } finally {
+      req.off?.('close', onClose)
     }
-    return sendJson(res, 200, body)
   }
   if (pathname === API_WORKBENCH_PATH) {
     const sessionId = readSessionId(url.searchParams.get('sessionId'))

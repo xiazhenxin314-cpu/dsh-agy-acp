@@ -23,48 +23,31 @@ import { ACP_SESSION_MODES, PLUGIN_ID, type AcpSessionMode } from '../../shared/
 import type { AgyAvailableCommand } from '../../shared/contracts.js'
 
 import {
-  activeLinks,
-  clearObservedAgyTier,
-  extractCatalogFromConfigOptions,
-  extractTierFromMeta,
-  flattenSelectOptions,
-  normalizeAcpSessionMode,
-  normalizeAvailableCommands,
-  normalizeOpenOptions,
-  recordObservedTier,
-  setLastObservedCommands,
-  type AcpCatalogState,
-  type AgyTierInfo,
-  type ObservedModelEffort,
-  type SessionCallbacks,
-  type SessionOpenOptions,
+  activeLinks, areAgyCommandsEqual, bumpAcpCommandsRevision, clearObservedAgyTier,
+  extractCatalogFromConfigOptions, extractTierFromMeta, flattenSelectOptions,
+  normalizeAcpSessionMode, normalizeAvailableCommands, normalizeOpenOptions,
+  recordObservedTier, setLastObservedCommands,
+  type AcpCatalogState, type AgyTierInfo, type ObservedModelEffort,
+  type SessionCallbacks, type SessionOpenOptions,
 } from './agent-link-helpers.js'
 export {
-  clearObservedAgyTier,
-  closeAllActiveAcpLinks,
-  extractCatalogFromConfigOptions,
-  getAcpSessionAvailableModes,
-  getAcpSessionMode,
-  getActiveAcpLink,
-  getLatestAcpCommands,
-  getObservedAgyTier,
-  normalizeAcpSessionMode,
-  subscribeObservedAgyTier,
-  type AcpCatalogState,
-  type AgyTierInfo,
-  type ObservedModelEffort,
-  type SessionCallbacks,
-  type SessionOpenOptions,
+  clearObservedAgyTier, closeAllActiveAcpLinks, extractCatalogFromConfigOptions,
+  getAcpCommandsRevision, getAcpSessionAvailableModes, getAcpSessionMode,
+  getActiveAcpLink, getLatestAcpCommands, getObservedAgyTier, hasObservedAcpCommands,
+  normalizeAcpSessionMode, subscribeObservedAgyTier,
+  type AcpCatalogState, type AgyTierInfo, type ObservedModelEffort,
+  type SessionCallbacks, type SessionOpenOptions,
 } from './agent-link-helpers.js'
 
 export class AcpAgentLink {
   private readonly sessionHandlers = new Map<string, SessionCallbacks>()
   private readonly sessionCommands = new Map<string, readonly AgyAvailableCommand[]>()
+  private readonly sessionCommandRevisions = new Map<string, number>()
   private readonly sessionModes = new Map<string, AcpSessionMode>()
   private readonly sessionAvailableModes = new Map<string, readonly AcpSessionMode[]>()
   private readonly observedContextWindows = new Map<string, number>()
   private readonly observedModelEfforts = new Map<string, ObservedModelEffort>()
-  private cachedAvailableCommands: readonly AgyAvailableCommand[] = []
+  private cachedAvailableCommands: readonly AgyAvailableCommand[] | undefined = undefined
   private readonly connection: ClientConnection
   private initResponse: InitializeResponse | undefined
   private tierState: AgyTierInfo | undefined
@@ -185,13 +168,17 @@ export class AcpAgentLink {
     return Boolean(capabilities?.sessionCapabilities?.close)
   }
 
+  hasSessionCommands(acpSessionId: string): boolean { return this.sessionCommands.has(acpSessionId) }
+
+  getSessionCommandsRevision(acpSessionId: string): number { return this.sessionCommandRevisions.get(acpSessionId) ?? 0 }
+
+  hasCachedAvailableCommands(): boolean { return this.cachedAvailableCommands !== undefined }
+
   getSessionCommands(acpSessionId: string): readonly AgyAvailableCommand[] {
-    return this.sessionCommands.get(acpSessionId) ?? this.cachedAvailableCommands
+    return this.sessionCommands.get(acpSessionId) ?? this.cachedAvailableCommands ?? []
   }
 
-  getCachedAvailableCommands(): readonly AgyAvailableCommand[] {
-    return this.cachedAvailableCommands
-  }
+  getCachedAvailableCommands(): readonly AgyAvailableCommand[] { return this.cachedAvailableCommands ?? [] }
 
   getSessionMode(acpSessionId: string): AcpSessionMode {
     return this.sessionModes.get(acpSessionId) ?? 'default'
@@ -254,11 +241,12 @@ export class AcpAgentLink {
   private handleMetaSessionUpdate(acpSessionId: string, update: SessionUpdate): void {
     if (update.sessionUpdate === 'available_commands_update') {
       const cmds = normalizeAvailableCommands(update.availableCommands)
+      const prev = this.sessionCommands.get(acpSessionId)
       this.sessionCommands.set(acpSessionId, cmds)
-      if (cmds.length > 0) {
-        this.cachedAvailableCommands = cmds
-        setLastObservedCommands(cmds)
-      }
+      this.cachedAvailableCommands = cmds
+      let rev = setLastObservedCommands(cmds)
+      if (prev !== undefined && !areAgyCommandsEqual(prev, cmds)) rev = bumpAcpCommandsRevision()
+      this.sessionCommandRevisions.set(acpSessionId, rev)
       return
     }
     if (update.sessionUpdate === 'current_mode_update') {
@@ -410,6 +398,7 @@ export class AcpAgentLink {
     )
     this.sessionHandlers.delete(acpSessionId)
     this.sessionCommands.delete(acpSessionId)
+    this.sessionCommandRevisions.delete(acpSessionId)
     this.sessionModes.delete(acpSessionId)
     this.sessionAvailableModes.delete(acpSessionId)
     return true

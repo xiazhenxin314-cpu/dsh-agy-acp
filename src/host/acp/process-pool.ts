@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import { MIN_RECOMMENDED_AGY_VERSION } from '../../shared/constants.js'
-import type { AgyAdvertisedModel } from '../../shared/contracts.js'
+import type { AgyAdvertisedModel, AgyAvailableCommand } from '../../shared/contracts.js'
 import { AcpAgentLink, type AcpCatalogState } from './agent-link.js'
 
 const execFileAsync = promisify(execFile)
@@ -41,6 +41,8 @@ export class AgyProcessPool {
   private mainLink: AcpAgentLink | undefined
   private connectPromise: Promise<AcpAgentLink> | undefined
   private discoveryPromise: Promise<readonly AgyAdvertisedModel[]> | undefined
+  private readonly refreshByCwd = new Map<string, Promise<readonly AgyAvailableCommand[]>>()
+  private readonly activeRefreshes = new Set<Promise<readonly AgyAvailableCommand[]>>()
   private discoveredLinkIdentity: string | undefined
   private binaryCache: AgyBinaryInfo | undefined
   private binaryProbePromise: Promise<AgyBinaryInfo> | undefined
@@ -238,12 +240,51 @@ export class AgyProcessPool {
     }
   }
 
+  /**
+   * Re-probe live available commands/skills using an ephemeral session on the
+   * current link (each `session/new` spawns a fresh worker that re-scans disk).
+   */
+  async refreshCommands(cwd: string, signal?: AbortSignal): Promise<readonly AgyAvailableCommand[]> {
+    if (!signal) {
+      const existing = this.refreshByCwd.get(cwd)
+      if (existing) return existing
+    }
+    const refreshSignal = signal
+      ? AbortSignal.any([signal, this.disposeController.signal])
+      : this.disposeController.signal
+
+    const run = (async (): Promise<readonly AgyAvailableCommand[]> => {
+      const link = await this.ensureLink(refreshSignal)
+      const probe = await link.newSession(cwd, refreshSignal)
+      try {
+        return link.getSessionCommands(probe.sessionId)
+      } finally {
+        if (link.supportsCloseSession && !link.closed) {
+          await link.closeSession(probe.sessionId, AbortSignal.timeout(3000)).catch(() => {})
+        }
+      }
+    })()
+
+    this.activeRefreshes.add(run)
+    if (!signal) this.refreshByCwd.set(cwd, run)
+    try {
+      return await run
+    } finally {
+      this.activeRefreshes.delete(run)
+      if (!signal && this.refreshByCwd.get(cwd) === run) {
+        this.refreshByCwd.delete(cwd)
+      }
+    }
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true
     this.disposeController.abort(new Error('dsh-agy-acp: process pool is disposed'))
-    // A connect or discovery pass in flight aborts and closes itself once disposed.
+    // A connect, discovery, or refresh pass in flight aborts and closes itself once disposed.
     await this.connectPromise?.catch(() => {})
     await this.discoveryPromise?.catch(() => {})
+    await Promise.allSettled([...this.activeRefreshes])
+    this.refreshByCwd.clear()
     this.discoveredLinkIdentity = undefined
     const link = this.mainLink
     this.mainLink = undefined

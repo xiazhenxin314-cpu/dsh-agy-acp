@@ -6,6 +6,7 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import {
   ACP_SESSION_MODES,
   AGY_ENGINE_EVENT_TYPE,
+  DSH_COMMAND_GROUP_NAMES,
   type AcpSessionMode,
 } from '../../shared/constants.js'
 import type { AgyAvailableCommand } from '../../shared/contracts.js'
@@ -19,21 +20,7 @@ import {
 import type { AgyAcpPluginConfig } from '../config.js'
 import { ENGINE_RECORD, type EngineState } from '../gate/engine-state.js'
 
-
-/**
- * DSH-native command names, filtered out of AGY native skill entries so the DSH
- * definition stays the only `/model` (the client Stage 4 picker owns that name).
- */
-export const DSH_COMMAND_GROUP_NAMES = new Set([
-  'plan',
-  'compact',
-  'goal',
-  'permission',
-  'model',
-  'export',
-  'file',
-  'feedback',
-])
+export { DSH_COMMAND_GROUP_NAMES }
 
 /** Session events that publish an engine family hint; the durable store stays authoritative. */
 export const ENGINE_HINT_TYPES: ReadonlySet<string> = new Set([ENGINE_RECORD, AGY_ENGINE_EVENT_TYPE])
@@ -185,12 +172,24 @@ export function resolveSessionCommands(
   sessionStore: AcpSessionStore,
   dshSessionId: string,
 ): readonly AgyAvailableCommand[] {
-  const acpSessionId = sessionStore.get(dshSessionId)?.acpSessionId
-  if (acpSessionId) {
-    const link = pool.currentLink()
-    if (link) return link.getSessionCommands(acpSessionId)
+  const record = sessionStore.get(dshSessionId)
+  const link = pool.currentLink()
+  if (record?.acpSessionId && link) {
+    if (record.linkIdentity === undefined || record.linkIdentity === link.identity) {
+      return link.getSessionCommands(record.acpSessionId)
+    }
+    return link.getCachedAvailableCommands()
   }
-  return getLatestAcpCommands(acpSessionId)
+  if (link?.hasCachedAvailableCommands()) {
+    return link.getCachedAvailableCommands()
+  }
+  return getLatestAcpCommands()
+}
+
+export function filterAgySkillCommands(
+  commands: readonly AgyAvailableCommand[],
+): AgyAvailableCommand[] {
+  return commands.filter((cmd) => !DSH_COMMAND_GROUP_NAMES.has(cmd.name))
 }
 
 /**

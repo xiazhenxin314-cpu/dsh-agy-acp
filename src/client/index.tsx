@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import { registerAgySkills } from './features/agy-skills/register.js'
 import { installClientPromptGate } from './features/engine-toggle/prompt-gate.js'
 import { createEngineStore } from './features/engine-toggle/store.js'
 import { createAuthStore } from './features/settings-panel/auth-store.js'
@@ -31,6 +32,7 @@ export function apply(ctx: Context): void {
   registerHeroSlot(ctx, engine, themes)
   registerToolSlot(ctx)
   registerInputSlot(ctx, themes, engine, provider)
+  registerAgySkills(ctx, engine)
   registerConversationDockSlot(ctx, engine)
   registerWorkbenchRightSidebar(ctx, engine)
   registerSettingsSlot(ctx, engine, themes, auth, provider)

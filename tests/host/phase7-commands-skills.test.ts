@@ -464,9 +464,10 @@ describe('Module 1: ACP command bridge, skill isolation, and pre-Turn-1 link cap
     assert.equal(getSessionTurboAutoApprove('cmd-sess-1'), true)
     assert.equal(getSessionDesiredAcpMode('cmd-sess-1', host.agent as any), 'accept-edits')
 
-    // sessionSkillCatalog.list isolates ~/.dsh/skills on AGY sessions, delegates on DSH sessions
+    // sessionSkillCatalog.list isolates ~/.dsh/skills on AGY sessions (returns [] because AGY skills
+    // are served by dsh-agy-acp's own '/' InputTriggerSource), and delegates on DSH sessions.
     const agySkills = await host.skillCatalog.list({ sessionId: 'cmd-sess-1' }, new AbortController().signal)
-    assert.deepEqual(agySkills.skills.map((s) => s.name), ['agy-native-skill'])
+    assert.deepEqual(agySkills.skills, [])
 
     const dshSkills = await host.skillCatalog.list({ sessionId: 'dsh-sess-1' }, new AbortController().signal)
     assert.deepEqual(dshSkills.skills.map((s) => s.name), ['dsh-local-skill'])

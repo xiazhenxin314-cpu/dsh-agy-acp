@@ -2,6 +2,12 @@
 
 All notable changes to `@xiaoxia/dsh-agy-acp` are documented in this file.
 
+## [Unreleased] — Independent AGY `/` skill source and automatic discovery
+
+- **Client `/` skill source (`agy-skill`)**: Registered an optional `dsh-client-ui-input-trigger` `/` source in `agy-acp` sessions (`registerAgySkills` + `AgySkillStore` + `createAgySkillSource`), isolating local `'agy-acp'` localization (`skill.groupTitle` via candidate `section` + `showGroupTitle: false`) without touching `'slash.menu'`.
+- **Automatic refresh & `ui-skill` gating**: Syncs skills automatically across pre-Turn-1 warm, Turn 1 lock transitions, engine toggles, optimistic overlays, `blank-engine-carry`, rollback, and cooldown-bounded background revalidation (no manual refresh button). Gates stock DSH `ui-skill` (`candidates`, `warm`, `lexicon`, `openReference`) across Cordis proxies and mount orders while restoring descriptors and triggering controller lexicon/menu recomputation cleanly on teardown.
+- **Host isolation & disk discovery**: `sessionSkillCatalog.list` returns `{ skills: [] }` for AGY sessions while leaving DSH sessions untouched; `/api/agy-acp/commands` fails closed on missing/non-AGY sessions and drives async mtime-fingerprinted disk discovery per `cwd` with `AgyProcessPool.refreshCommands` concurrency isolation, empty-list clearing, and `commandsRevision` tracking.
+
 ## [Unreleased] — Freeze recovery and new-session engine
 
 - **Hero freeze:** Prevent the copy observer from restarting its own in-flight animation and starving the event loop. Coalesce host rewrites during expansion and flush them on completion even if the caret disappeared; cancel and unmount still restore native copy.

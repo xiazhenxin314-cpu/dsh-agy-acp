@@ -108,6 +108,23 @@ export const ACP_SESSION_MODES = ['default', 'accept-edits', 'plan'] as const
 
 export type AcpSessionMode = (typeof ACP_SESSION_MODES)[number]
 
+/**
+ * DSH-native command names that stay owned by `dsh-client-ui-commands`
+ * and must be excluded from AGY skill entries.
+ */
+export const DSH_COMMAND_GROUP_NAMES: ReadonlySet<string> = new Set([
+  'plan',
+  'compact',
+  'goal',
+  'permission',
+  'model',
+  'export',
+  'file',
+  'feedback',
+])
+
+export const AGY_SKILL_TRIGGER_SOURCE_NAME = 'agy-skill' as const
+
 export const AGY_TURBO_PERMISSION_PRESETS = {
   default: { acpMode: 'default', autoApprove: false },
   'accept-edits': { acpMode: 'accept-edits', autoApprove: false },

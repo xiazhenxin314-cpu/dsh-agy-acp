@@ -265,6 +265,10 @@ export interface AgyCommandsSnapshot {
   readonly sessionId: string
   readonly acpSessionId: string | null
   readonly commands: readonly AgyAvailableCommand[]
+  /** Skill entries with DSH-owned command names excluded. */
+  readonly skills?: readonly AgyAvailableCommand[]
+  /** Monotonic revision incremented whenever observed ACP commands change. */
+  readonly commandsRevision?: number
   readonly mode: AcpSessionMode
   readonly availableModes: readonly AcpSessionMode[]
 }

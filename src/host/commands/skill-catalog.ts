@@ -13,9 +13,7 @@ import type { AcpSessionStore } from '../acp/session-store.js'
 import { getOptionalService } from '../service-lookup.js'
 import {
   isAgentOnAgy,
-  mapAgyCommandsToSkillEntries,
   readDurableEngine,
-  resolveSessionCommands,
   type SessionSkillCatalogLike,
   type SkillListEntry,
 } from './command-helpers.js'
@@ -66,31 +64,10 @@ export function isAgySessionId(deps: SkillCatalogIsolationDeps, sessionId: strin
   return deps.observedAgySessions.has(sessionId)
 }
 
-async function agySkillEntries(
-  deps: SkillCatalogIsolationDeps,
-  sessionId: string,
-  signal: AbortSignal,
-): Promise<SkillListEntry[]> {
-  const { pool, sessionStore } = deps
-  let commands = resolveSessionCommands(pool, sessionStore, sessionId)
-  if (commands.length === 0) {
-    try {
-      const info = await pool.probeBinary()
-      if (info.installed) {
-        await pool.discoverModels(process.cwd(), signal)
-        commands = resolveSessionCommands(pool, sessionStore, sessionId)
-      }
-    } catch {
-      // Return empty AGY skills rather than leaking ~/.dsh/skills.
-    }
-  }
-  return mapAgyCommandsToSkillEntries(commands)
-}
-
 /**
- * Wraps `ctx.sessionSkillCatalog.list` so AGY sessions are answered from the
- * native AGY command list and every other session delegates untouched.
- * Returns the disposer, or undefined when the catalog service is unavailable.
+ * Wraps `ctx.sessionSkillCatalog.list` so AGY sessions return an empty DSH
+ * skill catalog (served separately by `@xiaoxia/dsh-agy-acp`'s `/` source)
+ * while every other session delegates untouched.
  */
 export function installAgySkillCatalogIsolation(
   deps: SkillCatalogIsolationDeps,
@@ -112,7 +89,7 @@ export function installAgySkillCatalogIsolation(
     ): Promise<{ readonly skills: readonly SkillListEntry[] }> {
       const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : ''
       if (sessionId && isAgySessionId(deps, sessionId)) {
-        return { skills: await agySkillEntries(deps, sessionId, signal) }
+        return { skills: [] }
       }
       return originalList.call(this, request, signal)
     }

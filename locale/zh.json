@@ -98,5 +98,6 @@
   "settings.ascii.densityDesc": "控制 ASCII 字符网格的细腻程度。",
   "settings.ascii.density.12": "疏朗",
   "settings.ascii.density.10": "经典",
-  "settings.ascii.density.8": "细腻"
+  "settings.ascii.density.8": "细腻",
+  "skill.groupTitle": "Antigravity 技能"
 }

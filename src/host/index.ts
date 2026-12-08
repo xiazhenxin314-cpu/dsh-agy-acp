@@ -11,6 +11,7 @@ import {
   getSessionDesiredAcpMode,
   installAcpCommandBridge,
 } from './commands/acp-command-bridge.js'
+import { createAgyCommandDiscovery } from './commands/agy-command-discovery.js'
 import { Config, type AgyAcpPluginConfig } from './config.js'
 import { AcpAgentDriver } from './driver/acp-agent-driver.js'
 import { installAcpAgentDriver } from './driver/session-controller.js'
@@ -127,12 +128,28 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
   const observedAgySessions = new Set<string>()
   let disposed = false
 
+  const getDesiredModeForSession = (sessionId: string) => {
+    const agentsSvc = getOptionalService<{ get?(id: unknown): Agent | undefined }>(ctx, 'agents')
+    return getSessionDesiredAcpMode(sessionId, agentsSvc?.get?.(sessionId), config)
+  }
+  const commandDiscovery = createAgyCommandDiscovery({
+    ctx,
+    config,
+    pool,
+    sessionStore,
+    observedAgySessions,
+    getDesiredModeForSession,
+  })
+
   // Warm binary probe, model discovery & auth cache asynchronously without blocking Fiber activation.
   void pool.probeBinary().then((info) => {
     if (disposed) return undefined
     if (info.installed) {
       void authManager.getStatus().catch(() => {})
-      return pool.discoverModels(process.cwd()).catch(() => {})
+      return pool.discoverModels(process.cwd()).then(
+        () => commandDiscovery.captureBaseline(process.cwd()),
+        () => undefined,
+      )
     }
     return undefined
   })
@@ -240,10 +257,8 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
           pool, defaults: defaultsTracker, isActive: (agent) => driver.isActive(agent),
         }),
         getTelemetryProjectionHandle: () => telemetryProjectionHandle,
-          getDesiredModeForSession: (sessionId) => {
-          const agentsSvc = getOptionalService<{ get?(id: unknown): Agent | undefined }>(ctx, 'agents')
-          return getSessionDesiredAcpMode(sessionId, agentsSvc?.get?.(sessionId), config)
-        },
+        getDesiredModeForSession,
+        getCommandsSnapshot: (sessionId, signal) => commandDiscovery.getCommandsSnapshot(sessionId, signal),
         isSessionLocked,
         listAgySessionIds,
       }),

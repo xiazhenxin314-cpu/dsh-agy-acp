@@ -65,6 +65,8 @@ export interface SessionOpenOptions {
 export const activeLinks = new Set<AcpAgentLink>()
 const tierObservers = new Set<(tier: AgyTierInfo | null) => void>()
 let lastObservedTier: AgyTierInfo | null = null
+let commandsRevision = 0
+let hasObservedCommands = false
 export let lastObservedCommands: readonly AgyAvailableCommand[] = []
 
 export function getObservedAgyTier(): AgyTierInfo | null {
@@ -99,8 +101,12 @@ export function getActiveAcpLink(): AcpAgentLink | undefined {
 export function getLatestAcpCommands(acpSessionId?: string): readonly AgyAvailableCommand[] {
   const link = getActiveAcpLink()
   if (link) {
-    const cmds = acpSessionId ? link.getSessionCommands(acpSessionId) : link.getCachedAvailableCommands()
-    if (cmds.length > 0) return cmds
+    if (acpSessionId && link.hasSessionCommands(acpSessionId)) {
+      return link.getSessionCommands(acpSessionId)
+    }
+    if (link.hasCachedAvailableCommands()) {
+      return link.getCachedAvailableCommands()
+    }
   }
   return lastObservedCommands
 }
@@ -282,5 +288,37 @@ export function extractCatalogFromConfigOptions(
  * commands & modes even before `session/new` resolves) and dispatches
  * `session/request_permission` to the active session handler.
  */
-export function setLastObservedCommands(cmds: readonly AgyAvailableCommand[]): void { lastObservedCommands = cmds }
+export function areAgyCommandsEqual(
+  left: readonly AgyAvailableCommand[] | undefined,
+  right: readonly AgyAvailableCommand[] | undefined,
+): boolean {
+  if (left === right) return true
+  if (!left || !right || left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!
+    const b = right[i]!
+    if (a.name !== b.name || a.description !== b.description || a.inputHint !== b.inputHint) {
+      return false
+    }
+  }
+  return true
+}
+
+export function getAcpCommandsRevision(): number { return commandsRevision }
+
+export function bumpAcpCommandsRevision(): number {
+  commandsRevision += 1
+  return commandsRevision
+}
+
+export function hasObservedAcpCommands(): boolean { return hasObservedCommands }
+
+export function setLastObservedCommands(cmds: readonly AgyAvailableCommand[]): number {
+  if (!hasObservedCommands || !areAgyCommandsEqual(lastObservedCommands, cmds)) {
+    commandsRevision += 1
+  }
+  lastObservedCommands = cmds
+  hasObservedCommands = true
+  return commandsRevision
+}
 

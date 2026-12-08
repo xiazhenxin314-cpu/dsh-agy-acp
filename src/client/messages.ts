@@ -219,6 +219,7 @@ const baseEn = {
   'telemetry.contextExact': 'Exact tokens',
   'telemetry.contextRatio': '{used} / {limit} tok',
   'telemetry.model': 'Model',
+  'skill.groupTitle': 'Antigravity Skills',
 } as const
 
 const baseZh = {
@@ -436,6 +437,7 @@ const baseZh = {
   'telemetry.contextExact': '精确 Token',
   'telemetry.contextRatio': '{used} / {limit} tok',
   'telemetry.model': '模型',
+  'skill.groupTitle': 'Antigravity 技能',
 } satisfies Record<keyof typeof baseEn, string>
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {

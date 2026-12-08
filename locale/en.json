@@ -98,5 +98,6 @@
   "settings.ascii.densityDesc": "Controls the monospace grid cell pitch.",
   "settings.ascii.density.12": "Airy",
   "settings.ascii.density.10": "Classic",
-  "settings.ascii.density.8": "Fine"
+  "settings.ascii.density.8": "Fine",
+  "skill.groupTitle": "Antigravity Skills"
 }

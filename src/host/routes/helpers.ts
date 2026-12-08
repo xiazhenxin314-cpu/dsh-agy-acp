@@ -12,11 +12,20 @@ import {
 } from '../../shared/constants.js'
 import type {
   AgyAuthStatus,
+  AgyCommandsSnapshot,
   AgyConfigSnapshot,
   AgyTelemetryProjectionState,
   AgyWorkbenchSnapshot,
   ModelRouteRef,
 } from '../../shared/contracts.js'
+import {
+  getAcpCommandsRevision,
+  getAcpSessionAvailableModes,
+  getAcpSessionMode,
+  getLatestAcpCommands,
+} from '../acp/agent-link.js'
+import { filterAgySkillCommands } from '../commands/command-helpers.js'
+import { isAgySessionId } from '../commands/skill-catalog.js'
 import type { AgyAuthManager } from '../acp/auth-manager.js'
 import type { AgyProcessPool } from '../acp/process-pool.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
@@ -147,6 +156,7 @@ export interface ApiRouteDeps {
   readonly brainReader?: AgyBrainReader
   readonly getTelemetryProjectionHandle?: () => ProjectionHandle<AgyTelemetryProjectionState> | undefined
   readonly getDesiredModeForSession?: (sessionId: string) => AcpSessionMode
+  readonly getCommandsSnapshot?: (sessionId: string, signal?: AbortSignal) => Promise<AgyCommandsSnapshot>
   readonly isSessionLocked?: (sessionId: string) => boolean
   readonly listAgySessionIds?: () => readonly string[]
   /**
@@ -240,3 +250,32 @@ export function emptyWorkbenchSnapshot(sessionId: string, acpSessionId: string |
 export const CONFIG_ENUM_VALIDATORS = [
   ['acpPermissionMode', isAcpSessionMode],
 ] as const
+
+export function buildFallbackCommandsSnapshot(deps: ApiRouteDeps, sessionId: string): AgyCommandsSnapshot {
+  const isAgy = Boolean(sessionId && deps.sessionStore && isAgySessionId({
+    ctx: deps.ctx,
+    pool: deps.pool,
+    sessionStore: deps.sessionStore,
+    observedAgySessions: new Set(deps.listAgySessionIds?.() ?? []),
+  }, sessionId))
+  const record = isAgy ? deps.sessionStore?.get(sessionId) : undefined
+  const link = deps.pool?.currentLink()
+  const acpSessionId = isAgy && record?.acpSessionId && link
+    && (record.linkIdentity === undefined || record.linkIdentity === link.identity)
+    ? record.acpSessionId
+    : null
+  const commands = isAgy ? getLatestAcpCommands(acpSessionId ?? undefined) : []
+  return {
+    sessionId,
+    acpSessionId,
+    commands,
+    skills: filterAgySkillCommands(commands),
+    commandsRevision: getAcpCommandsRevision(),
+    mode: acpSessionId
+      ? getAcpSessionMode(acpSessionId)
+      : sessionId && deps.getDesiredModeForSession
+        ? deps.getDesiredModeForSession(sessionId)
+        : (deps.config.acpPermissionMode?.get?.() ?? 'default'),
+    availableModes: getAcpSessionAvailableModes(acpSessionId ?? undefined),
+  }
+}
