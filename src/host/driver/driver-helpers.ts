@@ -118,6 +118,11 @@ export function resolveTargetModelAndEffort(
   return { ...(modelId ? { modelId } : {}), ...(reasoningEffort ? { reasoningEffort } : {}) }
 }
 
+export interface AppliedAcpSessionOptions {
+  readonly modelId?: string
+  readonly reasoningEffort?: string
+}
+
 export async function syncAcpSessionOptions(
   ctx: Context,
   link: AcpAgentLink,
@@ -127,25 +132,37 @@ export async function syncAcpSessionOptions(
   config: AgyAcpPluginConfig,
   target: { readonly modelId?: string; readonly reasoningEffort?: string },
   signal?: AbortSignal,
-  applied?: { readonly modelId?: string; readonly reasoningEffort?: string },
-): Promise<void> {
+  applied?: AppliedAcpSessionOptions,
+): Promise<AppliedAcpSessionOptions> {
+  let appliedModelId = applied?.modelId
+  let appliedReasoningEffort = applied?.reasoningEffort
   if (typeof link.setConfigOption === 'function') {
     const modelOptionId = link.catalog?.modelOptionId
-    if (target.modelId && modelOptionId && !isBridgedModelId(target.modelId) && applied?.modelId !== target.modelId) {
-      try {
-        await link.setConfigOption(acpSessionId, modelOptionId, target.modelId, signal)
-      } catch (err) {
-        if (signal?.aborted || link.closed) throw err
-        ctx.logger?.warn?.(`dsh-agy-acp: setConfigOption(model=${target.modelId}) failed:`, err)
+    if (target.modelId && modelOptionId && !isBridgedModelId(target.modelId)) {
+      if (appliedModelId !== target.modelId) {
+        try {
+          await link.setConfigOption(acpSessionId, modelOptionId, target.modelId, signal)
+          appliedModelId = target.modelId
+        } catch (err) {
+          if (signal?.aborted || link.closed) throw err
+          appliedModelId = undefined
+          ctx.logger?.warn?.(`dsh-agy-acp: setConfigOption(model=${target.modelId}) failed:`, err)
+        }
       }
+    } else if (target.modelId && isBridgedModelId(target.modelId)) {
+      appliedModelId = target.modelId
     }
     const thoughtOptionId = link.catalog?.thoughtOptionId
-    if (target.reasoningEffort && thoughtOptionId && applied?.reasoningEffort !== target.reasoningEffort) {
-      try {
-        await link.setConfigOption(acpSessionId, thoughtOptionId, target.reasoningEffort, signal)
-      } catch (err) {
-        if (signal?.aborted || link.closed) throw err
-        ctx.logger?.warn?.(`dsh-agy-acp: setConfigOption(thought_level=${target.reasoningEffort}) failed:`, err)
+    if (target.reasoningEffort && thoughtOptionId) {
+      if (appliedReasoningEffort !== target.reasoningEffort) {
+        try {
+          await link.setConfigOption(acpSessionId, thoughtOptionId, target.reasoningEffort, signal)
+          appliedReasoningEffort = target.reasoningEffort
+        } catch (err) {
+          if (signal?.aborted || link.closed) throw err
+          appliedReasoningEffort = undefined
+          ctx.logger?.warn?.(`dsh-agy-acp: setConfigOption(thought_level=${target.reasoningEffort}) failed:`, err)
+        }
       }
     }
   }
@@ -160,6 +177,10 @@ export async function syncAcpSessionOptions(
         ctx.logger?.warn?.(`dsh-agy-acp: setSessionMode(${desiredMode}) failed:`, err)
       }
     }
+  }
+  return {
+    ...(appliedModelId ? { modelId: appliedModelId } : {}),
+    ...(appliedReasoningEffort ? { reasoningEffort: appliedReasoningEffort } : {}),
   }
 }
 

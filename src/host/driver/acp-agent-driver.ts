@@ -326,8 +326,6 @@ export class AcpAgentDriver {
             cwd,
             lastSurfaceReplaceGeneration: currentReplaceGen,
             linkIdentity,
-            ...targetSelection,
-            reasoningEffort: targetSelection.reasoningEffort,
           },
         )
         openedMappingCommitted = true
@@ -336,7 +334,7 @@ export class AcpAgentDriver {
       if (signal.aborted) cancelRemote()
       signal.addEventListener('abort', cancelRemote, { once: true })
 
-      await syncAcpSessionOptions(
+      const appliedOptions = await syncAcpSessionOptions(
         this.deps.ctx,
         link,
         activeAcpId,
@@ -352,8 +350,8 @@ export class AcpAgentDriver {
         linkIdentity,
         cwd,
         replaceGen: currentReplaceGen,
-        ...(targetSelection.modelId ? { modelId: targetSelection.modelId } : {}),
-        ...(targetSelection.reasoningEffort ? { reasoningEffort: targetSelection.reasoningEffort } : {}),
+        ...(appliedOptions.modelId ? { modelId: appliedOptions.modelId } : {}),
+        ...(appliedOptions.reasoningEffort ? { reasoningEffort: appliedOptions.reasoningEffort } : {}),
       })
 
       const { blocks: acpPrompt, nextSyncedCount } = buildDriverPromptBlocks(

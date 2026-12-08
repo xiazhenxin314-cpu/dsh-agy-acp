@@ -208,13 +208,41 @@ describe('openOrReuseAcpSession', () => {
       { modelId: 'gemini-4-hydrogen', reasoningEffort: 'high' },
     )
     assert.deepEqual(calls, [])
-    await syncAcpSessionOptions(
+    const applied2 = await syncAcpSessionOptions(
       {}, link, 'acp-1', 'dsh-1', {}, {},
       { modelId: 'gemini-4-hydrogen', reasoningEffort: 'xhigh' },
       undefined,
       { modelId: 'gemini-4-hydrogen', reasoningEffort: 'high' },
     )
     assert.deepEqual(calls, [{ configId: 'thought_level', value: 'xhigh' }])
+    assert.deepEqual(applied2, { modelId: 'gemini-4-hydrogen', reasoningEffort: 'xhigh' })
+  })
+
+  it('does not cache a failed setConfigOption so the next turn retries it', async () => {
+    let attempts = 0
+    const link = {
+      closed: false,
+      catalog: { modelOptionId: 'model', thoughtOptionId: 'thought_level', modeOptionId: null, models: [] },
+      async setConfigOption(_sid, configId) {
+        if (configId === 'thought_level') {
+          attempts += 1
+          if (attempts === 1) throw new Error('temporary reject')
+        }
+      },
+    }
+    const first = await syncAcpSessionOptions(
+      {}, link, 'acp-1', 'dsh-1', {}, {},
+      { modelId: 'gemini-4-hydrogen', reasoningEffort: 'xhigh' },
+    )
+    assert.deepEqual(first, { modelId: 'gemini-4-hydrogen' })
+    const second = await syncAcpSessionOptions(
+      {}, link, 'acp-1', 'dsh-1', {}, {},
+      { modelId: 'gemini-4-hydrogen', reasoningEffort: 'xhigh' },
+      undefined,
+      first,
+    )
+    assert.equal(attempts, 2)
+    assert.deepEqual(second, { modelId: 'gemini-4-hydrogen', reasoningEffort: 'xhigh' })
   })
 })
 
