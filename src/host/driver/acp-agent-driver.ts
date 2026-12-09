@@ -126,16 +126,13 @@ export class AcpAgentDriver {
     if (this.isBusyForImmediateTurn(agent) || !this.promptQueue.shouldDrain(agent)) return
     const nextMessage = this.promptQueue.peekNext(agent)
     if (nextMessage === undefined) return
+    this.promptQueue.markClaiming(agent.id, nextMessage.id)
     try {
-      const receipt = this.launchTurn(agent, new AbortController().signal, (s) => prepareAcpMessage(this.deps.ctx, agent, nextMessage, s))
-      // Remove only once activity.run has been claimed so a synchronous busy throw never loses nextMessage.
-      this.promptQueue.removeById(agent, nextMessage.id)
-      void receipt.catch((error) => {
-        this.promptQueue.retireMessage(agent, nextMessage)
-        this.deps.ctx.logger.warn('dsh-agy-acp: failed to dispatch queued prompt', error)
-      })
+      const onCommitted = () => { this.promptQueue.clearClaiming(agent.id, nextMessage.id); this.promptQueue.removeById(agent, nextMessage.id) }
+      const onPreCommitFailure = (e: unknown) => { this.promptQueue.clearClaiming(agent.id, nextMessage.id); this.promptQueue.suppressDrain(agent.id); this.deps.ctx.logger.warn('dsh-agy-acp: failed to dispatch queued prompt', e) }
+      void this.launchTurn(agent, new AbortController().signal, (s) => prepareAcpMessage(this.deps.ctx, agent, nextMessage, s), { onCommitted, onPreCommitFailure }).catch(() => {})
     } catch {
-      // Transient maintenance contention (e.g. concurrent /compact): keep item queued and retry once idle.
+      this.promptQueue.clearClaiming(agent.id, nextMessage.id)
       void Promise.resolve(agent.whenIdle?.()).then(() => this.drainNextQueued(agent)).catch(() => {})
     }
   }
@@ -210,8 +207,8 @@ export class AcpAgentDriver {
     }
     const releaseInFlight = this.promptQueue.trackInFlightRequest(agent.id, requestId)
     try {
-      if (this.isBusyForImmediateTurn(agent)) {
-        // Non-interrupting queue/steer: never send session/cancel to an active or parked ACP prompt.
+      if (this.isBusyForImmediateTurn(agent) || this.promptQueue.hasPending(agent)) {
+        // Non-interrupting queue/steer & strict FIFO when inbox already has pending items (e.g. after Stop).
         this.canSteer(agent)
         await this.deps.assertCanRun?.(agent)
         using prepared = await prepare(caller)
@@ -219,8 +216,8 @@ export class AcpAgentDriver {
         if (this.disposed || store.isChanging(agent.id) || !this.isAgySession(agent)) throw this.busy('Session is not available for a standalone ACP turn.')
         if (requestId && hasAcceptedRequest(agent.session, requestId)) return { accepted: true }
         if (this.isBusyForImmediateTurn(agent) || this.promptQueue.hasPending(agent)) {
-          this.promptQueue.enqueue(agent, prepared.message, mode)
           prepared.commit()
+          this.promptQueue.enqueue(agent, prepared.message, mode)
           if (!this.isBusyForImmediateTurn(agent)) this.drainNextQueued(agent)
           return { accepted: true }
         }
@@ -230,7 +227,7 @@ export class AcpAgentDriver {
       await this.conversations.clearRetired(agent.id)
       caller.throwIfAborted()
       if (this.disposed || store.isChanging(agent.id) || !this.isAgySession(agent)) throw this.busy('Session is not available for a standalone ACP turn.')
-      if (this.isBusyForImmediateTurn(agent)) { releaseInFlight(); return this.admit(agent, caller, prepare, requestId, mode) }
+      if (this.isBusyForImmediateTurn(agent) || this.promptQueue.hasPending(agent)) { releaseInFlight(); return this.admit(agent, caller, prepare, requestId, mode) }
       return await this.launchTurn(agent, caller, prepare)
     } finally {
       releaseInFlight()
@@ -239,9 +236,11 @@ export class AcpAgentDriver {
 
   private launchTurn(
     agent: Agent, caller: AbortSignal, prepare: (signal: AbortSignal) => Promise<PreparedAdmission>,
+    hooks?: { readonly onCommitted?: () => void; readonly onPreCommitFailure?: (error: unknown) => void },
   ): Promise<SessionPromptValue> {
     const { sessionStore: store, ctx } = this.deps
     const active: ActiveAgyTurn = { controller: new AbortController() }
+    let committed = false
     let accept!: (value: SessionPromptValue) => void
     let reject!: (reason: unknown) => void
     const receipt = new Promise<SessionPromptValue>((resolve, fail) => { accept = resolve; reject = fail })
@@ -262,8 +261,7 @@ export class AcpAgentDriver {
           announceEngineState(ctx, agent, locked)
         }
         await this.executeTurn(agent, prepared, active, turnSignal, () => {
-          prepared.commit()
-          accept({ accepted: true })
+          prepared.commit(); committed = true; hooks?.onCommitted?.(); accept({ accepted: true })
         })
       })
     } catch (error) {
@@ -271,6 +269,7 @@ export class AcpAgentDriver {
       throw error
     }
     active.done = task.catch((error) => {
+      if (!committed && hooks?.onPreCommitFailure) { hooks.onPreCommitFailure(error); active.checkCompaction = true }
       reject(error)
       ctx.logger.warn('dsh-agy-acp: standalone turn failed')
     }).finally(() => this.afterActivity(agent, active))

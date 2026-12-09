@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { ContentBlock as AcpContentBlock, SessionUpdate } from '@agentclientprotocol/sdk'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type { Inbox, InboxTarget } from '@deepseek-ai/dsh-agent'
+import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
 import { buildSessionHeader, Session, SessionId } from '@deepseek-ai/dsh-session'
 import { AcpAgentDriver } from '../../lib/host/driver/acp-agent-driver.js'
 import { installAcpAgentDriver } from '../../lib/host/driver/session-controller.js'
@@ -24,27 +25,31 @@ async function waitUntil(pred: () => boolean, timeoutMs = 1500): Promise<void> {
   }
 }
 
-function makeInbox() {
-  const nextTurn: UserMessage[] = []
-  const nextStep: UserMessage[] = []
+function makeInbox(): Pick<Inbox, 'nextTurn' | 'nextStep' | 'append' | 'replace' | 'remove'> {
+  const queues: Record<InboxTarget, UserMessage[]> = { 'next-turn': [], 'next-step': [] }
   return {
-    get nextTurn() { return nextTurn },
-    get nextStep() { return nextStep },
-    append(message: UserMessage, target: 'next-turn' | 'next-step' = 'next-turn') {
-      if (target === 'next-step') nextStep.push(message)
-      else nextTurn.push(message)
+    get nextTurn() { return queues['next-turn'] },
+    get nextStep() { return queues['next-step'] },
+    append(target: InboxTarget, message: UserMessage) {
+      // Mirrors dsh-agent-loop: indexing queues[target] throws TypeError if arguments are swapped.
+      if (target !== 'next-turn' && target !== 'next-step') {
+        throw new TypeError(`Invalid InboxTarget: ${String(target)}`)
+      }
+      queues[target].push(message)
     },
-    replace(id: string, message: UserMessage) {
-      const ti = nextTurn.findIndex(m => m.id === id)
-      if (ti >= 0) { nextTurn[ti] = message; return }
-      const si = nextStep.findIndex(m => m.id === id)
-      if (si >= 0) nextStep[si] = message
+    replace(id: MessageId, message: UserMessage) {
+      const ti = queues['next-turn'].findIndex(m => m.id === id)
+      if (ti >= 0) { queues['next-turn'][ti] = message; return true }
+      const si = queues['next-step'].findIndex(m => m.id === id)
+      if (si >= 0) { queues['next-step'][si] = message; return true }
+      return false
     },
-    remove(id: string) {
-      const ti = nextTurn.findIndex(m => m.id === id)
-      if (ti >= 0) { nextTurn.splice(ti, 1); return }
-      const si = nextStep.findIndex(m => m.id === id)
-      if (si >= 0) nextStep.splice(si, 1)
+    remove(id: MessageId) {
+      const ti = queues['next-turn'].findIndex(m => m.id === id)
+      if (ti >= 0) { queues['next-turn'].splice(ti, 1); return true }
+      const si = queues['next-step'].findIndex(m => m.id === id)
+      if (si >= 0) { queues['next-step'].splice(si, 1); return true }
+      return false
     },
   }
 }
@@ -52,6 +57,13 @@ function makeInbox() {
 function makeHarness(options: {
   readonly quietMs?: { readonly withText?: number; readonly withoutText?: number }
   readonly admitDelay?: () => Promise<void>
+  readonly assertCanRun?: () => Promise<void>
+  readonly failBindCommit?: (reqId: string) => boolean
+  readonly compaction?: {
+    noteTurnStarted(): void
+    observeOccupancy(): void
+    noteTurnSettled(agent: unknown, opts?: { readonly deferStart?: boolean }): void
+  }
 } = {}) {
   const id = SessionId('queue-sess-1')
   const session = Session.create(id, undefined, buildSessionHeader(id, { cwd: '/repo' }) as never)
@@ -81,7 +93,7 @@ function makeHarness(options: {
       boundPrompts.push(reqId)
       let committed = false
       return {
-        commit() { committed = true },
+        commit() { if (options.failBindCommit?.(reqId)) throw new Error(`bind commit failed: ${reqId}`); committed = true },
         [Symbol.dispose]() { if (!committed) retiredPrompts.push(`disposed:${reqId}`) },
       }
     },
@@ -163,6 +175,8 @@ function makeHarness(options: {
     sessionStore: store,
     mcpBridge: { start: async () => {}, releaseTenant: () => {} } as never,
     mcpCatalog: { describeForAgent: () => [], getImageGenGuidance: () => null } as never,
+    assertCanRun: options.assertCanRun,
+    compaction: options.compaction as never,
     ...(options.quietMs ? { quietMs: options.quietMs } : {}),
   })
 
@@ -531,6 +545,175 @@ describe('Mainline A: non-interrupting steer/queue & parked anti-kill', () => {
       h.prompts[1]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done 2' } } as SessionUpdate)
       h.prompts[1]!.gate.resolve({ stopReason: 'end_turn' })
       await waitUntil(() => h.agent.status === 'idle')
+    } finally {
+      await h.driver.dispose()
+    }
+  })
+
+  it('preserves queued item in inbox without infinite loop when async pre-commit dispatch fails (F-02)', async () => {
+    let runCount = 0
+    let failNext = false
+    const h = makeHarness({
+      assertCanRun: async () => {
+        runCount += 1
+        if (failNext) {
+          failNext = false
+          throw new Error('transient pre-commit failure')
+        }
+      },
+    })
+    try {
+      await h.driver.admitPrompt(h.agent, h.promptReq('Turn 1', { requestId: 'r-f02-1' }), new AbortController().signal)
+      await waitUntil(() => h.prompts.length === 1)
+      await h.driver.admitPrompt(h.agent, h.promptReq('Must not be lost', { mode: 'queue', requestId: 'r-f02-2' }), new AbortController().signal)
+      assert.equal(h.inbox.nextTurn.length, 1)
+
+      // Fail async pre-commit when drainNextQueued runs for r-f02-2.
+      failNext = true
+      h.prompts[0]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done 1' } } as SessionUpdate)
+      h.prompts[0]!.gate.resolve({ stopReason: 'end_turn' })
+      await waitUntil(() => h.agent.status === 'idle')
+      await new Promise((r) => setTimeout(r, 40))
+
+      assert.equal(h.inbox.nextTurn.length, 1, 'pre-commit dispatch failure must NOT drop queued item from inbox')
+      assert.equal(runCount, 3, 'must suppress auto-drain after pre-commit failure (#1 Turn 1, #2 enqueue check, #3 failed drain; no #4)')
+      assert.equal(h.prompts.length, 1)
+
+      // Subsequent user turn preserves strict FIFO: preserved queued item dispatches FIRST, then Turn 2 resume.
+      await h.driver.admitPrompt(h.agent, h.promptReq('Turn 2 resume', { requestId: 'r-f02-3' }), new AbortController().signal)
+      await waitUntil(() => h.prompts.length === 2)
+      assert.match(h.prompts[1]!.text, /Must not be lost/)
+      h.prompts[1]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done 2' } } as SessionUpdate)
+      h.prompts[1]!.gate.resolve({ stopReason: 'end_turn' })
+      await waitUntil(() => h.prompts.length === 3)
+      assert.match(h.prompts[2]!.text, /Turn 2 resume/)
+      assert.equal(h.inbox.nextTurn.length, 0)
+      h.prompts[2]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done 3' } } as SessionUpdate)
+      h.prompts[2]!.gate.resolve({ stopReason: 'end_turn' })
+      await waitUntil(() => h.agent.status === 'idle')
+    } finally {
+      await h.driver.dispose()
+    }
+  })
+
+  it('runs prepared.commit() before onCommitted and fires onPreCommitFailure if commit() throws (F-12)', async () => {
+    const h = makeHarness()
+    let onCommittedCalls = 0
+    let onPreCommitFailureCalls = 0
+    try {
+      const receipt = (h.driver as unknown as {
+        launchTurn: (
+          agent: unknown,
+          caller: AbortSignal,
+          prepare: (signal: AbortSignal) => Promise<unknown>,
+          hooks?: { onCommitted?: () => void; onPreCommitFailure?: (error: unknown) => void },
+        ) => Promise<unknown>
+      }).launchTurn(
+        h.agent,
+        new AbortController().signal,
+        async () => ({
+          message: {
+            id: 'msg-f12',
+            role: 'user',
+            source: { kind: 'user', rpcId: 'r-f12' },
+            content: [{ type: 'text', text: 'F-12 commit throw' }],
+          },
+          latestAcpBlocks: [{ type: 'text', text: 'F-12 commit throw' }],
+          commit() { throw new Error('upload binding commit failed') },
+          [Symbol.dispose]() {},
+        }),
+        {
+          onCommitted: () => { onCommittedCalls += 1 },
+          onPreCommitFailure: () => { onPreCommitFailureCalls += 1 },
+        },
+      )
+      await assert.rejects(receipt, /upload binding commit failed/)
+      await waitUntil(() => h.agent.status === 'idle')
+      assert.equal(onCommittedCalls, 0, 'onCommitted (removeById) must NOT run when prepared.commit() throws')
+      assert.equal(onPreCommitFailureCalls, 1, 'onPreCommitFailure must fire when prepared.commit() throws')
+    } finally {
+      await h.driver.dispose()
+    }
+  })
+
+  it('rejects updateQueue remove/edit while an item is being claimed by drainNextQueued (I-01)', async () => {
+    const gate = deferred<void>()
+    let calls = 0
+    const h = makeHarness({
+      assertCanRun: async () => {
+        calls += 1
+        if (calls === 3) await gate.promise
+      },
+    })
+    try {
+      await h.driver.admitPrompt(h.agent, h.promptReq('Turn 1', { requestId: 'r-i01-1' }), new AbortController().signal)
+      await waitUntil(() => h.prompts.length === 1)
+      await h.driver.admitPrompt(h.agent, h.promptReq('Claiming item', { mode: 'queue', requestId: 'r-i01-2' }), new AbortController().signal)
+      const itemId = h.inbox.nextTurn[0]!.id
+
+      h.prompts[0]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done 1' } } as SessionUpdate)
+      h.prompts[0]!.gate.resolve({ stopReason: 'end_turn' })
+      await waitUntil(() => calls === 3)
+
+      assert.throws(
+        () => h.driver.updateQueue(h.agent, { sessionId: h.id, itemId, action: { kind: 'remove' } }),
+        (err: unknown) => (err as { code?: string }).code === 'session/queue-item-not-found',
+      )
+      gate.resolve()
+      await waitUntil(() => h.prompts.length === 2)
+      h.prompts[1]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done 2' } } as SessionUpdate)
+      h.prompts[1]!.gate.resolve({ stopReason: 'end_turn' })
+      await waitUntil(() => h.agent.status === 'idle')
+    } finally {
+      await h.driver.dispose()
+    }
+  })
+
+  it('does not leave a phantom queued item when admit() prepared.commit() throws (I-02)', async () => {
+    const h = makeHarness({ failBindCommit: (reqId) => reqId === 'r-i02-phantom' })
+    try {
+      await h.driver.admitPrompt(h.agent, h.promptReq('Turn 1', { requestId: 'r-i02-1' }), new AbortController().signal)
+      await waitUntil(() => h.prompts.length === 1)
+      await assert.rejects(
+        h.driver.admitPrompt(h.agent, h.promptReq('Phantom', { mode: 'queue', requestId: 'r-i02-phantom' }), new AbortController().signal),
+        /bind commit failed/,
+      )
+      assert.equal(h.inbox.nextTurn.length, 0, 'failed commit must never leave a phantom message in inbox')
+      h.prompts[0]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done 1' } } as SessionUpdate)
+      h.prompts[0]!.gate.resolve({ stopReason: 'end_turn' })
+      await waitUntil(() => h.agent.status === 'idle')
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(h.prompts.length, 1)
+    } finally {
+      await h.driver.dispose()
+    }
+  })
+
+  it('flushes deferred mid-turn compaction when drainNextQueued fails pre-commit (I-03)', async () => {
+    const settleCalls: Array<{ readonly deferStart?: boolean }> = []
+    let failDrain = false
+    const h = makeHarness({
+      assertCanRun: async () => { if (failDrain) { failDrain = false; throw new Error('drain failed') } },
+      compaction: {
+        noteTurnStarted() {},
+        observeOccupancy() {},
+        noteTurnSettled(_agent, opts) { settleCalls.push(opts ?? {}) },
+      },
+    })
+    try {
+      await h.driver.admitPrompt(h.agent, h.promptReq('Turn 1', { requestId: 'r-i03-1' }), new AbortController().signal)
+      await waitUntil(() => h.prompts.length === 1)
+      await h.driver.admitPrompt(h.agent, h.promptReq('Queued Q1', { mode: 'queue', requestId: 'r-i03-2' }), new AbortController().signal)
+
+      failDrain = true
+      h.prompts[0]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done 1' } } as SessionUpdate)
+      h.prompts[0]!.gate.resolve({ stopReason: 'end_turn' })
+      await waitUntil(() => h.agent.status === 'idle')
+      await new Promise((r) => setTimeout(r, 40))
+
+      assert.equal(settleCalls.length, 2, 'must follow up deferred compaction with a non-deferred settle when drain fails')
+      assert.equal(settleCalls[0]?.deferStart, true)
+      assert.equal(settleCalls[1]?.deferStart, undefined)
     } finally {
       await h.driver.dispose()
     }

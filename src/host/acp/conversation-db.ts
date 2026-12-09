@@ -25,7 +25,7 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 
-/** Default SQLite busy timeout (ms) for short read-only queries against AGY's WAL DB. */
+/** Default SQLite busy timeout (ms) for short read-only queries against AGY's local SQLite DB. */
 export const DEFAULT_SQLITE_READ_TIMEOUT_MS = 100
 
 /** The directory that contains `conversations/`; overridable for fixtures. */
@@ -81,7 +81,8 @@ function openReadOnly(Ctor: SqliteCtor, path: string, timeoutMs: number): Sqlite
   try {
     return new Ctor(path, { readOnly: true, timeout })
   } catch (error: unknown) {
-    if (error instanceof TypeError || (error as { code?: unknown } | null)?.code === 'ERR_INVALID_ARG_VALUE') {
+    const code = (error as { code?: unknown } | null)?.code
+    if (code === 'ERR_INVALID_ARG_VALUE' || (error instanceof TypeError && /timeout|option/i.test(error.message))) {
       return new Ctor(path, { readOnly: true })
     }
     throw error

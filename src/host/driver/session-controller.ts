@@ -81,7 +81,7 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
     })
   }
   const wrappedUpdateQueue: SessionController['updateQueue'] = async function (this: SessionController, request) {
-    if (uninstalled || typeof updateQueue !== 'function') return updateQueue.call(this, request)
+    if (uninstalled) return updateQueue.call(this, request)
     const found = await this.resolveAgent(request.sessionId)
     if (uninstalled) return updateQueue.call(this, request)
     if ('error' in found) {

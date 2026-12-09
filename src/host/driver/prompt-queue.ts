@@ -1,8 +1,9 @@
 /**
  * Non-interrupting prompt queue and native steering probe for AGY ACP sessions.
  *
- * Aligns with DSH's native `agent.inbox` (`nextTurn` -> `placement: 'queued'`,
- * `nextStep` user messages -> `placement: 'steering'`) so `SessionState.queue`,
+ * Aligns with DSH's native `agent.inbox` (`nextTurn` -> `placement: 'queued'` in
+ * `QueueDock`; `nextStep` user messages -> `placement: 'steering'`, held outside
+ * `QueueDock` with no row-level dock visibility) so `SessionState.queue`,
  * `observeState`, `updateQueue` (`edit` / `remove` / `steer`), and `requestId`
  * idempotency all work without ever interrupting a running or parked ACP prompt.
  *
@@ -10,13 +11,13 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent, Inbox, InboxTarget } from '@deepseek-ai/dsh-agent'
 import type {
   SessionPromptRequest,
   SessionUpdateQueueRequest,
   SessionUpdateQueueValue,
 } from '@deepseek-ai/dsh-api-session-controller'
-import { freezeMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { freezeMessage, type MessageId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 
 /** Native steering capability probe result for an ACP session. */
@@ -36,15 +37,8 @@ export const defaultAcpSteeringProbe: AcpSteeringProbe = {
   canSteer: () => 'promptRequired',
 }
 
-type InboxTarget = 'next-turn' | 'next-step'
-
-interface InboxLike {
-  readonly nextTurn: readonly UserMessage[]
-  readonly nextStep: readonly UserMessage[]
-  append(message: UserMessage, target?: InboxTarget): void
-  replace(id: string, message: UserMessage): void
-  remove(id: string): void
-}
+/** Subset of DSH's native {@link Inbox} used for non-interrupting queue operations. */
+type QueueInbox = Pick<Inbox, 'nextTurn' | 'nextStep' | 'append' | 'replace' | 'remove'>
 
 interface FileUploadsRetireLike {
   retirePrompt?(agent: Agent, rpcId: string): void
@@ -62,35 +56,38 @@ function hasTextContent(content: readonly { readonly type?: unknown; readonly te
   return content.some(block => block.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0)
 }
 
-function createMemoryInbox(): InboxLike {
+function createMemoryInbox(): QueueInbox {
   const nextTurn: UserMessage[] = []
   const nextStep: UserMessage[] = []
   return {
     get nextTurn() { return nextTurn },
     get nextStep() { return nextStep },
-    append(message, target = 'next-turn') {
+    append(target: InboxTarget, message: UserMessage) {
       if (target === 'next-step') nextStep.push(message)
       else nextTurn.push(message)
     },
-    replace(id, message) {
+    replace(id: MessageId, message: UserMessage) {
       const turnIdx = nextTurn.findIndex(m => m.id === id)
-      if (turnIdx >= 0) { nextTurn[turnIdx] = message; return }
+      if (turnIdx >= 0) { nextTurn[turnIdx] = message; return true }
       const stepIdx = nextStep.findIndex(m => m.id === id)
-      if (stepIdx >= 0) nextStep[stepIdx] = message
+      if (stepIdx >= 0) { nextStep[stepIdx] = message; return true }
+      return false
     },
-    remove(id) {
+    remove(id: MessageId) {
       const turnIdx = nextTurn.findIndex(m => m.id === id)
-      if (turnIdx >= 0) { nextTurn.splice(turnIdx, 1); return }
+      if (turnIdx >= 0) { nextTurn.splice(turnIdx, 1); return true }
       const stepIdx = nextStep.findIndex(m => m.id === id)
-      if (stepIdx >= 0) nextStep.splice(stepIdx, 1)
+      if (stepIdx >= 0) { nextStep.splice(stepIdx, 1); return true }
+      return false
     },
   }
 }
 
 export class AcpPromptQueue {
-  private readonly fallbackInboxes = new WeakMap<Agent, InboxLike>()
+  private readonly fallbackInboxes = new WeakMap<Agent, QueueInbox>()
   private readonly suppressedDrain = new Set<string>()
   private readonly inFlightRequestIds = new Map<string, Set<string>>()
+  private readonly claimingIds = new Map<string, MessageId>()
   private readonly probe: AcpSteeringProbe
 
   constructor(private readonly ctx: Context, probe: AcpSteeringProbe = defaultAcpSteeringProbe) {
@@ -101,12 +98,9 @@ export class AcpPromptQueue {
     return this.probe.canSteer(agent)
   }
 
-  private inboxOf(agent: Agent): InboxLike {
-    const native = (agent as unknown as { inbox?: Partial<InboxLike> }).inbox
-    if (native && typeof native.append === 'function' && typeof native.remove === 'function'
-      && typeof native.replace === 'function' && Array.isArray(native.nextTurn) && Array.isArray(native.nextStep)) {
-      return native as InboxLike
-    }
+  private inboxOf(agent: Agent): QueueInbox {
+    // Use DSH's strongly-typed `agent.inbox` directly without casting; only fall back for minimal unit-test stubs.
+    if (agent.inbox !== undefined) return agent.inbox
     let fallback = this.fallbackInboxes.get(agent)
     if (fallback === undefined) {
       fallback = createMemoryInbox()
@@ -144,7 +138,7 @@ export class AcpPromptQueue {
   /** Record a validated prompt in `agent.inbox` without interrupting active/parked work. */
   enqueue(agent: Agent, message: UserMessage, mode?: SessionPromptRequest['mode']): void {
     const target: InboxTarget = mode === 'steer' ? 'next-step' : 'next-turn'
-    this.inboxOf(agent).append(message, target)
+    this.inboxOf(agent).append(target, message)
     this.suppressedDrain.delete(agent.id)
   }
 
@@ -157,9 +151,9 @@ export class AcpPromptQueue {
     return inbox.nextStep.find(m => m.source.kind === 'user') ?? inbox.nextTurn[0]
   }
 
-  removeById(agent: Agent, id: string): void {
-    this.inboxOf(agent).remove(id)
-  }
+  markClaiming(sessionId: string, id: MessageId): void { this.claimingIds.set(sessionId, id) }
+  clearClaiming(sessionId: string, id: MessageId): void { if (this.claimingIds.get(sessionId) === id) this.claimingIds.delete(sessionId) }
+  removeById(agent: Agent, id: MessageId): void { this.inboxOf(agent).remove(id) }
 
   retireMessage(agent: Agent, message: UserMessage): void {
     const source = message.source
@@ -212,7 +206,7 @@ export class AcpPromptQueue {
     const located = nextTurn === undefined
       ? nextStep === undefined ? undefined : { target: 'next-step' as const, message: nextStep }
       : { target: 'next-turn' as const, message: nextTurn }
-    if (located === undefined) {
+    if (located === undefined || this.claimingIds.get(agent.id) === request.itemId) {
       throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
     }
     const { target, message } = located
@@ -237,7 +231,7 @@ export class AcpPromptQueue {
       case 'steer':
         // Promote within inbox without invoking `agent.steer()`, which would wake the native DSH loop.
         inbox.remove(request.itemId)
-        inbox.append(message, 'next-step')
+        inbox.append('next-step', message)
         break
     }
     return { accepted: true }
@@ -246,10 +240,12 @@ export class AcpPromptQueue {
   releaseSession(sessionId: string): void {
     this.suppressedDrain.add(sessionId)
     this.inFlightRequestIds.delete(sessionId)
+    this.claimingIds.delete(sessionId)
   }
 
   dispose(): void {
     this.suppressedDrain.clear()
     this.inFlightRequestIds.clear()
+    this.claimingIds.clear()
   }
 }

@@ -268,9 +268,7 @@ export function createStepUsageCursor(
       ...(remWrite === undefined ? {} : { cacheWriteTokens: remWrite }),
       ...(remThought === undefined ? {} : { reasoningTokens: remThought }),
     }
-    return ledger.steps === 0
-      ? { remainder, matched: false, disabled: false, reason: 'no-steps' }
-      : { remainder, matched: true, disabled: false }
+    return { remainder, matched: true, disabled: false }
   }
 
   return {
