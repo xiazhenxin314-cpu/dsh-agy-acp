@@ -3,7 +3,7 @@ import { lstat, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, join, relative, sep } from 'node:path'
 import { API_WORKBENCH_ARTIFACT_PATH } from '../../shared/constants.js'
-import type { AgyArtifactRef, AgySwarmPlanSnapshot, AgySwarmPlanTask } from '../../shared/contracts.js'
+import type { AgyArtifactRef, AgySwarmPlanSnapshot, AgySwarmPlanTask } from '../../shared/workbench-contracts.js'
 import {
   type BrainConversationContext,
   isConversationDirIntact,

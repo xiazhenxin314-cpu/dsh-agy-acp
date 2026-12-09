@@ -12,7 +12,7 @@ import { describe, it } from 'node:test'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { hasAcceptedRequest } from '../../lib/host/driver/admission-acceptance.js'
 import { prepareAcpAdmission, prepareAcpMessage } from '../../lib/host/driver/admission.js'
-import { markTurnLeftOpen } from '../../lib/host/driver/driver-native-events.js'
+import { markTurnLeftOpen } from '../../lib/host/journal/append.js'
 
 const REQUEST_ID = 'req-1'
 

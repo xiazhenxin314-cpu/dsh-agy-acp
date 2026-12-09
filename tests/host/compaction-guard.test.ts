@@ -71,3 +71,36 @@ describe('buildAcpPromptForTurn', () => {
     assert.equal(result.nextSyncedCount, 2)
   })
 })
+
+describe('AGY history seeding after a DSH compaction', () => {
+  const sourced = (role: string, text: string, kind: string) => ({
+    role,
+    content: [{ type: 'text', text }],
+    source: { kind },
+  })
+
+  it('never forwards the plugin resume notice to AGY', () => {
+    const result = buildAcpPromptForTurn([
+      sourced('user', '后台子代理已返回 · 等待 1 分 20 秒', 'agy-acp/notice'),
+      msg('assistant', 'a1'),
+      msg('user', 'u2'),
+    ] as any, 0, true)
+    assert.deepEqual(result.blocks, [
+      { type: 'text', text: '<session_context_sync>\nAssistant: a1\n</session_context_sync>' },
+      { type: 'text', text: 'u2' },
+      // The notice is not AGY input, so the sync cursor must not count it either.
+    ])
+    assert.equal(result.nextSyncedCount, 2)
+  })
+
+  it('forwards a DSH compaction checkpoint as established context', () => {
+    const result = buildAcpPromptForTurn([
+      sourced('user', 'This is an automatically generated checkpoint.<compacted-summary>SUMMARY</compacted-summary>', 'compact-checkpoint'),
+      msg('user', 'u1'),
+    ] as any, 0, true)
+    assert.equal(result.blocks.length, 2)
+    assert.match(String(result.blocks[0]!.text), /SUMMARY/u)
+
+    assert.equal(result.blocks[1]!.text, 'u1')
+  })
+})

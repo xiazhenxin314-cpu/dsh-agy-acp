@@ -4,7 +4,7 @@
  * @module client/features/telemetry/TelemetryDockPills
  */
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { AgyTelemetryProjectionView } from '../../../shared/contracts.js'
+import type { AgyTelemetryProjectionView } from '../../../shared/telemetry-contracts.js'
 import type { AgyTranslate } from '../../messages.js'
 import { computeContextOccupancy, formatCompactTokens, formatExactTokens } from './format.js'
 import { PopoverPill } from './TelemetryPopover.js'

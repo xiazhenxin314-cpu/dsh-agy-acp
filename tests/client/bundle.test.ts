@@ -8,6 +8,22 @@ import { createFixture, createNavigation, createThemesStatus, findAllElements, f
 const code = await readFile(new URL('../../lib/client.js', import.meta.url), 'utf8')
 const ALLOWED = new Set(['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis'])
 
+/** Minimal `uiConversation` port: records the Definitions the client registers. */
+function createUiConversationPort() {
+  const definitions = new Set<unknown>()
+  return {
+    definitions,
+    port: {
+      events: {
+        register(definition: unknown) {
+          definitions.add(definition)
+          return () => { definitions.delete(definition) }
+        },
+      },
+    },
+  }
+}
+
 function loadClient(globals: object = {}) {
   const declarations: { id: string; factory: (load: (id: string) => unknown) => unknown }[] = []
   const stateSlots: unknown[] = []
@@ -53,26 +69,42 @@ test('the built client factory loads without the DOM or any DSH runtime import',
 })
 
 test('a partial profile registers only the supported slots and releases all effects', async () => {
-  const { context, globals, registrations, styles, styleNodes, stop, requests, dictionaries, rootAttributes } = createFixture()
+  const { definitions, port } = createUiConversationPort()
+  const { context, globals, registrations, styles, styleNodes, stop, requests, dictionaries, rootAttributes } = createFixture({ uiConversation: port })
   loadClient(globals).apply(context)
   await drain()
   const names = [...new Set([...registrations].map(record => record.options.name))].sort()
   assert.deepEqual(names, [
+    'conversation.chat.node',
     'conversation.hero.brand.mark',
     'conversation.hero.frame',
     'conversation.hero.options',
     'conversation.input.left',
     'conversation.input.overlay',
     'conversation.input.right',
+    'conversation.session.panel.section',
+    'conversation.session.panel.section.actions',
     'settings.section',
     'settings.section.icon',
     'sidebar.session.action',
     'sidebar.session.row.hover',
     'sidebar.session.row.leading',
     'sidebar.session.row.trailing',
+    'tool.call.toolview',
   ])
   const tools = [...registrations].filter(record => record.options.name === 'tool.call.toolview')
-  assert.deepEqual(tools.map(({ options }) => options.key), [])
+  assert.deepEqual(tools.map(({ options }) => options.key), ['invoke_subagent'])
+  const section = [...registrations].find(record => record.options.name === 'conversation.session.panel.section')
+  assert.equal(section?.options.id, 'agy-subagents')
+  assert.equal(section?.options.order, 210)
+  assert.equal(typeof section?.options.label === 'function' ? section.options.label() : section?.options.label, 'panel.subagents.title')
+  assert.equal(section?.options.locale, 'agy-acp')
+  const sectionActions = [...registrations].find(record => record.options.name === 'conversation.session.panel.section.actions')
+  assert.equal(sectionActions?.options.key, 'agy-subagents')
+  const noticeNode = [...registrations].find(record => record.options.name === 'conversation.chat.node')
+  assert.equal(noticeNode?.options.key, 'agy-notice')
+  const noticeDefinition = [...definitions].find(definition => (definition as { kind?: unknown }).kind === 'agy-notice')
+  assert.equal((noticeDefinition as { target?: unknown } | undefined)?.target, 'chat')
   assert.equal([...registrations].find(record => record.options.name === 'sidebar.session.action')?.options.order, -100)
   assert.equal([...registrations].find(record => record.options.name === 'conversation.hero.options')?.options.order, 20)
   const inputOverlay = [...registrations].find(record => record.options.name === 'conversation.input.overlay')
@@ -94,7 +126,7 @@ test('a partial profile registers only the supported slots and releases all effe
   assert.equal(requests[0].path, '/api/agy-acp/status')
   stop()
   assert.equal(requests[0].signal.aborted, true)
-  assert.equal(registrations.size + dictionaries.size + styles.size + styleNodes.size + rootAttributes.size, 0)
+  assert.equal(registrations.size + definitions.size + dictionaries.size + styles.size + styleNodes.size + rootAttributes.size, 0)
 })
 
 for (const { locked, main, expectedCalls, expectedSessionEngine } of [
@@ -271,12 +303,12 @@ test('a fork pushed through the session list keeps its engine while a different 
   assert.equal(fixture.requests.length, requests, 'no status refresh was needed')
 })
 
-test('tool rendering delegates to native DSH toolviews without custom acp_* toolview overrides', t => {
+test('only invoke_subagent claims an own tool card; every other AGY tool stays native or generic', t => {
   const fixture = createFixture()
   t.after(fixture.stop)
   loadClient(fixture.globals).apply(fixture.context)
   const customToolViews = [...fixture.registrations].filter(({ options }) => options.name === 'tool.call.toolview')
-  assert.equal(customToolViews.length, 0)
+  assert.deepEqual(customToolViews.map(({ options }) => options.key), ['invoke_subagent'])
 })
 
 test('one locked Ungrouped toggle click switches a fresh session in the first workspace without confirmation', async t => {

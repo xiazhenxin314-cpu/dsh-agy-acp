@@ -69,15 +69,22 @@ export class AcpAgentLink {
   private stderrTail = ''
   private exitInfo: { readonly code: number | null; readonly signal: NodeJS.Signals | null } | undefined
   private readonly closeGraceMs: number
+  /**
+   * AGY data root (the directory containing `conversations/`) for this link's
+   * sessions. Unset means the process default; a bridged child isolates HOME,
+   * so its pool injects `join(isolatedHome, '.gemini', 'antigravity-cli')`.
+   */
+  readonly conversationDataRoot: string | undefined
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly onCatalogUpdate?: (catalog: AcpCatalogState) => void,
     private readonly onClosed?: (error?: unknown) => void,
-    options?: { readonly identity?: string; readonly closeGraceMs?: number },
+    options?: { readonly identity?: string; readonly closeGraceMs?: number; readonly conversationDataRoot?: string },
   ) {
     this.identity = options?.identity ?? randomUUID()
     this.closeGraceMs = options?.closeGraceMs ?? 1500
+    this.conversationDataRoot = options?.conversationDataRoot
     activeLinks.add(this)
     const writable = Writable.toWeb(child.stdin) as WritableStream<Uint8Array>
     const readable = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>

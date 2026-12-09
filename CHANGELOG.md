@@ -2,6 +2,14 @@
 
 All notable changes to `@xiaoxia/dsh-agy-acp` are documented in this file.
 
+## [Unreleased] — AGY trajectory, background waits, and compaction
+
+- **Trajectory:** Record canonical DSH turns and real tool results. Map only verified AGY write, edit, and shell calls to native cards; reads use the generic card and subagent calls use a dedicated AGY card.
+- **Usage:** Read exact model-call counters from AGY's local database and reconcile them with the ACP response. A missing or unrecognizable row is not reported as zero.
+- **Waiting:** Yield a quiet subagent wait to one native background job. Resume the same ACP request with a localized AGY notice. Confirm cancellation before reusing the conversation.
+- **Compaction:** DSH uses the current AGY conversation's own `/compact` summary. The same DSH entry runs automatically at 38% occupancy or after detecting AGY compacting mid-turn. If AGY's own summary cannot be verified, compaction fails without substituting another model.
+- **Contracts:** Separate runtime, telemetry, and workbench types without changing their wire fields; share the telemetry endpoint constant.
+
 ## [Unreleased] — Independent AGY `/` skill source and automatic discovery
 
 - **Client `/` skill source (`agy-skill`)**: Registered an optional `dsh-client-ui-input-trigger` `/` source in `agy-acp` sessions (`registerAgySkills` + `AgySkillStore` + `createAgySkillSource`), isolating local `'agy-acp'` localization (`skill.groupTitle` via candidate `section` + `showGroupTitle: false`) without touching `'slash.menu'`.

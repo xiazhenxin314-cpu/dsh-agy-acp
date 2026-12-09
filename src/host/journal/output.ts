@@ -1,44 +1,18 @@
 /**
  * Native event helpers for the ACP turn recorder: agent-scoped notification
- * publication, the durable `tool/result` payload one settled ACP call produces, the
- * Session registry for a turn whose own append failed, and the turn's telemetry
- * projection. The tail policy itself lives in `./driver-failed-tail`.
+ * publication, durable `tool/result` payloads, and the turn's telemetry projection.
  *
- * Extracted from `driver-recorder.ts` so that module stays the turn lifecycle only,
- * and stays inside the repository file budget.
- *
- * @module host/driver/driver-native-events
+ * @module host/journal/output
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import { emitAgentEvent, type Agent, type AgentSubjectEvent } from '@deepseek-ai/dsh-agent'
 import { createToolResultMessage, type ToolCallId, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
-import { buildNativePresentationMeta, resolveNativeToolName } from '../acp/native-tool-bridge.js'
+import { buildAgyToolMeta } from './tool-identity.js'
 import { buildPresentationMeta, type ExtendedAcpToolMeta, type MergedAcpToolState } from '../acp/tool-mapper.js'
 import type { AcpParsedTurnUsage } from '../acp/turn-helpers.js'
 import { recordAgyTurnTelemetry } from '../telemetry/projection.js'
-
-/** Sessions whose last ACP turn ended without a durable `turn/end`. */
-const leftOpenTurns = new WeakSet<object>()
-
-/** Record one Session whose ACP turn tail could not be closed validly. */
-export function markTurnLeftOpen(session: object): void {
-  leftOpenTurns.add(session)
-}
-
-/**
- * Whether this Session's previous ACP turn ended without a durable `turn/end`.
- *
- * An open tail is retained and repaired by the pinned reader, but this process can
- * no longer address it: the next `turn/start` would not match the still-open turn.
- * Every later admission therefore refuses until the Session is reloaded.
- * @param session - candidate Session, or the recorder's append face.
- * @returns true once a recorder left this Session's turn tail open.
- */
-export function isTurnLeftOpen(session: object | undefined): boolean {
-  return session !== undefined && leftOpenTurns.has(session)
-}
 
 /** Publish one agent-scoped notification without ever failing the ACP turn. */
 export function emitAgentSafe<K extends AgentSubjectEvent>(
@@ -55,25 +29,6 @@ export function emitAgentSafe<K extends AgentSubjectEvent>(
     // Best-effort event notifications must never fail the turn.
   }
 }
-
-/**
- * The accounting placeholder one live ACP step carries.
- *
- * ACP reports usage once, on the prompt response, so a step committed while the turn
- * is still running has no per-step counters of its own. It therefore accounts zero
- * here and the turn's single accounting message carries the authoritative totals
- * once. The zero buckets are safe: the native derivation discloses an optional
- * bucket only when every attempt reports it, so an accounting message that does not
- * report a bucket keeps it unknown instead of letting these zeros claim it.
- */
-export const ZERO_STEP_USAGE: TokenUsage = Object.freeze({
-  inputTokens: 0,
-  outputTokens: 0,
-  totalTokens: 0,
-  cacheReadTokens: 0,
-  cacheWriteTokens: 0,
-  reasoningTokens: 0,
-})
 
 /**
  * Convert one parsed ACP prompt usage into the durable DSH token accounting.
@@ -140,10 +95,8 @@ export interface AcpToolResultPayload {
 /**
  * Build the durable `tool/result` payload for one settled ACP tool call.
  *
- * A `read` result that carries only the file body is re-framed with the same
- * `<path>` / `<content>` header DSH's own read tool produces; an explicit failure
- * always carries its code and reason. Nothing is appended here: the caller appends
- * first and only then marks the call settled.
+ * Only recorded ACP facts enrich the body; an explicit failure carries its code and
+ * reason. The caller appends first and only then marks the call settled.
  * @param state - merged ACP tool state at settlement.
  * @param callId - id advertised by the assistant message and its `tool/call`.
  * @param failure - forced failure for a call that ended without reporting a result.
@@ -158,15 +111,11 @@ export function buildAcpToolResultPayload(
 ): { readonly payload: AcpToolResultPayload; readonly presentation: ExtendedAcpToolMeta } {
   const isError = failure !== undefined || state.status === 'failed'
   const presentation = buildPresentationMeta(state)
-  const toolName = resolveNativeToolName(state)
-  const nativeMeta = buildNativePresentationMeta(toolName, state, presentation)
+  const nativeMeta = buildAgyToolMeta(state, presentation)
   const body = failure?.reason ?? (presentation.outputText?.trim() || presentation.title || '')
-  const text = toolName === 'read' && failure === undefined && typeof nativeMeta.path === 'string' && body && !body.startsWith('<path>')
-    ? `<path>${nativeMeta.path}</path>\n<type>file</type>\n<content>\n${body}\n</content>`
-    : body
   return {
     payload: {
-      message: createToolResultMessage({ callId, content: [{ type: 'text', text }], isError }),
+      message: createToolResultMessage({ callId, content: [{ type: 'text', text: body }], isError }),
       meta: nativeMeta as unknown as JsonValue,
       ...(isError ? { error: { name: 'AcpToolError' as const, code: failure?.code ?? fallbackCode, reason: failure?.reason ?? (body || state.title) } } : {}),
     },

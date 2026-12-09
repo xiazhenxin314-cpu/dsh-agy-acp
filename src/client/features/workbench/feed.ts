@@ -10,7 +10,7 @@
  * @module client/features/workbench/feed
  */
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
-import type { AgyWorkbenchSnapshot } from '../../../shared/contracts.js'
+import type { AgyWorkbenchSnapshot } from '../../../shared/workbench-contracts.js'
 import { fetchWorkbenchSnapshot, workbenchSnapshotsEqual } from './api.js'
 
 const POLL_INTERVAL_MS = 3000
@@ -162,7 +162,7 @@ export interface WorkbenchFeed extends WorkbenchFeedView {
 
 export function useWorkbenchFeed(
   sessionId: string | undefined,
-  polling: boolean,
+  poll: boolean | ((snapshot: WorkbenchFeedView['snapshot']) => boolean),
   enabled = true,
 ): WorkbenchFeed {
   // A disabled surface must not read the workbench at all (the host route
@@ -182,6 +182,7 @@ export function useWorkbenchFeed(
   const getSnapshot = useCallback(() => (key ? feeds.get(key)?.view ?? EMPTY_VIEW : EMPTY_VIEW), [key])
 
   const view = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const polling = typeof poll === 'function' ? poll(view.snapshot) : poll
 
   // Cold read for a consumer that does not poll (for example a hidden panel).
   useEffect(() => {

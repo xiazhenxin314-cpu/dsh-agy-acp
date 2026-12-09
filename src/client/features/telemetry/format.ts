@@ -1,5 +1,5 @@
 import { AGY_TELEMETRY_PROJECTION_NAME } from '../../../shared/constants.js'
-import type { AgyTelemetryProjectionView } from '../../../shared/contracts.js'
+import type { AgyTelemetryProjectionView } from '../../../shared/telemetry-contracts.js'
 import type { AgyTranslate } from '../../messages.js'
 
 declare module '@deepseek-ai/dsh-session-projection/types' {

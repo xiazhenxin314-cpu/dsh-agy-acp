@@ -11,7 +11,7 @@ import type {
   AgySwarmBoardMessage,
   AgySwarmMemberSnapshot,
   AgySwarmPlanSnapshot,
-} from '../../shared/contracts.js'
+} from '../../shared/workbench-contracts.js'
 import type { BrainConversationContext } from './brain-path.js'
 import {
   MAX_BOARD_FILE_BYTES,

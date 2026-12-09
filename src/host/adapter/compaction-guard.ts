@@ -6,15 +6,27 @@
  * messages, strips ONLY individual paragraphs matching unbridged DSH host-internal
  * markers instead of dropping the entire message.
  *
+ * It is also the rebuild path that runs after a DSH compaction: the checkpoint
+ * user message (source `compact-checkpoint`) is deliberately forwarded as
+ * established context, while the plugin's own resume notice
+ * (`AGY_NOTICE_SOURCE`) is never forwarded, because AGY never produced it.
+ *
  * @module host/adapter/compaction-guard
  */
 
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import type { ContentBlock as DshContentBlock, RequestMessage } from '@deepseek-ai/dsh-llm'
+import { AGY_NOTICE_SOURCE } from '../../shared/agy-notices.js'
 
-const DROPPED_DSH_SKILL_SOURCE_KINDS = new Set([
+/**
+ * User-message sources the AGY conversation never received, so seeding history
+ * from the DSH log must not forward them. The plugin's own resume notice is an
+ * explanation for the human; forwarding it would turn it into AGY input.
+ */
+const DROPPED_USER_SOURCE_KINDS = new Set([
   'skill-catalog',
   'skill-invocation',
+  AGY_NOTICE_SOURCE,
 ])
 
 /**
@@ -115,7 +127,7 @@ function isEligibleForAcp(
 
   const kind = readMessageSourceKind(msg)
   if (kind === undefined || kind === 'user' || kind === 'followup' || kind === 'time-context') return true
-  if (DROPPED_DSH_SKILL_SOURCE_KINDS.has(kind)) return false
+  if (DROPPED_USER_SOURCE_KINDS.has(kind)) return false
   if (kind === 'agent-instructions') return forwardWorkspaceInstructions
   if (kind === 'runtime-context') {
     return renderDshContentToText(msg.content, true).trim().length > 0

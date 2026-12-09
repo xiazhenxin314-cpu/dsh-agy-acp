@@ -1,23 +1,4 @@
-/**
- * Native DSH V4 turn recorder: ACP updates -> canonical assistant/tool/step/turn events.
- *
- * The native token derivation requires one `assistant/message` per metered step.
- * V4 requires advertised calls to resolve before `step/end` and steps to be
- * sequential. ACP instead
- * delivers one round as text/thought deltas plus whole tool calls whose status may
- * arrive later, in parallel, or already terminal, and reports token usage only once
- * on the prompt response. The recorder therefore:
- *
- * - commits a step's single message when that step's lazily batched calls are first
- *   updated (or when the turn ends) and closes the step only after every call it
- *   advertised settled; text or calls queued behind a committed message open the
- *   next sequential step, never a second message in the same step;
- * - accounts a live step at zero and attaches the turn's authoritative usage exactly
- *   once, on the step still open when the prompt resolves, or on a final empty-content
- *   message when the last step was already committed (DSH's own accounting-only
- *   shape; it derives to no visible message), never as a second message in a step;
- * `usage_update` remains occupancy-only.
- */
+/** Native DSH V4 turn recorder: ACP updates -> canonical assistant/tool/step/turn events. */
 
 import type { SessionUpdate, ToolCallUpdate } from '@agentclientprotocol/sdk'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -29,45 +10,27 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { AGY_PROVIDER_ID } from '../../shared/constants.js'
-import { buildNativeToolArgs, resolveNativeToolName } from '../acp/native-tool-bridge.js'
+import { resolveAgyToolIdentity } from './tool-identity.js'
+import { agySubagentRole, AGY_WIRE_TOOL } from '../../shared/agy-tools.js'
+import { normalizeAcpUpdate, todoFromTool, type AcpJournalUpdate } from '../adapter/acp-updates.js'
 import { applyToolUpdate, createToolState, type MergedAcpToolState } from '../acp/tool-mapper.js'
-import {
-  createFallbackToolState,
-  extractContentText,
-  isSubagentOrSwarmTool,
-  parseUsageUpdate,
-} from '../acp/turn-helpers.js'
+import { createFallbackToolState, isSubagentOrSwarmTool } from '../acp/turn-helpers.js'
 import { recordAgyContextUsage } from '../telemetry/projection.js'
-import {
-  buildAcpToolResultPayload,
-  emitAgentSafe,
-  markTurnLeftOpen,
-  ZERO_STEP_USAGE,
-} from './driver-native-events.js'
+import { buildAcpToolResultPayload, emitAgentSafe, turnUsageFromParsed } from './output.js'
+import type { YieldObservation } from './yield-policy.js'
 import {
   abandonFailedTail as abandonFailedTailPolicy,
   closeFailedTail,
+  createAppender,
   hasUnresolvedCall,
-  type AppendFailure, type FailedTailInput, type FailedTailOps, type FailedTailPlan,
-} from './driver-failed-tail.js'
-import {
-  isTerminalStatus,
-  type AcpCall,
-  type AcpTurnCompletion,
-  type AcpTurnRecorder,
-  type AcpTurnRecorderOptions,
-  type AcpTurnStartPreamble,
-  type SessionAppendLike,
-} from './driver-recorder-types.js'
+  markTurnLeftOpen,
+  type FailedTailInput, type FailedTailOps, type FailedTailPlan,
+} from './append.js'
+import { isTerminalStatus, type AcpCall, type AcpTurnRecorder, type AcpTurnRecorderOptions, type AcpTurnStartPreamble } from './recorder-types.js'
 import { AcpStreamAttempt } from './stream-attempt.js'
-import { createAcpTurnTail } from './driver-turn-tail.js'
+import { createAcpTurnTail } from './turn-tail.js'
 
-export type {
-  AcpTurnCompletion,
-  AcpTurnRecorder,
-  AcpTurnRecorderOptions,
-  SessionAppendLike,
-} from './driver-recorder-types.js'
+export type { AcpTurnCompletion, AcpTurnRecorder, AcpTurnRecorderOptions, SessionAppendLike } from './recorder-types.js'
 
 const ACP_TOOL_FAILED = 'ACP_TOOL_FAILED'
 /** Fallback attempt numbering when the caller passes no allocator: unique per process. */
@@ -94,29 +57,25 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
   let ended = false
   /** The finish tail owns step closure from here on; nothing may open a step behind it. */
   let finishing = false
-  /** Set by the first append failure; no later event may be appended on top of it. */
-  let appendFailure: AppendFailure | undefined
+  const appender = createAppender(session)
   /** Whether `turn/start` itself committed (a turn/end is legal only when it did). */
   let turnCommitted = false
   let turnStartedAt = Date.now()
   let latestContext: { used: number; size: number } | null = null
-
-  /** Commit one Session event and return its real seq; an append failure always throws. */
-  const appendEvent = (type: string, data: unknown, surfaceOp?: 'append'): { seq: number } => {
-    try {
-      const event = surfaceOp === 'append' ? session.append(type, data, { surfaceOp }) : session.append(type, data)
-      const seq = (event as { seq?: unknown } | undefined)?.seq
-      if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) {
-        throw new Error(`dsh-agy-acp: "${type}" append returned no committed Session seq`)
-      }
-      return { seq }
-    } catch (error: unknown) {
-      // Remember the first failure only: everything appended afterwards could build on
-      // a history that may already be torn, so the recorder stops emitting at once.
-      appendFailure ??= { error, type }
-      throw error
+  const takeStepUsage = () => options.getStepUsage?.()?.takeStep()
+  let settledInvokeSubagent = false
+  let subagentRole: string | undefined
+  let visibleText = false
+  const toolFlushMs = options.toolCallFlushMs ?? 25
+  let toolFlushTimer: ReturnType<typeof setTimeout> | undefined
+  const clearToolFlushTimer = (): void => {
+    if (toolFlushTimer !== undefined) {
+      clearTimeout(toolFlushTimer)
+      toolFlushTimer = undefined
     }
   }
+
+  const appendEvent = appender.append
 
   const commitSurface = (type: string, data: unknown): SessionSeq => SessionSeq(appendEvent(type, data, 'append').seq)
   /** `assistant/attempt` is log-only and must not carry surface metadata. */
@@ -156,17 +115,18 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
    * this final batch is the message that carries it.
    */
   const commitBatch = (messageUsage: TokenUsage | undefined): void => {
+    clearToolFlushTimer()
     const target = attempt
     if (target === null || pending.length === 0) return
     const batch = pending
     const advertised = batch.map((call) => {
-      const name = resolveNativeToolName(call.state)
+      const { name, args } = resolveAgyToolIdentity(call.state)
       return {
         call,
         block: target.pushToolCall({
           callId: brandString<ToolCallId>(call.state.acpToolCallId),
           name,
-          arguments: JSON.stringify(buildNativeToolArgs(name, call.state)),
+          arguments: JSON.stringify(args),
         }),
       }
     })
@@ -266,9 +226,15 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     call.settled = true
     openCalls.delete(state.acpToolCallId)
     const acpSessionId = options.getAcpSessionId?.()
+    if (advertised.name === AGY_WIRE_TOOL.subagent && state.status === 'completed' && failure === undefined) {
+      settledInvokeSubagent = true
+      subagentRole = agySubagentRole(state.rawInput)
+    }
     if (options.brainReader !== undefined && acpSessionId !== undefined && isSubagentOrSwarmTool(state)) {
       options.brainReader.recordToolUpdate({ dshSessionId, acpSessionId, state, meta: result.presentation })
     }
+    const todoEv = todoFromTool(advertised.name, state.rawInput)
+    if (todoEv) appendEvent('todo/write', todoEv)
     maybeCloseStep()
   }
 
@@ -313,29 +279,19 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     }
   }
 
-  /**
-   * Close the next sequential step for text or calls queued behind a committed
-   * message: replay the text, advertise the waiting calls, and settle any of them
-   * that already reached a terminal status (an already-terminal call still gets its
-   * own step, its one message, its tool/call, and its result before step/end).
-   */
-  const flushNextStep = (): void => {
-    if (buffered.length === 0 && pending.length === 0) return
-    openNextStep()
-    pushBuffered()
-    if (pending.length > 0) commitBatch(ZERO_STEP_USAGE)
-    settleTerminalCalls()
-  }
-
-  /** Close the finished step and open the next one only when content is waiting. */
+  /** Close the finished step. Only material already received can open the next one. */
   const maybeCloseStep = (): void => {
     if (finishing || !stepOpen || attempt !== null || openCalls.size > 0) return
     closeStep()
-    flushNextStep()
+    if (buffered.length === 0 && pending.length === 0) return
+    openNextStep()
+    if (buffered.length > 0) pushBuffered()
+    if (pending.length > 0) commitBatch(takeStepUsage())
+    settleTerminalCalls()
   }
 
   const failedTailInput = (): FailedTailInput => ({
-    failure: appendFailure,
+    failure: appender.failure,
     turnCommitted,
     stepOpen,
     unresolvedCall: hasUnresolvedCall(calls.values()),
@@ -356,14 +312,30 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
   /** Stream one visible or reasoning delta; content after a committed message waits for the next step. */
   const pushDelta = (kind: 'reasoning' | 'text', text: string): void => {
     if (!text) return
+    if (kind === 'text' && text.trim()) visibleText = true
     ensureStep()
-    if (pending.length > 0 && attempt !== null) commitBatch(ZERO_STEP_USAGE)
+    if (pending.length > 0 && attempt !== null) commitBatch(takeStepUsage())
     if (attempt === null) {
       buffered.push({ kind, text })
       return
     }
     if (kind === 'reasoning') attempt.pushThought(text)
     else attempt.pushText(text)
+  }
+
+  const scheduleToolBatchFlush = (): void => {
+    if (toolFlushMs <= 0 || toolFlushTimer !== undefined || finishing || ended || attempt === null) return
+    toolFlushTimer = setTimeout(() => {
+      toolFlushTimer = undefined
+      if (!started || finishing || ended || appender.failed || attempt === null || pending.length === 0) return
+      try {
+        commitBatch(takeStepUsage())
+        settleTerminalCalls()
+      } catch (error) {
+        try { options.onFailure?.(error) } catch { /* the append latch remains authoritative */ }
+      }
+    }, toolFlushMs)
+    toolFlushTimer.unref?.()
   }
 
   const declareCall = (state: MergedAcpToolState): AcpCall => {
@@ -373,6 +345,7 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     calls.set(state.acpToolCallId, call)
     pending.push(call)
     ensureStep()
+    if (!isTerminalStatus(state.status)) scheduleToolBatchFlush()
     return call
   }
 
@@ -382,60 +355,41 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     if (existing?.settled === true) return
     if (existing === undefined) {
       const fresh = declareCall(createFallbackToolState(update))
-      if (attempt !== null) commitBatch(ZERO_STEP_USAGE)
+      if (attempt !== null) commitBatch(takeStepUsage())
       if (isTerminalStatus(fresh.state.status)) settleCall(fresh)
       return
     }
     applyToolUpdate(existing.state, update)
     // The call waits for the next step when this step's one message already committed.
-    if (existing.advertised === undefined && attempt !== null) commitBatch(ZERO_STEP_USAGE)
+    if (existing.advertised === undefined && attempt !== null) commitBatch(takeStepUsage())
     if (isTerminalStatus(existing.state.status)) settleCall(existing)
   }
 
-  const handleUpdate = (update: SessionUpdate): void => {
+  const note = (update: AcpJournalUpdate | undefined): void => {
     // After the first append failure no further event may touch this tail at all.
-    if (!started || finishing || ended || appendFailure !== undefined) return
-    switch (update.sessionUpdate) {
-      case 'agent_thought_chunk':
-        pushDelta('reasoning', extractContentText(update.content))
-        return
-      case 'agent_message_chunk':
-        pushDelta('text', extractContentText(update.content))
-        return
-      case 'tool_call': {
-        if (calls.has(update.toolCallId)) {
-          applyCallUpdate(update)
-          return
-        }
-        // A declaration alone never closes the lazy batch: the first update (or an
-        // already-terminal declaration) advertises every call the round declared.
-        const call = declareCall(createToolState(update))
+    if (!update || !started || finishing || ended || appender.failed) return
+    switch (update.kind) {
+      case 'text': case 'reasoning': return pushDelta(update.kind, update.text)
+      case 'declared': {
+        if (calls.has(update.call.toolCallId)) return applyCallUpdate(update.call)
+        const call = declareCall(createToolState(update.call))
         if (attempt !== null && isTerminalStatus(call.state.status)) {
-          commitBatch(ZERO_STEP_USAGE)
+          commitBatch(takeStepUsage())
           settleCall(call)
         }
         return
       }
-      case 'tool_call_update':
-        applyCallUpdate(update)
+      case 'changed': return applyCallUpdate(update.call)
+      case 'occupancy':
+        latestContext = { used: update.used, size: update.size }
+        recordAgyContextUsage(dshSessionId, { ...latestContext, modelId: options.modelId })
         return
-      case 'usage_update': {
-        const parsed = parseUsageUpdate(update)
-        if (parsed !== undefined) {
-          latestContext = parsed
-          // ACP reports context occupancy here, not per-call token consumption.
-          recordAgyContextUsage(dshSessionId, {
-            used: parsed.used,
-            size: parsed.size,
-            ...(options.modelId === undefined ? {} : { modelId: options.modelId }),
-          })
-        }
-        return
-      }
-      default:
+      case 'plan':
+        appendEvent('todo/write', { todos: update.todos })
         return
     }
   }
+  const handleUpdate = (update: SessionUpdate): void => note(normalizeAcpUpdate(update))
 
   /** The finish paths own turn closure; build them once every live operation exists. */
   const { completeTurn, failTurn } = createAcpTurnTail({
@@ -446,8 +400,14 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     modelId: options.modelId,
     appendEvent,
     emitAgentError,
-    beginFinish: () => { finishing = true },
-    appendFailed: () => appendFailure !== undefined,
+    beginFinish: () => { finishing = true; clearToolFlushTimer() },
+    resolveTurnUsage: (parsed) => {
+      const cursor = options.getStepUsage?.()
+      return cursor === undefined
+        ? (parsed === undefined ? undefined : turnUsageFromParsed(parsed))
+        : cursor.reconcile(parsed).remainder
+    },
+    appendFailed: () => appender.failed,
     dropPendingCalls: () => { pending = [] },
     markEnded: () => { ended = true },
     abandonFailedTail,
@@ -479,18 +439,39 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
       turnCommitted = true
       openStep()
       if (preamble?.systemMessage) appendEvent('system/message', { turn, step, message: preamble.systemMessage }, 'append')
-      appendEvent('user/message', message, 'append')
       for (const ctxMsg of preamble?.contextMessages ?? []) appendEvent('user/message', ctxMsg, 'append')
+      appendEvent('user/message', message, 'append')
       if (preamble?.requestHeader) appendEvent('request/header', preamble.requestHeader)
       startAttempt()
     } catch (error: unknown) {
       ended = true
-      const failure = appendFailure
+      const failure = appender.failure
       if (failure === undefined) throw error
       if (turnCommitted && closeFailedTurn() === 'left-open') markTurnLeftOpen(session)
       throw failure.error
     }
   }
 
-  return { get step() { return step }, startTurn, handleUpdate, completeTurn, failTurn }
+  const yieldObservation = (): YieldObservation => ({
+    turnOpen: started && !finishing && !ended && !appender.failed,
+    settledInvokeSubagent, visibleText, subagentRole,
+    openCalls: openCalls.size, pendingCalls: pending.length,
+  })
+  const canSoftYield = (): boolean => {
+    const observed = yieldObservation()
+    return observed.turnOpen && observed.settledInvokeSubagent && observed.openCalls === 0 && observed.pendingCalls === 0
+  }
+  const softYieldTurn = (): boolean => {
+    if (!canSoftYield()) return false
+    finishing = true
+    clearToolFlushTimer()
+    if (attempt?.blocks().length) commitAttemptMessage(undefined, false)
+    else settleLogOnlyAttempt()
+    closeStep()
+    appendEvent('turn/end', { turn, reason: { kind: 'completed' } })
+    ended = true
+    return true
+  }
+
+  return { get step() { return step }, startTurn, handleUpdate, completeTurn, failTurn, yieldObservation, canSoftYield, softYieldTurn }
 }

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  buildNativePresentationMeta,
-  buildNativeToolArgs,
-  resolveNativeToolName,
+  buildAgyToolMeta,
+  resolveAgyToolIdentity,
   unwrapMcpToolName,
-} from '../../lib/host/acp/native-tool-bridge.js'
+} from '../../lib/host/journal/tool-identity.js'
 import {
   PERSISTED_STRING_LIMIT,
   applyToolUpdate,
@@ -34,11 +33,11 @@ describe('P2-02 native parity: identity derives from the ACP tool name only', ()
       status: 'completed',
       rawInput: {},
     })
-    const toolName = resolveNativeToolName(state)
-    assert.equal(toolName, 'acp_other')
-    assert.equal(buildNativeToolArgs(toolName, state).name, undefined)
-    const meta = buildNativePresentationMeta(toolName, state, buildPresentationMeta(state))
-    assert.equal(meta.nativeToolName, undefined)
+    const toolName = resolveAgyToolIdentity(state).name
+    assert.equal(toolName, 'agent_custom_action')
+    assert.equal(resolveAgyToolIdentity(state).args.name, undefined)
+    const meta = buildAgyToolMeta(state, buildPresentationMeta(state))
+    assert.equal('nativeToolName' in meta, false)
   })
 
   it('keeps move/delete generic because the DSH registry has no such native tool', () => {
@@ -57,13 +56,13 @@ describe('P2-02 native parity: identity derives from the ACP tool name only', ()
         rawInput: { file_path: '/workspace/out.txt' },
         content: [{ type: 'diff', path: '/workspace/out.txt', oldText: 'a', newText: 'b' }],
       })
-      const toolName = resolveNativeToolName(state)
-      assert.equal(toolName, 'acp_other')
+      const toolName = resolveAgyToolIdentity(state).name
+      assert.equal(toolName, item.name ?? 'acp_other')
       assert.notEqual(toolName, 'write')
       assert.notEqual(toolName, 'edit')
-      assert.deepEqual(buildNativeToolArgs(toolName, state), { file_path: '/workspace/out.txt' })
-      const meta = buildNativePresentationMeta(toolName, state, buildPresentationMeta(state))
-      assert.equal(meta.nativeToolName, undefined)
+      assert.deepEqual(resolveAgyToolIdentity(state).args, { file_path: '/workspace/out.txt' })
+      const meta = buildAgyToolMeta(state, buildPresentationMeta(state))
+      assert.equal('nativeToolName' in meta, false)
     }
   })
 })
@@ -78,7 +77,7 @@ describe('P2-02 native parity: arguments and card fields stay truthful', () => {
       status: 'in_progress',
       rawInput: { timeout: 1000 },
     })
-    assert.deepEqual(buildNativeToolArgs(resolveNativeToolName(bash), bash), {})
+    assert.deepEqual(resolveAgyToolIdentity(bash).args, { timeout: 1000 })
 
     const read = createToolState({
       toolCallId: 'tc-read-title',
@@ -87,7 +86,7 @@ describe('P2-02 native parity: arguments and card fields stay truthful', () => {
       kind: 'read',
       status: 'completed',
     })
-    assert.deepEqual(buildNativeToolArgs(resolveNativeToolName(read), read), {})
+    assert.deepEqual(resolveAgyToolIdentity(read).args, {})
 
     const search = createToolState({
       toolCallId: 'tc-web-title',
@@ -96,29 +95,29 @@ describe('P2-02 native parity: arguments and card fields stay truthful', () => {
       kind: 'fetch',
       status: 'completed',
     })
-    assert.deepEqual(buildNativeToolArgs(resolveNativeToolName(search), search), {})
+    assert.deepEqual(resolveAgyToolIdentity(search).args, {})
   })
 
-  it('withholds the native card identity for a read the native fields cannot describe', () => {
+  it('keeps a measured read generic but still records the path ACP declared', () => {
     const read = createToolState({
       toolCallId: 'tc-read-partial',
       name: 'read_file',
       title: 'Read src/app.ts',
       kind: 'read',
       status: 'completed',
-      rawInput: { file_path: '/workspace/src/app.ts' },
-      rawOutput: 'const x = 1',
+      rawInput: { Path: '/workspace/src/app.ts' },
+      rawOutput: 'Showing lines 1-1 of 1\n1: A',
     })
-    const name = resolveNativeToolName(read)
-    assert.equal(name, 'read')
-    const meta = buildNativePresentationMeta(name, read, buildPresentationMeta(read))
+    const name = resolveAgyToolIdentity(read).name
+    assert.equal(name, 'read_file')
+    const meta = buildAgyToolMeta(read, buildPresentationMeta(read))
     assert.equal(meta.path, '/workspace/src/app.ts')
-    assert.equal(meta.nativeToolName, undefined)
+    assert.equal('nativeToolName' in meta, false)
     assert.equal(meta.lines, undefined)
     assert.equal(meta.totalLines, undefined)
   })
 
-  it('withholds the native card identity for a search the native fields cannot describe', () => {
+  it('never projects read/search result fields the wire does not carry', () => {
     const grep = createToolState({
       toolCallId: 'tc-grep-partial',
       name: 'grep_search',
@@ -128,48 +127,41 @@ describe('P2-02 native parity: arguments and card fields stay truthful', () => {
       rawInput: { pattern: 'needle' },
       rawOutput: { hits: 2 },
     })
-    assert.equal(resolveNativeToolName(grep), 'grep')
-    const meta = buildNativePresentationMeta('grep', grep, buildPresentationMeta(grep))
-    assert.equal(meta.nativeToolName, undefined)
+    assert.equal(resolveAgyToolIdentity(grep).name, 'grep_search')
+    const meta = buildAgyToolMeta(grep, buildPresentationMeta(grep))
+    assert.equal('nativeToolName' in meta, false)
     assert.equal(meta.files, undefined)
     assert.equal(meta.truncated, undefined)
   })
 
-  it('projects complete native-shaped ACP output into the native card fields', () => {
-    const read = createToolState({
-      toolCallId: 'tc-read-native',
-      name: 'read',
-      title: 'Read a.ts',
-      kind: 'read',
+  it('projects the measured write/edit/bash facts the native cards read', () => {
+    const write = createToolState({
+      toolCallId: 'tc-write-native',
+      name: 'write_file',
+      title: 'Write a.ts',
+      kind: 'edit',
       status: 'completed',
-      rawInput: { file_path: '/workspace/a.ts' },
-      rawOutput: {
-        path: '/workspace/a.ts',
-        offset: 2,
-        totalLines: 3,
-        lines: [{ number: 2, text: 'const x = 1' }],
-      },
+      rawInput: { Path: '/workspace/a.ts', Content: 'two' },
+      locations: [{ path: '/workspace/a.ts' }],
+      content: [{ type: 'diff', path: '/workspace/a.ts', oldText: 'one', newText: 'two' }],
     })
-    const meta = buildNativePresentationMeta(resolveNativeToolName(read), read, buildPresentationMeta(read))
-    assert.equal(meta.nativeToolName, 'read')
-    assert.equal(meta.offset, 2)
-    assert.equal(meta.totalLines, 3)
-    assert.deepEqual(meta.lines, [{ number: 2, text: 'const x = 1' }])
+    const writeMeta = buildAgyToolMeta(write, buildPresentationMeta(write))
+    assert.equal(resolveAgyToolIdentity(write).name, 'write')
+    assert.equal(writeMeta.path, '/workspace/a.ts')
+    assert.deepEqual(writeMeta.diffs, [{ path: '/workspace/a.ts', oldText: 'one', newText: 'two' }])
 
-    const glob = createToolState({
-      toolCallId: 'tc-glob-native',
-      name: 'glob',
-      title: 'Find files',
-      kind: 'search',
+    const bash = createToolState({
+      toolCallId: 'tc-bash-native',
+      name: 'run_command',
+      title: 'Run tests',
+      kind: 'execute',
       status: 'completed',
-      rawInput: { pattern: '**/*.ts' },
-      rawOutput: { shape: 'paths', paths: ['a.ts', 'b.ts'], truncated: false, total: 2 },
+      rawInput: { CommandLine: 'pnpm test' },
+      rawOutput: { output: 'green', exit_code: 0 },
     })
-    const globMeta = buildNativePresentationMeta(resolveNativeToolName(glob), glob, buildPresentationMeta(glob))
-    assert.equal(globMeta.nativeToolName, 'glob')
-    assert.deepEqual(globMeta.paths, ['a.ts', 'b.ts'])
-    assert.equal(globMeta.truncated, false)
-    assert.equal(globMeta.total, 2)
+    const bashMeta = buildAgyToolMeta(bash, buildPresentationMeta(bash))
+    assert.equal(resolveAgyToolIdentity(bash).name, 'bash')
+    assert.equal(bashMeta.exitCode, 0)
   })
 })
 
@@ -197,15 +189,16 @@ describe('P2-02 tool state merging: sticky settlement, null policy, bounded payl
   it('treats an explicit null field as absent and never erases the args it needs', () => {
     const state = createToolState({
       toolCallId: 'tc-null',
+      name: 'run_command',
       title: 'Run tests',
       kind: 'execute',
       status: 'in_progress',
-      rawInput: { command: 'pnpm test', cwd: '/workspace' },
+      rawInput: { CommandLine: 'pnpm test' },
     })
     applyToolUpdate(state, { sessionUpdate: 'tool_call_update', toolCallId: 'tc-null', rawInput: null, rawOutput: null })
-    assert.deepEqual(state.rawInput, { command: 'pnpm test', cwd: '/workspace' })
+    assert.deepEqual(state.rawInput, { CommandLine: 'pnpm test' })
     assert.equal(state.rawOutput, undefined)
-    assert.deepEqual(buildNativeToolArgs('bash', state), { command: 'pnpm test', workdir: '/workspace' })
+    assert.deepEqual(resolveAgyToolIdentity(state).args, { command: 'pnpm test' })
     assert.equal(buildPresentationMeta(state).command, 'pnpm test')
   })
 

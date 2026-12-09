@@ -4,7 +4,7 @@ import type { ContentBlock, PromptResponse, SessionUpdate } from '@agentclientpr
 import { buildSessionHeader, Session, SessionId } from '@deepseek-ai/dsh-session'
 import { AcpAgentDriver } from '../../lib/host/driver/acp-agent-driver.js'
 import {
-  assertExactUsage, assistantTranscript, endTurn, exactUsage, harness, kindsOf, messagesOf, prompt,
+  assertExactUsage, assertResponseTotalsWithUnknownSteps, assistantTranscript, endTurn, exactUsage, harness, kindsOf, messagesOf, prompt,
   textUpdate, toolCall, toolStatus, usageUpdate, validateReleased, type StoredEvent,
 } from '../helpers/acp-recorder.ts'
 
@@ -112,13 +112,8 @@ describe('ACP turn token accounting', () => {
 
     const events = validateReleased(h.session)
     const messages = messagesOf(events)
-    assert.equal(messages.length, 2)
-    assert.deepEqual(messages[0]!.usage, {
-      inputTokens: 0, outputTokens: 0, totalTokens: 0,
-      cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
-    })
-    // The accounting-only message carries no usage: the turn stays truly unknown.
-    assert.equal(messages[1]!.usage, undefined)
+    assert.equal(messages.length, 1, 'no empty step when usage is unknown')
+    assert.equal(messages[0]!.usage, undefined)
     assert.equal(exactUsage(h.session), undefined)
   })
 })
@@ -144,11 +139,9 @@ describe('ACP multi-round sequencing', () => {
     ])
     const messages = messagesOf(events)
     assert.deepEqual(messages.map((message) => message.usage), [
-      { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
-      { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+      undefined, undefined,
       { inputTokens: 1_200, outputTokens: 350, totalTokens: 2_450, cacheReadTokens: 800, cacheWriteTokens: 100, reasoningTokens: 50 },
     ])
-    assertExactUsage(h.session)
     assert.equal(assistantTranscript(h.session).length, 3)
   })
 
@@ -174,7 +167,7 @@ describe('ACP multi-round sequencing', () => {
       inputTokens: 1_200, outputTokens: 350, totalTokens: 2_450,
       cacheReadTokens: 800, cacheWriteTokens: 100, reasoningTokens: 50,
     })
-    assertExactUsage(h.session)
+    assertResponseTotalsWithUnknownSteps(h.session)
   })
 })
 

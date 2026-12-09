@@ -1,5 +1,5 @@
 import { Fragment, useMemo, type ReactNode } from 'react'
-import type { AgySwarmBoardMessage, AgyWorkbenchSnapshot } from '../../../shared/contracts.js'
+import type { AgySwarmBoardMessage, AgyWorkbenchSnapshot } from '../../../shared/workbench-contracts.js'
 import {
   buildAgentNodes,
   formatMessageTemplate,

@@ -10,7 +10,7 @@ import type {
   AgySwarmMemberSnapshot,
   AgyTranscriptEntry,
   AgyWorkbenchSnapshot,
-} from '../../../shared/contracts.js'
+} from '../../../shared/workbench-contracts.js'
 
 export type WorkbenchStatusTone = 'running' | 'waiting' | 'done' | 'failed' | 'stopped' | 'unknown'
 

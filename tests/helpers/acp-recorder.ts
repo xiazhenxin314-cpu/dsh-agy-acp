@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import type { PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { KNOWN_SESSION_EVENT_TYPES, Session, SessionId, validateSessionLog } from '@deepseek-ai/dsh-session'
-import { createAcpTurnRecorder } from '../../lib/host/driver/driver-stream.js'
+import { createAcpTurnRecorder } from '../../lib/host/journal/journal.js'
 import { artifactOf, loadPinnedFormatValidators, loadPinnedTurnUsage, type TurnTokenUsage } from './pinned-dsh.ts'
 
 export const validators = await loadPinnedFormatValidators()
@@ -229,6 +229,16 @@ export function assertExactUsage(session: Session): void {
     reasoningTokens: 50,
     routes: [{ provider: 'agy-acp', model: 'gemini-3-pro' }],
   })
+}
+
+/** Assistant rows the transcript actually renders (an accounting-only message is invisible). */
+export function assertResponseTotalsWithUnknownSteps(session: Session): void {
+  const usage = messagesOf(session.snapshotEvents()).map(message => message.usage).filter(value => value !== undefined)
+  assert.deepEqual(usage, [{
+    inputTokens: 1200, outputTokens: 350, totalTokens: 2450,
+    cacheReadTokens: 800, cacheWriteTokens: 100, reasoningTokens: 50,
+  }])
+  assert.equal(exactUsage(session), undefined, 'DSH does not call a turn fully metered when some steps are unknown')
 }
 
 /** Assistant rows the transcript actually renders (an accounting-only message is invisible). */

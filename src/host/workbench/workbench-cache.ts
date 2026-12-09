@@ -4,7 +4,7 @@
  *
  * @module host/workbench/workbench-cache
  */
-import type { AgyWorkbenchSnapshot } from '../../shared/contracts.js'
+import type { AgyWorkbenchSnapshot } from '../../shared/workbench-contracts.js'
 import { createRosterMemo, type RosterMemo } from './swarm-fingerprint.js'
 
 export const DEFAULT_MAX_CACHE_ENTRIES = 64

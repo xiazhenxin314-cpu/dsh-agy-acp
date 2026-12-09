@@ -31,6 +31,7 @@ export const API_CONFIG_PATH = `${API_PREFIX}/config`
 export const API_SESSION_OPTIONS_PATH = `${API_PREFIX}/session-options`
 export const API_SESSION_ENGINE_PATH = `${API_PREFIX}/session-engine`
 export const API_COMMANDS_PATH = `${API_PREFIX}/commands`
+export const API_TELEMETRY_PATH = `${API_PREFIX}/telemetry`
 export const API_WORKBENCH_PATH = `${API_PREFIX}/workbench`
 export const API_WORKBENCH_TRANSCRIPT_PATH = `${API_PREFIX}/workbench/transcript`
 export const API_WORKBENCH_ARTIFACT_PATH = `${API_PREFIX}/workbench/artifact`

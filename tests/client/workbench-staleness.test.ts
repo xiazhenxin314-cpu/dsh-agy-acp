@@ -12,7 +12,7 @@ import { Window } from 'happy-dom'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import ts from 'typescript'
-import type { AgyWorkbenchSnapshot } from '../../src/shared/contracts.ts'
+import type { AgyWorkbenchSnapshot } from '../../src/shared/workbench-contracts.ts'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const baseRequire = createRequire(import.meta.url)

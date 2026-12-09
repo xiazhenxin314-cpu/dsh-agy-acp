@@ -123,7 +123,12 @@ export class BridgedAcpPool {
         () => {
           if (entry.link === link) entry.link = undefined
         },
-        { identity: `dsh-bridge:${randomUUID()}` },
+        {
+          identity: `dsh-bridge:${randomUUID()}`,
+          // The child runs under an isolated HOME, so its conversation
+          // database lives there instead of the process default.
+          conversationDataRoot: join(isolatedHome, '.gemini', 'antigravity-cli'),
+        },
       )
 
       let onSpawnReject: ((err: unknown) => void) | undefined

@@ -4,7 +4,9 @@ import { WORKBENCH_MESSAGES_EN, WORKBENCH_MESSAGES_ZH } from './features/workben
 
 export const LOCALE_NS = 'agy-acp'
 
+import { ACTIVITY_EN, ACTIVITY_ZH } from './features/agy-activity/messages.js'
 const baseEn = {
+  ...ACTIVITY_EN,
   'engine.useAgy': 'Use Antigravity for this session',
   'engine.locked': 'Locked to {current} · Start a new {target} session',
   'engine.currentLocked': 'Engine locked to {current}',
@@ -223,6 +225,7 @@ const baseEn = {
 } as const
 
 const baseZh = {
+  ...ACTIVITY_ZH,
   'engine.useAgy': '此会话使用 Antigravity',
   'engine.locked': '已锁定为 {current} · 新建 {target} 会话',
   'engine.currentLocked': '引擎已锁定为 {current}',

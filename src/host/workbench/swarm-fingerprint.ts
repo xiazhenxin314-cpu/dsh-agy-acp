@@ -8,7 +8,7 @@
  */
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AgySubagentItem } from '../../shared/contracts.js'
+import type { AgySubagentItem } from '../../shared/workbench-contracts.js'
 import type { BrainConversationContext } from './brain-path.js'
 
 /** Roster cache key: the members.json stat string of the previous fingerprint. */

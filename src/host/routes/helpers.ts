@@ -7,17 +7,16 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import {
   ACP_SESSION_MODES,
   AGY_PROVIDER_ID,
-  API_PREFIX,
   type AcpSessionMode,
 } from '../../shared/constants.js'
 import type {
   AgyAuthStatus,
   AgyCommandsSnapshot,
   AgyConfigSnapshot,
-  AgyTelemetryProjectionState,
-  AgyWorkbenchSnapshot,
   ModelRouteRef,
 } from '../../shared/contracts.js'
+import type { AgyTelemetryProjectionState } from '../../shared/telemetry-contracts.js'
+import type { AgyWorkbenchSnapshot } from '../../shared/workbench-contracts.js'
 import {
   getAcpCommandsRevision,
   getAcpSessionAvailableModes,
@@ -39,8 +38,6 @@ export const MAX_ACCOUNT_REMARK_LEN = 200
 export const MAX_ENGINE_FIELD_LEN = 200
 /** Longest accepted `sessionId` value. */
 export const MAX_SESSION_ID_LEN = 200
-export const API_TELEMETRY_PATH = `${API_PREFIX}/telemetry`
-
 /** Control characters that never belong in a token, header, or log line. */
 const UNSAFE_TEXT = /[\u0000-\u001f\u007f]/g
 

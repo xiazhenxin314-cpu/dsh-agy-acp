@@ -7,11 +7,13 @@ import { createAuthStore } from './features/settings-panel/auth-store.js'
 import { createProviderController } from './features/dsh-provider/controller.js'
 import { createThemeController } from './features/theme-engine/controller.js'
 import { installMessages } from './messages.js'
-import { registerToolSlot } from './slots/conversation-chat/register.js'
+import { registerConversationChatSlot } from './slots/conversation-chat/register.js'
 import { registerConversationDockSlot } from './slots/conversation-dock/register.js'
 import { registerHeroSlot } from './slots/conversation-hero/register.js'
 import { registerInputSlot } from './slots/conversation-input/register.js'
 import { registerSettingsSlot } from './slots/settings/register.js'
+import { registerSessionPanelSlots } from './slots/session-panel/register.js'
+import { registerToolCardSlots } from './slots/tool-cards/register.js'
 import { registerWorkbenchRightSidebar } from './slots/sidebar-right/register.js'
 import { registerSidebarSlot } from './slots/sidebar-session/register.js'
 import { registerSidebarSessionSlots } from './slots/sidebar-sessions/register.js'
@@ -30,10 +32,12 @@ export function apply(ctx: Context): void {
   registerSidebarSlot(ctx, engine, themes)
   registerSidebarSessionSlots(ctx, engine)
   registerHeroSlot(ctx, engine, themes)
-  registerToolSlot(ctx)
+  registerConversationChatSlot(ctx)
+  registerToolCardSlots(ctx)
   registerInputSlot(ctx, themes, engine, provider)
   registerAgySkills(ctx, engine)
   registerConversationDockSlot(ctx, engine)
   registerWorkbenchRightSidebar(ctx, engine)
+  registerSessionPanelSlots(ctx)
   registerSettingsSlot(ctx, engine, themes, auth, provider)
 }

@@ -6,8 +6,8 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { API_PREFIX } from '../../../shared/constants.js'
-import type { AgyTelemetryProjectionView } from '../../../shared/contracts.js'
+import { API_TELEMETRY_PATH } from '../../../shared/constants.js'
+import type { AgyTelemetryProjectionView } from '../../../shared/telemetry-contracts.js'
 import { pickTelemetry } from './format.js'
 
 const LIVE_POLL_INTERVAL_MS = 1_500
@@ -151,7 +151,7 @@ async function fetchLiveTelemetry(sessionId: string): Promise<void> {
   entry.abort = controller
   const task = (async () => {
     try {
-      const response = await fetch(`${API_PREFIX}/telemetry?sessionId=${encodeURIComponent(sessionId)}`, {
+      const response = await fetch(`${API_TELEMETRY_PATH}?sessionId=${encodeURIComponent(sessionId)}`, {
         signal: controller.signal,
         credentials: 'same-origin',
       })

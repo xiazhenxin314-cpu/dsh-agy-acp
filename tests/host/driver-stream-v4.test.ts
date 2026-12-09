@@ -14,11 +14,11 @@ import { pathToFileURL } from 'node:url'
 import type { PromptResponse } from '@agentclientprotocol/sdk'
 import { createAssistantMessage } from '@deepseek-ai/dsh-llm'
 import { KNOWN_SESSION_EVENT_TYPES, Session } from '@deepseek-ai/dsh-session'
-import { createAcpTurnRecorder } from '../../lib/host/driver/driver-stream.js'
-import { isTurnLeftOpen } from '../../lib/host/driver/driver-native-events.js'
-import { planFailedTail } from '../../lib/host/driver/driver-failed-tail.js'
+import { createAcpTurnRecorder } from '../../lib/host/journal/journal.js'
+import { isTurnLeftOpen } from '../../lib/host/journal/append.js'
+import { planFailedTail } from '../../lib/host/journal/append.js'
 import {
-  assertExactUsage, assistantTranscript, endTurn, EXACT_USAGE, exactUsage, harness, kindsOf,
+  assertExactUsage, assertResponseTotalsWithUnknownSteps, assistantTranscript, endTurn, EXACT_USAGE, exactUsage, harness, kindsOf,
   makeSession, messagesOf, prompt, resultsOf, reuse, textUpdate, toolCall, toolStatus,
   validateReleased, validators, type LiveFrame,
 } from '../helpers/acp-recorder.ts'
@@ -36,7 +36,6 @@ const controllerModule = await import(
 }
 
 describe('ACP turn recorder native V4 history', () => {
-  const zero = { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 }
   const exact = { inputTokens: 1_200, outputTokens: 350, totalTokens: 2_450, cacheReadTokens: 800, cacheWriteTokens: 100, reasoningTokens: 50 }
 
   it('keeps one assistant/message per step, closes every call, and opens the next round sequentially', () => {
@@ -70,8 +69,8 @@ describe('ACP turn recorder native V4 history', () => {
       (messages[0]!.message as { content: Array<{ type: string }> }).content.map((block) => block.type),
       ['reasoning', 'text', 'tool-call', 'tool-call'],
     )
-    // The live round accounts zero here; the turn's exact usage lands once, on the final round.
-    assert.deepEqual(messages[0]!.usage, zero)
+    // No local DB row in this fixture: the early round is unknown, not a zero.
+    assert.equal(messages[0]!.usage, undefined)
     assert.deepEqual(messages[1]!.usage, exact)
     assert.equal(
       (messages[1]!.message as { content: Array<{ text?: string }> }).content[0]!.text,
@@ -87,7 +86,7 @@ describe('ACP turn recorder native V4 history', () => {
     assert.equal(results.some((result) => result.message.isError === true), false)
     assert.ok(String(results[0]!.message.content[0].text).includes('file body'))
     assert.deepEqual((events.at(-1)!.data as { reason: unknown }).reason, { kind: 'completed' })
-    assertExactUsage(h.session)
+    assertResponseTotalsWithUnknownSteps(h.session)
   })
 
   it('settles parallel calls across overlapping updates before closing the step', () => {
@@ -115,8 +114,8 @@ describe('ACP turn recorder native V4 history', () => {
       ['tc-b', 'tc-a'],
     )
     assert.equal(results.some((result) => result.message.isError === true), false)
-    assert.deepEqual(messagesOf(events)[0]!.usage, zero)
-    assertExactUsage(h.session)
+    assert.equal(messagesOf(events)[0]!.usage, undefined)
+    assertResponseTotalsWithUnknownSteps(h.session)
   })
 
   it('preserves a queued terminal result when the prompt ends before the previous call settles', () => {
@@ -131,7 +130,7 @@ describe('ACP turn recorder native V4 history', () => {
     const results = resultsOf(validateReleased(h.session))
     assert.deepEqual(results.map(result => result.message.isError), [true, false])
     assert.match(JSON.stringify(results[1]!.message.content), /read contents/)
-    assertExactUsage(h.session)
+    assertResponseTotalsWithUnknownSteps(h.session)
   })
 
   it('gives an already-terminal call its own step, message, tool/call, and result', () => {
@@ -149,11 +148,11 @@ describe('ACP turn recorder native V4 history', () => {
       'step/start:3', 'assistant/message:3', 'step/end:3', 'turn/end',
     ])
     const messages = messagesOf(events)
-    assert.deepEqual(messages[0]!.usage, zero)
-    assert.deepEqual(messages[1]!.usage, zero)
+    assert.equal(messages[0]!.usage, undefined)
+    assert.equal(messages[1]!.usage, undefined)
     assert.deepEqual(messages[2]!.usage, exact)
     assert.deepEqual((messages[2]!.message as { content: unknown[] }).content, [])
-    assertExactUsage(h.session)
+    assertResponseTotalsWithUnknownSteps(h.session)
   })
 
   it('accounts a tool-only final turn once, on an invisible empty-content message', () => {
@@ -171,14 +170,14 @@ describe('ACP turn recorder native V4 history', () => {
       'step/start:2', 'assistant/message:2', 'step/end:2', 'turn/end',
     ])
     const messages = messagesOf(events)
-    assert.deepEqual(messages[0]!.usage, zero)
+    assert.equal(messages[0]!.usage, undefined)
     assert.deepEqual(messages[1]!.usage, exact)
     assert.deepEqual((messages[1]!.message as { content: unknown[] }).content, [])
     // The accounting-only message derives to no transcript row: no duplicate bubble.
     const transcript = assistantTranscript(h.session)
     assert.equal(transcript.length, 1)
     assert.ok(transcript.every((message) => message.content.length > 0))
-    assertExactUsage(h.session)
+    assertResponseTotalsWithUnknownSteps(h.session)
   })
 })
 
@@ -222,7 +221,7 @@ describe('ACP turn cancellation and failure tails', () => {
     assert.equal(results[0]!.error?.code, 'ACP_TOOL_ABORTED')
     assert.deepEqual(kindsOf(events), [
       'turn/start', 'step/start:1', 'user/message', 'assistant/message:1',
-      'tool/call:1', 'tool/result:1', 'step/end:1', 'step/start:2', 'step/end:2', 'turn/end',
+      'tool/call:1', 'tool/result:1', 'step/end:1', 'turn/end',
     ])
     assert.equal(exactUsage(h.session), undefined)
   })

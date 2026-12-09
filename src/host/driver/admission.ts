@@ -41,7 +41,7 @@ import {
   type UserMessage,
 } from '@deepseek-ai/dsh-llm'
 import { RemoteError, principalOf, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
-import { isTurnLeftOpen } from './driver-native-events.js'
+import { isTurnLeftOpen } from '../journal/append.js'
 
 /** The one refusal a Session whose earlier ACP turn was left open receives. */
 const TURN_LEFT_OPEN = 'The previous Antigravity turn ended without a durable turn/end. This session cannot run more Antigravity turns until it is reloaded.'

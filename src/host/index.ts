@@ -2,11 +2,23 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import type { AgyPersistedModelSelection, AgyTelemetryProjectionState } from '../shared/contracts.js'
+import type { AgyPersistedModelSelection } from '../shared/contracts.js'
+import type { AgyTelemetryProjectionState } from '../shared/telemetry-contracts.js'
 import { closeAllActiveAcpLinks } from './acp/agent-link.js'
 import { AgyAuthManager } from './acp/auth-manager.js'
 import { AgyProcessPool } from './acp/process-pool.js'
 import { AcpSessionStore } from './acp/session-store.js'
+import {
+  installAcpCompactionInterceptor,
+  type AcpCompactionConversation,
+} from './adapter/acp-compaction.js'
+import {
+  createAgyCompactionTrigger,
+  type AgyCompactionBinding,
+  type AgyCompactionTrigger,
+} from './adapter/compaction-trigger.js'
+import { readAgyCompactionBaseline, type AgyCompactionBaseline } from './acp/conversation-db.js'
+import type { AcpAgentLink } from './acp/agent-link.js'
 import {
   getSessionDesiredAcpMode,
   installAcpCommandBridge,
@@ -165,6 +177,9 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
     try { return stateWithTurn(ctx, sessionStore, agent).turnStarted } catch { return true }
   }
 
+  // The driver reports settlement/occupancy into these hooks; the trigger is created
+  // immediately afterwards, so every hook tolerates the (brief) absence of one.
+  let compactionTrigger: AgyCompactionTrigger | undefined
   const driver = new AcpAgentDriver({
     ctx,
     pool,
@@ -179,7 +194,110 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
         throw new Error('This session is not eligible for a standalone ACP turn.')
       }
     },
+    compaction: {
+      noteTurnStarted: (agent, binding) => { compactionTrigger?.noteTurnStarted(agent, binding) },
+      observeOccupancy: (sessionId, usage) => { compactionTrigger?.observeOccupancy(sessionId, usage) },
+      noteTurnSettled: async (agent) => { compactionTrigger?.noteTurnSettled(agent) },
+      forget: (sessionId) => { compactionTrigger?.forget(sessionId) },
+    },
   })
+  /** One AGY conversation acquired for DSH's own compaction request. */
+  const conversationFor = (agent: Agent, link: AcpAgentLink, acpSessionId: string): AcpCompactionConversation => {
+    const dataRoot = link.conversationDataRoot
+    const readBaseline = (): AgyCompactionBaseline => (dataRoot === undefined
+      ? readAgyCompactionBaseline(acpSessionId)
+      : readAgyCompactionBaseline(acpSessionId, { dataRoot }))
+    return {
+      acpSessionId,
+      // Cancellation is ours: the ACP request is never aborted locally, so AGY's
+      // own response (or a retirement) decides when the conversation is free.
+      prompt: (blocks) => link.prompt(acpSessionId, [...blocks]),
+      cancel: () => link.cancel(acpSessionId),
+      registerSession: (callbacks) => link.registerSession(acpSessionId, callbacks),
+      readCompactionBaseline: readBaseline,
+      retire: () => driver.retireCompactionBinding(agent, acpSessionId),
+      // The conversation belongs to the user's session: compaction never closes it.
+      release: () => {},
+    }
+  }
+
+  const nativeLinkIdentity = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+  /**
+   * No live binding: only the saved conversation on a native AGY link may be
+   * loaded. A new ACP session is never created here, and a bridged (isolated
+   * HOME) conversation whose link is gone is refused instead of being replaced
+   * by an empty one.
+   */
+  const loadSavedConversation = async (agent: Agent, signal: AbortSignal): Promise<AcpCompactionConversation> => {
+    const saved = sessionStore.get(agent.id)
+    if (saved === undefined) {
+      throw new Error('dsh-agy-acp: this session has no AGY conversation yet; run one AGY turn before compacting.')
+    }
+    if (saved.lastSurfaceReplaceGeneration !== agent.session.surface.replaceGeneration) {
+      throw new Error('dsh-agy-acp: the saved AGY conversation was superseded by a newer one; run one AGY turn before compacting.')
+    }
+    const link = pool.currentLink() ?? await pool.ensureLink(signal)
+    if (link.closed) {
+      throw new Error('dsh-agy-acp: the AGY connection closed before the saved conversation could be loaded; retry.')
+    }
+    if (link.supportsLoadSession !== true) {
+      throw new Error('dsh-agy-acp: this AGY build cannot load the saved conversation (session/load unsupported); run one AGY turn before compacting.')
+    }
+    const identity = saved.linkIdentity
+    if (identity === undefined || !nativeLinkIdentity.test(identity) || !nativeLinkIdentity.test(link.identity)) {
+      throw new Error('dsh-agy-acp: the saved AGY conversation belongs to a bridged or earlier AGY link that is no longer live; run one AGY turn before compacting.')
+    }
+    await link.loadSession(saved.acpSessionId, saved.cwd, { signal })
+    return conversationFor(agent, link, saved.acpSessionId)
+  }
+
+  const resolveCompactionConversation = async (
+    agent: Agent,
+    signal: AbortSignal,
+  ): Promise<AcpCompactionConversation> => {
+    // Throws a classified busy error while any turn, parked wait or retirement owns
+    // the conversation; only a cleanly settled session may be compacted.
+    const binding = driver.compactionBinding(agent)
+    if (binding !== undefined) return conversationFor(agent, binding.link, binding.acpSessionId)
+    return loadSavedConversation(agent, signal)
+  }
+
+  const compaction = getOptionalService<{
+    compactNow(agent: Agent, signal: AbortSignal): Promise<unknown>
+  }>(ctx, 'compaction')
+  const getAgentById = (sessionId: string): Agent | undefined => {
+    const agentsSvc = getOptionalService<{ get?(id: unknown): Agent | undefined }>(ctx, 'agents')
+    return agentsSvc?.get?.(sessionId)
+  }
+  const isCompactionAgySession = (sessionId: string): boolean => {
+    try { return driver.isAgySession(getAgentById(sessionId)) } catch { return false }
+  }
+  const readCompactionStepIndex = (
+    agent: Agent,
+    binding: AgyCompactionBinding | undefined,
+  ): number | undefined => {
+    const acpSessionId = binding?.acpSessionId ?? sessionStore.get(agent.id)?.acpSessionId
+    if (acpSessionId === undefined) return undefined
+    const dataRoot = binding?.link.conversationDataRoot
+    const baseline = dataRoot === undefined
+      ? readAgyCompactionBaseline(acpSessionId)
+      : readAgyCompactionBaseline(acpSessionId, { dataRoot })
+    // An absent database cannot hide an older step, so zero is truthful; an
+    // unreadable one is unknown and must never be compared as zero.
+    if (baseline.kind === 'known') return baseline.index
+    return baseline.kind === 'absent' ? 0 : undefined
+  }
+  compactionTrigger = compaction === undefined
+    ? undefined
+    : createAgyCompactionTrigger({
+      isAgySession: isCompactionAgySession,
+      readCompactionStepIndex,
+      compactNow: (agent, signal) => compaction.compactNow(agent, signal),
+      logger: ctx.logger,
+    })
+  ctx.effect(() => () => compactionTrigger?.dispose(), 'dsh-agy-acp: automatic AGY compaction trigger')
+
   for (const agent of ctx.agents.list()) driver.watchAgent(agent)
   ctx.on('agent/created', async ({ agent }) => {
     driver.watchAgent(agent)
@@ -235,6 +353,18 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
   }
   }
 
+  injectOptional('llm', (scopedCtx) => {
+    scopedCtx.effect(
+      () => installAcpCompactionInterceptor({
+        ctx: scopedCtx,
+        isAgySession: isCompactionAgySession,
+        getAgent: getAgentById,
+        resolveConversation: resolveCompactionConversation,
+        logger: ctx.logger,
+      }),
+      'dsh-agy-acp: AGY self-compaction llm/stream interceptor',
+    )
+  })
   injectOptional('agentDefaultModel', (scopedCtx) => {
     const defaultModelSvc = getOptionalService<{
       currentSelection(): { provider: string; model: string; reasoningEffort?: unknown }

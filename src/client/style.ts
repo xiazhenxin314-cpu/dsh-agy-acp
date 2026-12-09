@@ -4,11 +4,14 @@
  * @module client/style
  */
 import { PLUGIN_ID } from '../shared/constants.js'
+import { AGY_ACTIVITY_CSS } from './features/agy-activity/styles.js'
+import { AGY_TOOLS_CSS } from './features/agy-tools/styles.js'
 import { engineCss } from './features/engine-toggle/styles.js'
 import { heroCordisCss } from './features/hero-cordis/styles.js'
 import { modelSelectorCss } from './features/model-selector/styles.js'
 import { settingsPanelCss } from './features/settings-panel/styles.js'
 import { sidebarSessionsCss } from './features/sidebar-sessions/styles.js'
+import { AGY_SUBAGENTS_CSS } from './features/session-panel/styles.js'
 import { telemetryCss } from './features/telemetry/styles.js'
 import { composerCss } from './features/theme-engine/composer-css.js'
 import { glyphCss } from './features/theme-engine/glyph-css.js'
@@ -34,6 +37,9 @@ export function mountClientStyles() {
     modelSelectorCss,
     settingsPanelCss,
     telemetryCss,
+    AGY_SUBAGENTS_CSS,
+    AGY_TOOLS_CSS,
+    AGY_ACTIVITY_CSS,
     WORKBENCH_STYLES,
   ].join('\n')
   document.head.append(style)

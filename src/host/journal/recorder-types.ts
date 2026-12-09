@@ -16,6 +16,8 @@ import type { EpochHeader, RequestHeaderReason, TurnEndCancelCause } from '@deep
 import type { MergedAcpToolState } from '../acp/tool-mapper.js'
 import type { AgyBrainReader } from '../workbench/brain-reader.js'
 import type { AdvertisedToolCall } from './stream-attempt.js'
+import type { StepUsageCursor } from './step-usage.js'
+import type { YieldObservation } from './yield-policy.js'
 
 /**
  * The driver-side Swarm reader dependency: the attached reader itself, or a getter
@@ -46,6 +48,10 @@ export interface AcpTurnRecorderOptions {
   readonly brainReader?: AgyBrainReader | undefined
   /** Resolves the ACP session id once the link opened it (brain-owned subagent tracking). */
   readonly getAcpSessionId?: (() => string | undefined) | undefined
+  /** Coalesce window (ms) before flushing non-terminal tool_call batches so tool/call timestamps reflect tool start. Default 25ms (0 disables). */
+  readonly toolCallFlushMs?: number | undefined
+  readonly getStepUsage?: () => StepUsageCursor | undefined
+  readonly onFailure?: (error: unknown) => void
 }
 
 /** Optional context for completeTurn: caller abort state and prompt dispatch time. */
@@ -70,6 +76,11 @@ export interface AcpTurnRecorder {
   completeTurn(response: PromptResponse, completion?: AcpTurnCompletion): void
   /** Close the turn after `prompt()` rejected; the caller still rethrows the original error. */
   failTurn(error: unknown, completion?: { readonly aborted?: boolean; readonly cancelCause?: TurnEndCancelCause }): void
+  /** Facts about the current wait; the scheduler alone decides the idle deadline. */
+  yieldObservation?(): YieldObservation
+  canSoftYield?(): boolean
+  /** Soft-close this turn (completed, unmetered) so the UI goes idle while ACP waits for background work. */
+  softYieldTurn?(): boolean
 }
 
 /** One declared ACP call and exactly how much of it reached the log. */

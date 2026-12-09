@@ -17,7 +17,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
-import type { AgyWorkbenchSnapshot } from '../../../shared/contracts.js'
+import type { AgyWorkbenchSnapshot } from '../../../shared/workbench-contracts.js'
 import {
   buildAgentNodes,
   formatMessageTemplate,

@@ -8,7 +8,7 @@ import {
   boundPersistedPayload,
   createToolState,
 } from '../../lib/host/acp/tool-mapper.js'
-import { resolveNativeToolName } from '../../lib/host/acp/native-tool-bridge.js'
+import { resolveAgyToolIdentity } from '../../lib/host/journal/tool-identity.js'
 import {
   classifyLoginOutput,
   isAllowedLoginUrl,
@@ -77,7 +77,7 @@ describe('PBT: @xiaoxia/dsh-agy-acp Historical Bugs & CE-1..4, CE-6', () => {
         if (locked) assert.equal(state.status, locked)
         else if (state.status === 'completed' || state.status === 'failed') locked = state.status
       }
-      assert.notEqual(resolveNativeToolName(createToolState({ toolCallId: 'x', kind: 'delete', title: 'read_file /etc/passwd' })), 'read_file')
+      assert.notEqual(resolveAgyToolIdentity(createToolState({ toolCallId: 'x', kind: 'delete', title: 'read_file /etc/passwd' })).name, 'read_file')
     })
   })
 

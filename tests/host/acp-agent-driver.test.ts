@@ -5,7 +5,7 @@ import { describe, it } from 'node:test'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { buildSessionHeader, Session, SessionId } from '@deepseek-ai/dsh-session'
 import { AcpAgentDriver } from '../../lib/host/driver/acp-agent-driver.js'
-import { isTurnLeftOpen } from '../../lib/host/driver/driver-native-events.js'
+import { isTurnLeftOpen } from '../../lib/host/journal/append.js'
 import { resolveLiveCwd } from '../../lib/host/driver/driver-helpers.js'
 import { inject } from '../../lib/host/index.js'
 
@@ -71,6 +71,16 @@ function makePool(
   options: { identity?: string; loadSession?: boolean } = {},
 ) {
   const calls = { newSession: 0, prompt: 0, cancel: [] as string[], load: '' }
+  const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: unknown) => void }>()
+  /** First settlement wins: the peer's cancel answer races a producer result. */
+  const settle = (id: string, kind: 'resolve' | 'reject', value: unknown): boolean => {
+    const entry = pending.get(id)
+    if (entry === undefined) return false
+    pending.delete(id)
+    if (kind === 'resolve') entry.resolve(value)
+    else entry.reject(value)
+    return true
+  }
   const link = {
     identity: options.identity ?? 'link-test',
     supportsLoadSession: options.loadSession === true,
@@ -82,15 +92,27 @@ function makePool(
       calls.newSession += 1
       return { sessionId: 'acp-1' }
     },
-    prompt: async (id: string, _blocks: unknown, signal?: AbortSignal) => {
+    prompt: (id: string, _blocks: unknown, signal?: AbortSignal) => {
       calls.prompt += 1
-      if (onPrompt) return onPrompt(signal as AbortSignal, id)
-      return idleTurn()
+      return new Promise<unknown>((resolve, reject) => {
+        pending.set(id, { resolve, reject })
+        if (onPrompt) {
+          void Promise.resolve(onPrompt(signal as AbortSignal, id)).then(
+            (value) => { settle(id, 'resolve', value) },
+            (error: unknown) => { settle(id, 'reject', error) },
+          )
+        } else {
+          settle(id, 'resolve', idleTurn())
+        }
+      })
     },
     cancel: async (id: string) => {
       calls.cancel.push(id)
+      // A real AGY answers `session/cancel` by settling the in-flight prompt.
+      // The fixture never fakes that settlement through the SDK abort signal.
+      settle(id, 'resolve', { stopReason: 'cancelled' })
     },
-    registerSession: () => () => {},
+    registerSession: (_id: string, _callbacks?: unknown) => () => {},
   }
   return { pool: { ensureLink: async () => link }, calls }
 }
@@ -153,9 +175,8 @@ describe('Standalone AcpAgentDriver (v3) architectural and lifecycle invariants'
   })
   it('admits one turn, reports it active, cancels into an aborted turn/end, then releases and disposes', async () => {
     const ctx = makeCtx({ agents: { turnBoundaryOf: () => ({ lastTurn: 0 }) } })
-    const pending = makePool((signal) => new Promise((_, reject) => {
-      signal.addEventListener('abort', () => reject(new Error('aborted by cancellation')), { once: true })
-    }))
+    // The prompt stays open until the wire cancel notification settles it.
+    const pending = makePool(() => new Promise(() => {}))
     const store = makeStore({ family: AGY, turnStarted: true, model: 'gemini-4-hydrogen-high' })
     const { driver } = makeDriver({ ctx, pool: pending.pool, store })
     const { agent } = makeAgent({ id: 'driver-sess-cancel' })
@@ -192,9 +213,7 @@ describe('Standalone AcpAgentDriver (v3) architectural and lifecycle invariants'
 
   it('dispose aborts a live turn, releases its MCP tenant, and refuses later admissions', async () => {
     const ctx = makeCtx({ agents: { turnBoundaryOf: () => ({ lastTurn: 0 }) } })
-    const pending = makePool((signal) => new Promise((_, reject) => {
-      signal.addEventListener('abort', () => reject(new Error('disposed')), { once: true })
-    }))
+    const pending = makePool(() => new Promise(() => {}))
     const released: string[] = []
     const { driver } = makeDriver({
       ctx,
@@ -277,9 +296,10 @@ describe('Standalone AcpAgentDriver (v3) architectural and lifecycle invariants'
         new AbortController().signal,
       )
       assert.deepEqual(receipt, { accepted: true })
-      await waitFor(() => store.writes() === 1)
+      await waitFor(() => driver.isActive(agent) === false)
       // A reused session still holds what its last settled turn committed, so the
-      // cancelled turn must not roll that count back.
+      // cancelled turn must not roll that count back — and nothing needs rewriting.
+      assert.equal(store.writes(), 0, 'the unchanged mapping is not rewritten for a cancel')
       const saved = store.records.get('driver-sess-reused')
       assert.equal(pool.calls.load, 'acp-old')
       assert.equal(saved.acpSessionId, 'acp-old')
@@ -340,16 +360,18 @@ describe('Standalone AcpAgentDriver (v3) architectural and lifecycle invariants'
     const ctx = makeCtx({ agents: { turnBoundaryOf: () => ({ lastTurn: 0 }) } })
     const store = makeStore({ family: AGY, turnStarted: true, model: 'gemini-4-hydrogen-high' })
     let releasePrompt!: () => void
+    let releaseCancelled!: () => void
     const link = {
       identity: 'link-dispose-cancel',
       supportsLoadSession: false,
       newSession: async () => ({ sessionId: 'acp-disp-1' }),
       registerSession: () => () => {},
-      prompt: async (_id: string, _blocks: unknown, sig?: AbortSignal) => new Promise((resolve) => {
-        sig?.addEventListener('abort', () => resolve({ stopReason: 'cancelled' as const }), { once: true })
+      prompt: () => new Promise((resolve) => {
+        releaseCancelled = () => resolve({ stopReason: 'cancelled' as const })
         releasePrompt = () => resolve({ stopReason: 'end_turn' as const })
       }),
-      cancel: async () => {},
+      // The peer's answer to the cancel notification, not a local SDK abort.
+      cancel: async () => { releaseCancelled() },
     }
     const { driver } = makeDriver({ ctx, pool: { ensureLink: async () => link }, store })
     const { agent } = makeAgent({ id: 'driver-sess-dispose-cancel', cwd: '/repo' })

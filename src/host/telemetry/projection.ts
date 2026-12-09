@@ -12,7 +12,7 @@ import type {
   AgyTelemetryProjectionState,
   AgyTelemetryProjectionView,
   AgyTurnTelemetry,
-} from '../../shared/contracts.js'
+} from '../../shared/telemetry-contracts.js'
 import { getOptionalService } from '../service-lookup.js'
 
 export const AGY_TELEMETRY_TURN_RECORD_TYPE = 'plugin:agy-acp/telemetry-turn' as const

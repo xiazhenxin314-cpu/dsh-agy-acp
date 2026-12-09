@@ -21,8 +21,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { TurnEndCancelCause, TurnEndReason } from '@deepseek-ai/dsh-session'
 import { parsePromptResponseUsage } from '../acp/turn-helpers.js'
-import { recordAcpTurnTelemetry, turnUsageFromParsed } from './driver-native-events.js'
-import type { AcpTurnCompletion } from './driver-recorder-types.js'
+import { recordAcpTurnTelemetry, turnUsageFromParsed } from './output.js'
+import type { AcpTurnCompletion } from './recorder-types.js'
 
 const ACP_TOOL_FAILED = 'ACP_TOOL_FAILED'
 const ACP_TOOL_ABORTED = 'ACP_TOOL_ABORTED'
@@ -76,6 +76,7 @@ export interface AcpTurnTailOps {
   readonly settleUnsettled: (failure: AcpToolFailure) => void
   readonly closeStep: () => void
   readonly markEnded: () => void
+  readonly resolveTurnUsage?: (parsed: ReturnType<typeof parsePromptResponseUsage>) => TokenUsage | undefined
 }
 
 /** The two terminal entry points the recorder exposes. */
@@ -101,20 +102,20 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
    * a second message inside the existing step — is what the pinned V4 shape forbids.
    * @param turnUsage - the turn's authoritative usage, or undefined when unknown.
    * @param failure - settlement used for calls that never reported a result.
-   * @param mode - whether this is an interrupted prefix and whether the turn is complete.
+   * @param interrupted - whether this is an interrupted prefix.
    */
   const closeTail = (
     turnUsage: TokenUsage | undefined,
     failure: AcpToolFailure,
-    mode: { readonly interrupted: boolean; readonly totals: boolean },
+    interrupted: boolean,
   ): void => {
     ops.beginFinish()
     let accounted = false
     // A cancelled round never advertises calls it had not dispatched yet.
-    if (mode.interrupted) ops.dropPendingCalls()
+    if (interrupted) ops.dropPendingCalls()
     // The step whose message is still open owns the turn's one accounting.
     if (ops.isStepOpen() && ops.hasOpenAttempt()) {
-      if (mode.interrupted) {
+      if (interrupted) {
         if (ops.interruptedPrefixLength() > 0 || turnUsage !== undefined) {
           ops.commitAttemptMessage(turnUsage, true)
           accounted = true
@@ -135,21 +136,19 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
     ops.settleUnsettled(failure)
     if (ops.isStepOpen()) ops.closeStep()
     // Content that arrived after its step's message committed is the final visible round.
-    if (ops.bufferedCount() > 0 || (!mode.interrupted && ops.pendingCount() > 0)) {
+    if (ops.bufferedCount() > 0 || (!interrupted && ops.pendingCount() > 0)) {
       ops.openNextStep()
       ops.pushBuffered()
-      if (mode.interrupted) ops.commitAttemptMessage(turnUsage, true)
+      if (interrupted) ops.commitAttemptMessage(turnUsage, true)
       else if (ops.pendingCount() > 0) ops.commitBatch(turnUsage)
       else ops.commitAttemptMessage(turnUsage, false)
       accounted = true
       ops.settleUnsettled(failure)
       ops.closeStep()
     }
-    if (!accounted && (mode.totals || turnUsage !== undefined || ops.modelSteps() > 0)) {
+    if (!accounted && turnUsage !== undefined && (turnUsage.totalTokens ?? 0) > 0) {
       ops.openNextStep()
-      // With no authoritative usage on an interrupted turn, an unsettled meter
-      // step suppresses the footer instead of displaying the live placeholders as zero.
-      if (mode.totals || turnUsage !== undefined) ops.commitAttemptMessage(turnUsage, mode.interrupted)
+      ops.commitAttemptMessage(turnUsage, interrupted)
       ops.closeStep()
     }
   }
@@ -157,12 +156,11 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
   const finishTurn = (
     reason: TurnEndReason,
     turnUsage: TokenUsage | undefined,
-    totals: boolean,
     failure?: AcpToolFailure,
   ): void => {
     if (ops.appendFailed()) ops.abandonFailedTail()
     try {
-      closeTail(turnUsage, failure ?? unreported, { interrupted: false, totals })
+      closeTail(turnUsage, failure ?? unreported, false)
       ops.appendEvent('turn/end', { turn: ops.turn, reason })
     } catch {
       ops.abandonFailedTail()
@@ -176,7 +174,7 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
       closeTail(turnUsage, {
         code: ACP_TOOL_ABORTED,
         reason: 'The AGY turn was cancelled before this tool call reported a result.',
-      }, { interrupted: true, totals: false })
+      }, true)
       ops.appendEvent('turn/end', { turn: ops.turn, reason: { kind: 'aborted', reason: cancelCause ?? { kind: 'user' } } })
     } catch {
       ops.abandonFailedTail()
@@ -190,7 +188,7 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
     // finish path must still reach that path's explicit-error tail.
     const stopReason = response.stopReason
     const parsedUsage = parsePromptResponseUsage(response)
-    const turnUsage = parsedUsage === undefined ? undefined : turnUsageFromParsed(parsedUsage)
+    const turnUsage = ops.resolveTurnUsage ? ops.resolveTurnUsage(parsedUsage) : (parsedUsage === undefined ? undefined : turnUsageFromParsed(parsedUsage))
     if (parsedUsage !== undefined) {
       recordAcpTurnTelemetry({
         ctx: ops.ctx,
@@ -211,7 +209,7 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
       return
     }
     if (stopReason === 'max_tokens') {
-      finishTurn({ kind: 'max-tokens' }, turnUsage, true)
+      finishTurn({ kind: 'max-tokens' }, turnUsage)
       return
     }
     if (stopReason === 'end_turn') {
@@ -233,7 +231,7 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
         ops.markEnded()
         return
       }
-      finishTurn({ kind: 'completed' }, turnUsage, true)
+      finishTurn({ kind: 'completed' }, turnUsage)
       return
     }
     const reason = typeof stopReason === 'string' && stopReason.length > 0 ? stopReason : 'unknown'
@@ -242,7 +240,7 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
       code: `ACP_${reason.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`,
     }
     ops.emitAgentError(failure)
-    finishTurn({ kind: 'error', error: failure }, turnUsage, false, { code: failure.code, reason: failure.message })
+    finishTurn({ kind: 'error', error: failure }, turnUsage, { code: failure.code, reason: failure.message })
   }
 
   const failTurn = (error: unknown, completion?: { readonly aborted?: boolean; readonly cancelCause?: TurnEndCancelCause }): void => {
@@ -257,17 +255,12 @@ export function createAcpTurnTail(ops: AcpTurnTailOps): AcpTurnTail {
     try {
       // Native error semantics: the partial round stays a log-only attempt, never a
       // visible message, and no accounting message is synthesized for a failed turn.
-      const hadOpenAttempt = ops.hasOpenAttempt()
       ops.settleLogOnlyAttempt()
       ops.settleUnsettled({
         code: ACP_TOOL_FAILED,
         reason: 'The AGY turn failed before this tool call reported a result.',
       })
       ops.closeStep()
-      if (!hadOpenAttempt && ops.modelSteps() > 0) {
-        ops.openNextStep()
-        ops.closeStep()
-      }
       ops.appendEvent('turn/end', {
         turn: ops.turn,
         reason: {

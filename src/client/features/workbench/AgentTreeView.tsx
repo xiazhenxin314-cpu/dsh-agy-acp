@@ -9,7 +9,7 @@
  */
 
 import { useMemo, useState } from 'react'
-import type { AgyWorkbenchSnapshot } from '../../../shared/contracts.js'
+import type { AgyWorkbenchSnapshot } from '../../../shared/workbench-contracts.js'
 import {
   buildAgentNodes,
   formatMessageTemplate,

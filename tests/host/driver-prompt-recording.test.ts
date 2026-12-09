@@ -179,19 +179,19 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
 
         const userEvents = turn1Events.filter((e) => e.type === 'user/message')
         const kinds = userEvents.map((e) => (e.data as any).source?.kind)
-        assert.deepEqual(kinds, ['user', 'agent-instructions', 'runtime-context', 'time-context'])
+        assert.deepEqual(kinds, ['agent-instructions', 'runtime-context', 'time-context', 'user'])
 
         // Verify exact <system-reminder> contents in Trajectory log
-        const wsText = (userEvents[1]!.data as any).content[0].text
+        const wsText = (userEvents[0]!.data as any).content[0].text
         assert.match(wsText, /<system-reminder>/)
         assert.match(wsText, /Always keep responses concise/)
 
-        const rtText = (userEvents[2]!.data as any).content[0].text
+        const rtText = (userEvents[1]!.data as any).content[0].text
         assert.match(rtText, /<system-reminder>/)
         assert.match(rtText, /Active deployment target: staging\./)
         assert.equal(rtText.includes('Current DSH file policy'), false)
 
-        const timeText = (userEvents[3]!.data as any).content[0].text
+        const timeText = (userEvents[2]!.data as any).content[0].text
         assert.match(timeText, /<system-reminder>/)
         assert.match(timeText, /Time sampled while preparing turn 1, step 1:.*\[Asia\/Shanghai\]/)
         assert.match(timeText, /Browser time zone for this turn: Asia\/Shanghai\./)
@@ -217,7 +217,7 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
         assert.equal(turn2Events.filter((e) => e.type === 'request/header').length, 1, 'unchanged request/header is not duplicated on Turn 2')
         assert.deepEqual(
           turn2Events.filter((e) => e.type === 'user/message').map((e) => (e.data as any).source?.kind),
-          ['user', 'agent-instructions', 'runtime-context', 'time-context', 'user'],
+          ['agent-instructions', 'runtime-context', 'time-context', 'user', 'user'],
         )
         assert.deepEqual(capturedPrompts[1], [{ type: 'text', text: 'Follow-up Turn 2' }])
 
@@ -316,7 +316,7 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
       const userKinds = session.snapshotEvents()
         .filter((e) => e.type === 'user/message')
         .map((e) => (e.data as any).source?.kind)
-      assert.deepEqual(userKinds, ['user', 'time-context'])
+      assert.deepEqual(userKinds, ['time-context', 'user'])
       assert.equal(capturedPrompts[0]?.some((b) => b.text?.includes('Should not be forwarded')), false)
       assert.equal(capturedPrompts[0]?.some((b) => b.text?.includes('Time sampled while preparing turn 1, step 1:')), true)
     } finally {

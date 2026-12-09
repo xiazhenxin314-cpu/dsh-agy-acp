@@ -2,11 +2,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  buildNativePresentationMeta,
-  buildNativeToolArgs,
-  resolveNativeToolName,
+  buildAgyToolMeta,
+  resolveAgyToolIdentity,
   unwrapMcpToolName,
-} from '../../lib/host/acp/native-tool-bridge.js'
+} from '../../lib/host/journal/tool-identity.js'
 import { buildPresentationMeta, createToolState } from '../../lib/host/acp/tool-mapper.js'
 import {
   createAgyFileMentionsResolver,
@@ -24,37 +23,41 @@ describe('Native tool display parity & transparent MCP unwrapping', () => {
     assert.equal(unwrapMcpToolName('mcp_dsh_unknown_tool'), undefined)
   })
 
-  it('maps ACP read/edit/write/bash/search/fetch calls to native DSH tool names, args, and meta', () => {
+  it('maps the measured write/edit/command calls to native names, args, and meta', () => {
     const readState = createToolState({
       toolCallId: 'tc-read-1',
+      name: 'read_file',
       title: 'Read src/app.ts',
       kind: 'read',
       status: 'completed',
       locations: [{ path: '/workspace/src/app.ts', line: 10 }],
-      rawInput: { AbsolutePath: '/workspace/src/app.ts', StartLine: 10, limit: 50 },
+      rawInput: { Path: '/workspace/src/app.ts' },
       content: [{ type: 'content', content: { type: 'text', text: 'const x = 1' } }],
     })
-    const readName = resolveNativeToolName(readState)
-    assert.equal(readName, 'read')
-    assert.deepEqual(buildNativeToolArgs(readName, readState), {
-      file_path: '/workspace/src/app.ts',
-      offset: 10,
-      limit: 50,
-    })
-    const readMeta = buildNativePresentationMeta(readName, readState, buildPresentationMeta(readState))
+    const readName = resolveAgyToolIdentity(readState).name
+    assert.equal(readName, 'read_file')
+    assert.deepEqual(resolveAgyToolIdentity(readState).args, { Path: '/workspace/src/app.ts' })
+    const readMeta = buildAgyToolMeta(readState, buildPresentationMeta(readState))
     assert.equal(readMeta.path, '/workspace/src/app.ts')
+    assert.equal('nativeToolName' in readMeta, false)
 
     const editState = createToolState({
       toolCallId: 'tc-edit-1',
+      name: 'edit_file',
       title: 'Edit src/app.ts',
       kind: 'edit',
       status: 'completed',
-      rawInput: { file_path: '/workspace/src/app.ts', old_string: '1', new_string: '2' },
+      rawInput: { Path: '/workspace/src/app.ts', Target: '1', Replacement: '2' },
       content: [{ type: 'diff', path: '/workspace/src/app.ts', oldText: 'const x = 1', newText: 'const x = 2' }],
     })
-    const editName = resolveNativeToolName(editState)
+    const editName = resolveAgyToolIdentity(editState).name
     assert.equal(editName, 'edit')
-    const editMeta = buildNativePresentationMeta(editName, editState, buildPresentationMeta(editState))
+    assert.deepEqual(resolveAgyToolIdentity(editState).args, {
+      file_path: '/workspace/src/app.ts',
+      old_string: '1',
+      new_string: '2',
+    })
+    const editMeta = buildAgyToolMeta(editState, buildPresentationMeta(editState))
     assert.equal(editMeta.path, '/workspace/src/app.ts')
     assert.deepEqual(editMeta.diffs, [
       { path: '/workspace/src/app.ts', oldText: 'const x = 1', newText: 'const x = 2' },
@@ -62,23 +65,20 @@ describe('Native tool display parity & transparent MCP unwrapping', () => {
 
     const bashState = createToolState({
       toolCallId: 'tc-bash-1',
+      name: 'run_command',
       title: '$ pnpm test',
       kind: 'execute',
       status: 'completed',
-      rawInput: { command: 'pnpm test', cwd: '/workspace' },
-      rawOutput: { exitCode: 0 },
+      rawInput: { CommandLine: 'pnpm test', WaitMsBeforeAsync: 0 },
+      rawOutput: { output: 'green', exit_code: 0 },
     })
-    assert.equal(resolveNativeToolName(bashState), 'bash')
-    assert.deepEqual(buildNativeToolArgs('bash', bashState), {
-      command: 'pnpm test',
-      workdir: '/workspace',
-    })
-    const bashMeta = buildNativePresentationMeta('bash', bashState, buildPresentationMeta(bashState))
-    assert.equal(bashMeta.cwd, '/workspace')
+    assert.equal(resolveAgyToolIdentity(bashState).name, 'bash')
+    assert.deepEqual(resolveAgyToolIdentity(bashState).args, { command: 'pnpm test' })
+    const bashMeta = buildAgyToolMeta(bashState, buildPresentationMeta(bashState))
     assert.equal(bashMeta.exitCode, 0)
   })
 
-  it('keeps destructive ACP calls generic and withholds a native identity its card cannot honour', () => {
+  it('keeps destructive and unmeasured ACP calls under their own name', () => {
     const moveState = createToolState({
       toolCallId: 'tc-move-1',
       title: 'Move src/a.ts to src/b.ts',
@@ -86,33 +86,34 @@ describe('Native tool display parity & transparent MCP unwrapping', () => {
       status: 'completed',
       rawInput: { path: 'src/a.ts', destination: 'src/b.ts' },
     })
-    assert.equal(resolveNativeToolName(moveState), 'acp_other')
-    assert.equal(resolveNativeToolName(createToolState({
+    assert.equal(resolveAgyToolIdentity(moveState).name, 'acp_other')
+    assert.equal(resolveAgyToolIdentity(createToolState({
       toolCallId: 'tc-del-1',
       title: 'Delete src/a.ts',
       name: 'delete',
       kind: 'other',
       status: 'completed',
-    })), 'acp_other')
+    })).name, 'delete')
 
-    // A `read` card reads structured result fields back; without them the call stays generic.
+    // A `read` card reads structured result fields back; read_file stays generic without them.
     const bareRead = createToolState({
       toolCallId: 'tc-read-2',
+      name: 'read_file',
       title: 'Read src/app.ts',
       kind: 'read',
       status: 'completed',
-      rawInput: { file_path: '/workspace/src/app.ts' },
+      rawInput: { Path: '/workspace/src/app.ts' },
     })
-    const bareMeta = buildNativePresentationMeta('read', bareRead, buildPresentationMeta(bareRead))
+    const bareMeta = buildAgyToolMeta(bareRead, buildPresentationMeta(bareRead))
     assert.equal('nativeToolName' in bareMeta, false)
 
-    // The human title alone cannot claim a native identity either.
-    assert.equal(resolveNativeToolName(createToolState({
+    // The human title alone cannot claim an identity either.
+    assert.equal(resolveAgyToolIdentity(createToolState({
       toolCallId: 'tc-title-1',
       title: 'read /etc/passwd',
       kind: 'other',
       status: 'completed',
-    })), 'acp_other')
+    })).name, 'acp_other')
   })
 })
 

@@ -12,6 +12,7 @@ import {
   API_SESSION_ENGINE_PATH,
   API_SESSION_OPTIONS_PATH,
   API_STATUS_PATH,
+  API_TELEMETRY_PATH,
   API_WORKBENCH_ARTIFACT_PATH,
   API_WORKBENCH_PATH,
   API_WORKBENCH_TRANSCRIPT_PATH,
@@ -37,7 +38,6 @@ import { isThemesPluginEnabled, writeThemesConfig } from '../theme-state.js'
 import { isValidConvId } from '../workbench/brain-reader.js'
 import { handleAgyAuthRoutes } from './auth-routes.js'
 import {
-  API_TELEMETRY_PATH,
   MAX_ACCOUNT_REMARK_LEN,
   buildFallbackCommandsSnapshot,
   emptyWorkbenchSnapshot,

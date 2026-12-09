@@ -1,6 +1,6 @@
 /** Security-hardened Antigravity brain directory reader (`~/.gemini/antigravity/brain/`). */
 import { basename, extname, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path'
-import type { AgyArtifactRef, AgySubagentItem, AgyTranscriptEntry, AgyWorkbenchSnapshot, SessionLookupLike, SwarmToolMetaLike, SwarmToolStateLike } from '../../shared/contracts.js'
+import type { AgyArtifactRef, AgySubagentItem, AgyTranscriptEntry, AgyWorkbenchSnapshot, SessionLookupLike, SwarmToolMetaLike, SwarmToolStateLike } from '../../shared/workbench-contracts.js'
 
 import {
   MAX_ARTIFACT_BYTES,

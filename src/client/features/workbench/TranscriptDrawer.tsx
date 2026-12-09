@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { AgyArtifactRef, AgyTranscriptEntry } from '../../../shared/contracts.js'
+import type { AgyArtifactRef, AgyTranscriptEntry } from '../../../shared/workbench-contracts.js'
 import {
   buildWorkbenchArtifactUrl,
   fetchWorkbenchTranscript,
