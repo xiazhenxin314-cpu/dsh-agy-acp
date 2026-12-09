@@ -314,9 +314,15 @@ export class AcpAgentDriver {
         response: Awaited<ReturnType<typeof link.prompt>>, aborted: boolean, phase?: 'parked',
       ) => {
         if (phase === 'parked') {
-          // The original turn is already closed; report real usage without a new chat row or step.
+          // The original turn is already closed; reconcile ledger without appending an orphan
+          // chat row outside a turn, warn on any unattributed remainder, and record full telemetry.
           const usage = parsePromptResponseUsage(response)
-          stepUsage?.reconcile(usage)
+          const reconciled = stepUsage?.reconcile(usage)
+          if (reconciled?.remainder && (reconciled.remainder.totalTokens ?? 0) > 0) {
+            this.deps.ctx.logger.warn(
+              `dsh-agy-acp: parked prompt settled with ${reconciled.remainder.totalTokens} unattributed remainder tokens after Turn ${turnNumber} closed`,
+            )
+          }
           if (usage) recordAcpTurnTelemetry({
             ctx: this.deps.ctx, agent, dshSessionId: sessionId, turn: turnNumber,
             modelId: targetSelection.modelId, steps: recorder.step, usage,

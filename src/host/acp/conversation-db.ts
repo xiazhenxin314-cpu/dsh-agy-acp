@@ -25,10 +25,15 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 
+/** Default SQLite busy timeout (ms) for short read-only queries against AGY's WAL DB. */
+export const DEFAULT_SQLITE_READ_TIMEOUT_MS = 100
+
 /** The directory that contains `conversations/`; overridable for fixtures. */
 export interface AgyConversationDbOptions {
   /** AGY data root. Defaults to `~/.gemini/antigravity-cli`. */
   readonly dataRoot?: string
+  /** Read-only SQLite busy timeout in milliseconds. Defaults to {@link DEFAULT_SQLITE_READ_TIMEOUT_MS}. */
+  readonly timeoutMs?: number
 }
 
 /** One model call's exact token buckets, as AGY recorded them locally. */
@@ -67,7 +72,21 @@ interface SqliteDatabase {
   prepare(sql: string): SqliteStatement
   close(): void
 }
-type SqliteCtor = new (path: string, options?: { readOnly?: boolean }) => SqliteDatabase
+type SqliteCtor = new (path: string, options?: { readOnly?: boolean; timeout?: number }) => SqliteDatabase
+
+function openReadOnly(Ctor: SqliteCtor, path: string, timeoutMs: number): SqliteDatabase {
+  const timeout = Number.isFinite(timeoutMs) && timeoutMs >= 0
+    ? Math.trunc(timeoutMs)
+    : DEFAULT_SQLITE_READ_TIMEOUT_MS
+  try {
+    return new Ctor(path, { readOnly: true, timeout })
+  } catch (error: unknown) {
+    if (error instanceof TypeError || (error as { code?: unknown } | null)?.code === 'ERR_INVALID_ARG_VALUE') {
+      return new Ctor(path, { readOnly: true })
+    }
+    throw error
+  }
+}
 
 let sqliteCtor: SqliteCtor | null | undefined
 
@@ -128,7 +147,7 @@ function withDatabase<T>(
   if (Ctor === null) return undefined
   let db: SqliteDatabase | undefined
   try {
-    db = new Ctor(path, { readOnly: true })
+    db = openReadOnly(Ctor, path, options?.timeoutMs ?? DEFAULT_SQLITE_READ_TIMEOUT_MS)
     return read(db)
   } catch {
     return undefined
@@ -276,7 +295,7 @@ export function readAgyModelStepBaseline(
   if (Ctor === null) return { kind: 'unknown' }
   let db: SqliteDatabase | undefined
   try {
-    db = new Ctor(state.path, { readOnly: true })
+    db = openReadOnly(Ctor, state.path, options?.timeoutMs ?? DEFAULT_SQLITE_READ_TIMEOUT_MS)
     const row = db.prepare('select max(idx) as last from steps where step_type = 15').get()
     const value = row?.last
     if (value === null || value === undefined) return { kind: 'known', index: 0 }
@@ -363,7 +382,7 @@ export function readAgyCompactionBaseline(
   if (Ctor === null) return { kind: 'unknown' }
   let db: SqliteDatabase | undefined
   try {
-    db = new Ctor(database.path, { readOnly: true })
+    db = openReadOnly(Ctor, database.path, options?.timeoutMs ?? DEFAULT_SQLITE_READ_TIMEOUT_MS)
     const row = db.prepare(
       'select idx, step_payload from steps where step_type = 23 order by idx desc limit 1',
     ).get()

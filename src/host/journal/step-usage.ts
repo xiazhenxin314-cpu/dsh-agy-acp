@@ -29,12 +29,13 @@ import {
   type AgyModelStepRead,
 } from '../acp/conversation-db.js'
 
-/** Why the local per-step source was turned off for this process. */
+/** Why the local per-step source was turned off for a request or shared scope. */
 export type StepUsageDisableReason = 'invalid-step' | 'negative-remainder' | 'inconsistent-total'
 
 /**
- * Mutable switch for the local data source. Share one instance to disable it
- * process-wide; tests create their own so cases stay isolated.
+ * Mutable circuit-breaker switch for the local data source. Each request
+ * defaults to its own isolated instance so one anomalous turn never poisons
+ * other sessions; callers may still pass a shared instance explicitly.
  */
 export interface StepUsageSource {
   disabled: boolean
@@ -45,12 +46,10 @@ export function createStepUsageSource(): StepUsageSource {
   return { disabled: false }
 }
 
-const processSource = createStepUsageSource()
-
 export interface StepUsageOptions {
   /** AGY data root, for fixtures; defaults to `~/.gemini/antigravity-cli`. */
   readonly dataRoot?: string
-  /** Source switch to share; defaults to the process-wide one. */
+  /** Optional source switch to share; defaults to a fresh per-request switch. */
   readonly source?: StepUsageSource
   /** Receives one line when the source is disabled. */
   readonly onWarning?: (message: string) => void
@@ -142,7 +141,7 @@ export function createStepUsageCursor(
   acpSessionId: string,
   options: StepUsageOptions = {},
 ): StepUsageCursor {
-  const source = options.source ?? processSource
+  const source = options.source ?? createStepUsageSource()
   const dbOptions: AgyConversationDbOptions | undefined =
     options.dataRoot === undefined ? undefined : { dataRoot: options.dataRoot }
   let lastIndex = 0

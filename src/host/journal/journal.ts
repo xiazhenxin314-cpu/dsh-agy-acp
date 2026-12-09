@@ -465,7 +465,7 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
     if (!canSoftYield()) return false
     finishing = true
     clearToolFlushTimer()
-    if (attempt?.blocks().length) commitAttemptMessage(undefined, false)
+    if (attempt?.blocks().length) commitAttemptMessage(takeStepUsage(), false)
     else settleLogOnlyAttempt()
     closeStep()
     appendEvent('turn/end', { turn, reason: { kind: 'completed' } })
