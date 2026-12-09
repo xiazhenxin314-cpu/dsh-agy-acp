@@ -396,3 +396,24 @@ export function readAgyCompactionBaseline(
     try { db?.close() } catch { /* best effort */ }
   }
 }
+
+/**
+ * Whether any model call (`step_type = 15`) occurred strictly after `afterIndex`.
+ *
+ * Returns `false` only when the database was read cleanly and no trailing model
+ * step exists; returns `undefined` when the database is absent or unreadable so
+ * callers fail closed instead of assuming full span coverage.
+ */
+export function readAgyHasModelStepAfter(
+  acpSessionId: string,
+  afterIndex: number,
+  options?: AgyConversationDbOptions,
+): boolean | undefined {
+  if (!Number.isSafeInteger(afterIndex) || afterIndex < 0) return undefined
+  return withDatabase<boolean>(acpSessionId, options, (db) => {
+    const row = db.prepare(
+      'select 1 as found from steps where step_type = 15 and idx > ? limit 1',
+    ).get(afterIndex)
+    return row !== undefined
+  })
+}

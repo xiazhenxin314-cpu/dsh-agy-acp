@@ -17,6 +17,7 @@
  */
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { MidTurnCompactionCandidate } from './acp-compaction.js'
 
 /** Share of AGY's context window that triggers DSH compaction at turn end. */
 export const AGY_COMPACTION_OCCUPANCY_RATIO = 0.38
@@ -53,6 +54,8 @@ export interface AgyCompactionTriggerDeps {
   readonly readCompactionStepIndex: (agent: Agent, binding: AgyCompactionBinding | undefined) => number | undefined
   /** The single manual compaction entry DSH's own `/compact` command uses. */
   readonly compactNow: (agent: Agent, signal: AbortSignal) => Promise<unknown>
+  /** Register or clear a one-shot mid-turn adoption candidate around `compactNow`. */
+  readonly setMidTurnCandidate?: (dshSessionId: string, candidate: MidTurnCompactionCandidate | undefined) => void
   readonly logger?: AgyCompactionTriggerLogger
 }
 
@@ -100,12 +103,18 @@ export function shouldTriggerAgyCompaction(input: AgyCompactionDecisionInput): A
     && input.currentStepIndex > input.baselineStepIndex
   return autoCompacted ? { compact: true, reason: 'mid-turn' } : { compact: false, reason: 'none' }
 }
+interface PendingCompaction {
+  readonly reason: 'pressure' | 'mid-turn'
+  readonly candidate?: MidTurnCompactionCandidate
+}
+
 interface SessionState {
   occupancy?: AgyOccupancy
   baselineStepIndex?: number
   binding?: AgyCompactionBinding
   turnStarted: boolean
   running: boolean
+  pending?: PendingCompaction
 }
 
 /**
@@ -135,24 +144,27 @@ export function createAgyCompactionTrigger(deps: AgyCompactionTriggerDeps): AgyC
     try { return deps.readCompactionStepIndex(agent, binding) } catch { return undefined }
   }
 
-  const start = (agent: Agent, state: SessionState, reason: 'pressure' | 'mid-turn'): void => {
+  const start = (agent: Agent, state: SessionState, pending: PendingCompaction): void => {
     const controller = new AbortController()
     running.add(controller)
     state.running = true
+    if (pending.candidate !== undefined) deps.setMidTurnCandidate?.(agent.id, pending.candidate)
     void deps.compactNow(agent, controller.signal).then(
-      () => { deps.logger?.debug?.(`dsh-agy-acp: automatic compaction ran for ${agent.id} (${reason})`) },
+      () => { deps.logger?.debug?.(`dsh-agy-acp: automatic compaction ran for ${agent.id} (${pending.reason})`) },
       (error: unknown) => {
         if (controller.signal.aborted) return
         const code = (error as { code?: unknown } | null)?.code
         const message = error instanceof Error ? error.message : String(error)
         if (code === 'busy') {
-          // A user `/compact`, a new turn, or another compaction already owns the lock.
+          // Preserve deferred mid-turn catch-up across a busy lock; pressure waits for fresh occupancy.
+          if (!disposed && pending.reason === 'mid-turn') state.pending ??= pending
           deps.logger?.debug?.(`dsh-agy-acp: automatic compaction yielded to an active one for ${agent.id}`)
           return
         }
         deps.logger?.warn?.(`dsh-agy-acp: automatic compaction failed for ${agent.id}: ${message}`)
       },
     ).finally(() => {
+      deps.setMidTurnCandidate?.(agent.id, undefined)
       state.running = false
       running.delete(controller)
     })
@@ -172,6 +184,7 @@ export function createAgyCompactionTrigger(deps: AgyCompactionTriggerDeps): AgyC
       if (disposed || !isAgy(agent.id)) return
       const state = stateFor(agent.id)
       state.occupancy = undefined
+      if (state.pending?.reason === 'pressure') state.pending = undefined
       state.binding = binding
       state.baselineStepIndex = stepIndexOf(agent, binding)
       state.turnStarted = true
@@ -180,18 +193,33 @@ export function createAgyCompactionTrigger(deps: AgyCompactionTriggerDeps): AgyC
     noteTurnSettled(agent: Agent): void {
       if (disposed || !isAgy(agent.id)) return
       const state = states.get(agent.id)
-      if (!state?.turnStarted) return
-      const decision = shouldTriggerAgyCompaction({
-        occupancy: state.occupancy,
-        baselineStepIndex: state.baselineStepIndex,
-        currentStepIndex: stepIndexOf(agent, state.binding),
-        turnStarted: state.turnStarted,
-      })
-      // This settlement consumes the baseline: a repeated settle cannot re-trigger.
-      state.occupancy = undefined
-      state.baselineStepIndex = undefined
-      state.turnStarted = false
-      if (!decision.compact) return
+      if (state === undefined) return
+      if (state.turnStarted) {
+        const currentStepIndex = stepIndexOf(agent, state.binding)
+        const decision = shouldTriggerAgyCompaction({
+          occupancy: state.occupancy,
+          baselineStepIndex: state.baselineStepIndex,
+          currentStepIndex,
+          turnStarted: true,
+        })
+        const baselineStepIndex = state.baselineStepIndex
+        const acpSessionId = state.binding?.acpSessionId
+        state.occupancy = undefined
+        state.baselineStepIndex = undefined
+        state.turnStarted = false
+        if (decision.compact) {
+          const candidate: MidTurnCompactionCandidate | undefined =
+            decision.reason === 'mid-turn'
+            && acpSessionId !== undefined
+            && baselineStepIndex !== undefined
+            && currentStepIndex !== undefined
+              ? { acpSessionId, baselineStepIndex, stepIndex: currentStepIndex }
+              : undefined
+          state.pending = { reason: decision.reason, ...(candidate ? { candidate } : {}) }
+        }
+      }
+      const pending = state.pending
+      if (pending === undefined) return
       if (state.running) {
         deps.logger?.debug?.(`dsh-agy-acp: automatic compaction already running for ${agent.id}`)
         return
@@ -200,10 +228,12 @@ export function createAgyCompactionTrigger(deps: AgyCompactionTriggerDeps): AgyC
         deps.logger?.debug?.(`dsh-agy-acp: automatic compaction deferred; ${agent.id} is running again`)
         return
       }
-      start(agent, state, decision.reason)
+      state.pending = undefined
+      start(agent, state, pending)
     },
 
     forget(dshSessionId: string): void {
+      deps.setMidTurnCandidate?.(dshSessionId, undefined)
       states.delete(dshSessionId)
     },
 

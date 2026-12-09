@@ -50,6 +50,8 @@ export interface AcpCompactionConversation {
   registerSession(callbacks: SessionCallbacks): () => void
   /** Strict latest-compaction baseline (empty history is distinct from unreadable). */
   readCompactionBaseline(): AgyCompactionBaseline
+  /** Whether any model step (`step_type = 15`) exists strictly after `index`; `undefined` if unreadable. */
+  hasModelStepAfter?(index: number): boolean | undefined
   /** Fence and drop this session's binding after an UNCONFIRMED cancellation. */
   retire(): Promise<void>
   /** Drop anything acquired for this compaction; never closes the conversation. */
@@ -59,6 +61,13 @@ export interface AcpCompactionConversation {
 export interface AcpCompactionLogger {
   warn(message: string): void
   debug?(message: string): void
+}
+
+/** One-shot authorization for adopting an autonomous mid-turn AGY compaction step. */
+export interface MidTurnCompactionCandidate {
+  readonly acpSessionId: string
+  readonly baselineStepIndex: number
+  readonly stepIndex: number
 }
 
 export interface AcpCompactionDeps {
@@ -76,6 +85,8 @@ export interface AcpCompactionDeps {
   readonly promptTimeoutMs?: number
   /** Bound on the peer's settlement after an ACP `session/cancel` (default 5000ms). */
   readonly cancelAckTimeoutMs?: number
+  /** Consume one-shot mid-turn adoption candidate; absent for manual `/compact` and pressure triggers. */
+  readonly consumeMidTurnCandidate?: (dshSessionId: string) => MidTurnCompactionCandidate | undefined
   readonly logger?: AcpCompactionLogger
 }
 
@@ -251,6 +262,25 @@ async function* streamSelfCompaction(
           + `${baseline.kind === 'absent' ? 'no conversation database' : 'database unreadable'}); `
           + '/compact was not sent and no checkpoint was written (fail closed).',
       )
+    }
+
+    const candidate = deps.consumeMidTurnCandidate?.(dshSessionId)
+    const adoptedSummary = candidate !== undefined
+      && candidate.acpSessionId === conversation.acpSessionId
+      && baseline.index === candidate.stepIndex
+      && baseline.index > candidate.baselineStepIndex
+      && conversation.hasModelStepAfter?.(baseline.index) === false
+      ? (baseline.summary?.trim() ?? '')
+      : ''
+    if (adoptedSummary.length > 0) {
+      deps.logger?.debug?.(
+        `dsh-agy-acp: adopted verified mid-turn compaction step ${baseline.index} for ${conversation.acpSessionId}`,
+      )
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: adoptedSummary }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: adoptedSummary } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
     }
 
     const outcome = await runCompactPrompt(

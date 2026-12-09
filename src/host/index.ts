@@ -11,13 +11,14 @@ import { AcpSessionStore } from './acp/session-store.js'
 import {
   installAcpCompactionInterceptor,
   type AcpCompactionConversation,
+  type MidTurnCompactionCandidate,
 } from './adapter/acp-compaction.js'
 import {
   createAgyCompactionTrigger,
   type AgyCompactionBinding,
   type AgyCompactionTrigger,
 } from './adapter/compaction-trigger.js'
-import { readAgyCompactionBaseline, type AgyCompactionBaseline } from './acp/conversation-db.js'
+import { readAgyCompactionBaseline, readAgyHasModelStepAfter, type AgyCompactionBaseline } from './acp/conversation-db.js'
 import type { AcpAgentLink } from './acp/agent-link.js'
 import {
   getSessionDesiredAcpMode,
@@ -215,6 +216,7 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
       cancel: () => link.cancel(acpSessionId),
       registerSession: (callbacks) => link.registerSession(acpSessionId, callbacks),
       readCompactionBaseline: readBaseline,
+      hasModelStepAfter: (index) => readAgyHasModelStepAfter(acpSessionId, index, dataRoot === undefined ? undefined : { dataRoot }),
       retire: () => driver.retireCompactionBinding(agent, acpSessionId),
       // The conversation belongs to the user's session: compaction never closes it.
       release: () => {},
@@ -288,12 +290,17 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
     if (baseline.kind === 'known') return baseline.index
     return baseline.kind === 'absent' ? 0 : undefined
   }
+  const midTurnCandidates = new Map<string, MidTurnCompactionCandidate>()
   compactionTrigger = compaction === undefined
     ? undefined
     : createAgyCompactionTrigger({
       isAgySession: isCompactionAgySession,
       readCompactionStepIndex,
       compactNow: (agent, signal) => compaction.compactNow(agent, signal),
+      setMidTurnCandidate: (id, candidate) => {
+        if (candidate === undefined) midTurnCandidates.delete(id)
+        else midTurnCandidates.set(id, candidate)
+      },
       logger: ctx.logger,
     })
   ctx.effect(() => () => compactionTrigger?.dispose(), 'dsh-agy-acp: automatic AGY compaction trigger')
@@ -360,6 +367,11 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
         isAgySession: isCompactionAgySession,
         getAgent: getAgentById,
         resolveConversation: resolveCompactionConversation,
+        consumeMidTurnCandidate: (id) => {
+          const candidate = midTurnCandidates.get(id)
+          midTurnCandidates.delete(id)
+          return candidate
+        },
         logger: ctx.logger,
       }),
       'dsh-agy-acp: AGY self-compaction llm/stream interceptor',
