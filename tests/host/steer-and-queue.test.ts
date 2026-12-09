@@ -665,6 +665,10 @@ describe('Mainline A: non-interrupting steer/queue & parked anti-kill', () => {
       h.prompts[1]!.gate.resolve({ stopReason: 'end_turn' })
       await waitUntil(() => h.agent.status === 'idle')
     } finally {
+      // Fail fast: a failed assertion above must never leave assertCanRun parked on this gate,
+      // otherwise dispose() blocks on the in-flight turn and the suite dies by timeout instead of
+      // reporting the real assertion (N-02). Resolving twice is a no-op.
+      gate.resolve()
       await h.driver.dispose()
     }
   })
@@ -714,6 +718,54 @@ describe('Mainline A: non-interrupting steer/queue & parked anti-kill', () => {
       assert.equal(settleCalls.length, 2, 'must follow up deferred compaction with a non-deferred settle when drain fails')
       assert.equal(settleCalls[0]?.deferStart, true)
       assert.equal(settleCalls[1]?.deferStart, undefined)
+    } finally {
+      await h.driver.dispose()
+    }
+  })
+
+  it('keeps strict FIFO after explicit Stop and terminates when idle with pending inbox items (I-04)', async () => {
+    const h = makeHarness()
+    try {
+      await h.driver.admitPrompt(h.agent, h.promptReq('Turn 1', { requestId: 'r-i04-1' }), new AbortController().signal)
+      await waitUntil(() => h.prompts.length === 1)
+      await h.driver.admitPrompt(h.agent, h.promptReq('Preserved Q1', { mode: 'queue', requestId: 'r-i04-q1' }), new AbortController().signal)
+      assert.equal(h.inbox.nextTurn.length, 1)
+
+      // Explicit Stop: the active turn aborts, the queued item survives, and nothing auto-launches.
+      assert.equal(h.driver.cancelSession(h.id), true)
+      await waitUntil(() => h.agent.status === 'idle')
+      await new Promise((r) => setTimeout(r, 40))
+      assert.equal(h.cancelCalls, 1)
+      assert.equal(h.prompts.length, 1, 'Stop must not auto-launch the preserved item')
+      assert.equal(h.inbox.nextTurn.length, 1, 'Stop must preserve the queued item')
+
+      // Termination sentinel: the session is idle yet the inbox is non-empty. admit() must take the
+      // enqueue branch (isBusyForImmediateTurn() || hasPending()) and return. Dropping that `hasPending`
+      // disjunct makes admit() recurse into itself without ever draining, so this call would blow the
+      // stack/heap instead of resolving.
+      const receipt = await h.driver.admitPrompt(
+        h.agent,
+        h.promptReq('New after Stop', { mode: 'queue', requestId: 'r-i04-new' }),
+        new AbortController().signal,
+      )
+      assert.deepEqual(receipt, { accepted: true }, 'admit() must resolve, not recurse, when idle with pending items')
+
+      // Strict FIFO: the pre-Stop item dispatches first, the newly submitted one only after it settles.
+      await waitUntil(() => h.prompts.length === 2)
+      assert.match(h.prompts[1]!.text, /Preserved Q1/, 'strict FIFO must dispatch the pre-Stop item first')
+      h.prompts[1]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done Q1' } } as SessionUpdate)
+      h.prompts[1]!.gate.resolve({ stopReason: 'end_turn' })
+
+      await waitUntil(() => h.prompts.length === 3)
+      assert.match(h.prompts[2]!.text, /New after Stop/, 'the post-Stop submission must run second')
+      h.prompts[2]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done New' } } as SessionUpdate)
+      h.prompts[2]!.gate.resolve({ stopReason: 'end_turn' })
+
+      await waitUntil(() => h.agent.status === 'idle')
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(h.prompts.length, 3, 'exactly three turns: the stopped one plus the two queued ones')
+      assert.equal(h.inbox.nextTurn.length, 0, 'queue must be empty once strict FIFO drains')
+      assert.equal(h.cancelCalls, 1, 'only the explicit Stop cancels; queue dispatch never does')
     } finally {
       await h.driver.dispose()
     }
