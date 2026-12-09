@@ -90,6 +90,7 @@ function createMemoryInbox(): InboxLike {
 export class AcpPromptQueue {
   private readonly fallbackInboxes = new WeakMap<Agent, InboxLike>()
   private readonly suppressedDrain = new Set<string>()
+  private readonly inFlightRequestIds = new Map<string, Set<string>>()
   private readonly probe: AcpSteeringProbe
 
   constructor(private readonly ctx: Context, probe: AcpSteeringProbe = defaultAcpSteeringProbe) {
@@ -114,7 +115,21 @@ export class AcpPromptQueue {
     return fallback
   }
 
+  trackInFlightRequest(sessionId: string, requestId: string | undefined): () => void {
+    if (!requestId) return () => {}
+    let set = this.inFlightRequestIds.get(sessionId)
+    if (set === undefined) { set = new Set(); this.inFlightRequestIds.set(sessionId, set) }
+    set.add(requestId)
+    return () => {
+      const current = this.inFlightRequestIds.get(sessionId)
+      if (!current) return
+      current.delete(requestId)
+      if (current.size === 0) this.inFlightRequestIds.delete(sessionId)
+    }
+  }
+
   hasRequestId(agent: Agent, requestId: string): boolean {
+    if (this.inFlightRequestIds.get(agent.id)?.has(requestId)) return true
     const inbox = this.inboxOf(agent)
     const matches = (message: UserMessage): boolean =>
       message.source.kind === 'user' && 'rpcId' in message.source && message.source.rpcId === requestId
@@ -137,12 +152,26 @@ export class AcpPromptQueue {
    * Dequeue the next prompt to run once the session settles naturally:
    * user `'steering'` entries (`nextStep`, FIFO) take precedence over `'queued'` (`nextTurn`, FIFO).
    */
-  dequeueNext(agent: Agent): UserMessage | undefined {
+  peekNext(agent: Agent): UserMessage | undefined {
     const inbox = this.inboxOf(agent)
-    const steering = inbox.nextStep.find(m => m.source.kind === 'user')
-    const chosen = steering ?? inbox.nextTurn[0]
+    return inbox.nextStep.find(m => m.source.kind === 'user') ?? inbox.nextTurn[0]
+  }
+
+  removeById(agent: Agent, id: string): void {
+    this.inboxOf(agent).remove(id)
+  }
+
+  retireMessage(agent: Agent, message: UserMessage): void {
+    const source = message.source
+    if (source.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string') {
+      optionalFileUploads(this.ctx)?.retirePrompt?.(agent, source.rpcId)
+    }
+  }
+
+  dequeueNext(agent: Agent): UserMessage | undefined {
+    const chosen = this.peekNext(agent)
     if (chosen === undefined) return undefined
-    inbox.remove(chosen.id)
+    this.inboxOf(agent).remove(chosen.id)
     return chosen
   }
 
@@ -216,9 +245,11 @@ export class AcpPromptQueue {
 
   releaseSession(sessionId: string): void {
     this.suppressedDrain.add(sessionId)
+    this.inFlightRequestIds.delete(sessionId)
   }
 
   dispose(): void {
     this.suppressedDrain.clear()
+    this.inFlightRequestIds.clear()
   }
 }

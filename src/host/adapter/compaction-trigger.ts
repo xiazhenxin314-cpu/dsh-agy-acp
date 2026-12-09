@@ -65,7 +65,7 @@ export interface AgyCompactionTrigger {
   /** Snapshot the compaction-step baseline before an ACP prompt is dispatched. */
   noteTurnStarted(agent: Agent, binding?: AgyCompactionBinding): void
   /** Decide and (fire-and-forget) compact after the turn actually settled. */
-  noteTurnSettled(agent: Agent): void
+  noteTurnSettled(agent: Agent, options?: { readonly deferStart?: boolean }): void
   /** Drop one session's state (the driver's cleanup hook). */
   forget(dshSessionId: string): void
   dispose(): void
@@ -89,19 +89,20 @@ export type AgyCompactionDecision =
 
 /** True when this settlement must compact: pressure at/above the ratio, or a mid-turn AGY compaction. */
 export function shouldTriggerAgyCompaction(input: AgyCompactionDecisionInput): AgyCompactionDecision {
+  // Check mid-turn autonomous compaction BEFORE pressure so an above-threshold
+  // occupancy reading does not mask a verified step_type = 23 catch-up.
+  const autoCompacted = input.turnStarted
+    && input.baselineStepIndex !== undefined
+    && input.currentStepIndex !== undefined
+    && input.currentStepIndex > input.baselineStepIndex
+  if (autoCompacted) return { compact: true, reason: 'mid-turn' }
   const { occupancy } = input
   const pressure = occupancy !== undefined
     && Number.isFinite(occupancy.used)
     && Number.isFinite(occupancy.size)
     && occupancy.size > 0
     && occupancy.used / occupancy.size >= AGY_COMPACTION_OCCUPANCY_RATIO
-  if (pressure) return { compact: true, reason: 'pressure' }
-  // Only a readable baseline can prove a mid-turn compaction; unknown is not zero.
-  const autoCompacted = input.turnStarted
-    && input.baselineStepIndex !== undefined
-    && input.currentStepIndex !== undefined
-    && input.currentStepIndex > input.baselineStepIndex
-  return autoCompacted ? { compact: true, reason: 'mid-turn' } : { compact: false, reason: 'none' }
+  return pressure ? { compact: true, reason: 'pressure' } : { compact: false, reason: 'none' }
 }
 interface PendingCompaction {
   readonly reason: 'pressure' | 'mid-turn'
@@ -190,12 +191,12 @@ export function createAgyCompactionTrigger(deps: AgyCompactionTriggerDeps): AgyC
       state.turnStarted = true
     },
 
-    noteTurnSettled(agent: Agent): void {
+    noteTurnSettled(agent: Agent, options?: { readonly deferStart?: boolean }): void {
       if (disposed || !isAgy(agent.id)) return
       const state = states.get(agent.id)
       if (state === undefined) return
+      const currentStepIndex = stepIndexOf(agent, state.binding)
       if (state.turnStarted) {
-        const currentStepIndex = stepIndexOf(agent, state.binding)
         const decision = shouldTriggerAgyCompaction({
           occupancy: state.occupancy,
           baselineStepIndex: state.baselineStepIndex,
@@ -220,6 +221,12 @@ export function createAgyCompactionTrigger(deps: AgyCompactionTriggerDeps): AgyC
       }
       const pending = state.pending
       if (pending === undefined) return
+      if (pending.reason === 'mid-turn' && pending.candidate !== undefined
+        && currentStepIndex !== undefined && currentStepIndex > pending.candidate.stepIndex) {
+        state.pending = undefined
+        return
+      }
+      if (options?.deferStart) return
       if (state.running) {
         deps.logger?.debug?.(`dsh-agy-acp: automatic compaction already running for ${agent.id}`)
         return

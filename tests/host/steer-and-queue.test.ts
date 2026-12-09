@@ -467,4 +467,72 @@ describe('Mainline A: non-interrupting steer/queue & parked anti-kill', () => {
       await h.driver.dispose()
     }
   })
+
+  it('deduplicates a retried requestId while the initial direct turn is still awaiting admission', async () => {
+    const admitGate = deferred<void>()
+    let calls = 0
+    const h = makeHarness({
+      admitDelay: async () => {
+        calls += 1
+        if (calls === 1) await admitGate.promise
+      },
+    })
+    try {
+      const p1 = h.driver.admitPrompt(h.agent, h.promptReq('First try', { requestId: 'req-dup-inflight' }), new AbortController().signal)
+      await new Promise((r) => setTimeout(r, 15))
+      // Retry arrives before Turn 1 finishes prepare() -> must return accepted without enqueuing a duplicate!
+      const p2 = await h.driver.admitPrompt(h.agent, h.promptReq('First try', { requestId: 'req-dup-inflight' }), new AbortController().signal)
+      assert.deepEqual(p2, { accepted: true })
+      assert.equal(h.inbox.nextTurn.length, 0)
+      assert.equal(h.inbox.nextStep.length, 0)
+
+      admitGate.resolve()
+      await p1
+      await waitUntil(() => h.prompts.length === 1)
+      h.prompts[0]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done once' } } as SessionUpdate)
+      h.prompts[0]!.gate.resolve({ stopReason: 'end_turn' })
+      await waitUntil(() => h.agent.status === 'idle')
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(h.prompts.length, 1, 'retried requestId must never execute a second time')
+    } finally {
+      await h.driver.dispose()
+    }
+  })
+
+  it('preserves queued items and retries after whenIdle when drain hits transient maintenance contention', async () => {
+    const h = makeHarness()
+    const origRun = h.agent.runMaintenance
+    const idleGate = deferred<void>()
+    let failOnce = false
+    h.agent.runMaintenance = (task: (signal: AbortSignal) => Promise<unknown>) => {
+      if (failOnce) {
+        failOnce = false
+        throw new Error('maintenance busy')
+      }
+      return origRun(task)
+    }
+    h.agent.whenIdle = () => idleGate.promise
+    try {
+      await h.driver.admitPrompt(h.agent, h.promptReq('Turn 1', { requestId: 'r-m1' }), new AbortController().signal)
+      await waitUntil(() => h.prompts.length === 1)
+      await h.driver.admitPrompt(h.agent, h.promptReq('Queued survive', { mode: 'queue', requestId: 'r-m2' }), new AbortController().signal)
+
+      // Next runMaintenance call (drain for r-m2) throws synchronously -> item stays in inbox, retries after whenIdle!
+      failOnce = true
+      h.prompts[0]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done 1' } } as SessionUpdate)
+      h.prompts[0]!.gate.resolve({ stopReason: 'end_turn' })
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(h.inbox.nextTurn.length, 1, 'queued item must NOT be lost on transient maintenance busy')
+      assert.equal(h.prompts.length, 1)
+
+      idleGate.resolve()
+      await waitUntil(() => h.prompts.length === 2)
+      assert.match(h.prompts[1]!.text, /Queued survive/)
+      h.prompts[1]!.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done 2' } } as SessionUpdate)
+      h.prompts[1]!.gate.resolve({ stopReason: 'end_turn' })
+      await waitUntil(() => h.agent.status === 'idle')
+    } finally {
+      await h.driver.dispose()
+    }
+  })
 })

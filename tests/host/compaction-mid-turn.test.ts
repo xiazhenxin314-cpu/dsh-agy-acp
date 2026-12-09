@@ -19,7 +19,7 @@ import {
   type AcpCompactionConversation,
   type MidTurnCompactionCandidate,
 } from '../../lib/host/adapter/acp-compaction.js'
-import { createAgyCompactionTrigger } from '../../lib/host/adapter/compaction-trigger.js'
+import { createAgyCompactionTrigger, shouldTriggerAgyCompaction } from '../../lib/host/adapter/compaction-trigger.js'
 
 const known = (index: number, summary?: string): AgyCompactionBaseline => ({
   kind: 'known',
@@ -250,5 +250,37 @@ describe('installAcpCompactionInterceptor mid-turn adoption', () => {
       candidate: undefined,
     })
     await assert.rejects(run, /produced no NEW compaction step/u)
+  })
+
+  it('prioritizes mid-turn over pressure when occupancy is also above 38% and drops superseded catch-up after manual compact', async () => {
+    assert.deepEqual(
+      shouldTriggerAgyCompaction({
+        occupancy: { used: 500_000, size: 1_000_000 },
+        baselineStepIndex: 10,
+        currentStepIndex: 15,
+        turnStarted: true,
+      }),
+      { compact: true, reason: 'mid-turn' },
+    )
+
+    let stepIndex = 10
+    let compactCalls = 0
+    const trigger = createAgyCompactionTrigger({
+      isAgySession: (id) => id === 's-agy',
+      readCompactionStepIndex: () => stepIndex,
+      compactNow: async () => { compactCalls += 1 },
+    })
+    trigger.noteTurnStarted(agent('idle'), { acpSessionId: 'acp-sup', cwd: '/w' })
+    stepIndex = 15
+    // Deferred while queue drains next prompt: records pending without starting compactNow.
+    trigger.noteTurnSettled(agent('idle'), { deferStart: true })
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(compactCalls, 0)
+
+    // Manual /compact advances step index to 20 -> preserved mid-turn catch-up for 15 is dropped.
+    stepIndex = 20
+    trigger.noteTurnSettled(agent('idle'))
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(compactCalls, 0)
   })
 })

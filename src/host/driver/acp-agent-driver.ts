@@ -55,7 +55,7 @@ export interface AcpAgentDriverDeps extends ConversationDeps {
 export interface DriverCompactionHooks {
   noteTurnStarted(agent: Agent, binding: { readonly link: AcpAgentLink; readonly acpSessionId: string }): void
   observeOccupancy(sessionId: string, usage: { used: number; size: number }): void
-  noteTurnSettled(agent: Agent): void | Promise<void>
+  noteTurnSettled(agent: Agent, options?: { readonly deferStart?: boolean }): void | Promise<void>
   forget?(sessionId: string): void
 }
 
@@ -116,28 +116,35 @@ export class AcpAgentDriver {
   private afterActivity(agent: Agent, active: ActiveAgyTurn): void {
     if (this.activeTurns.get(agent.id) !== active) return
     this.activeTurns.delete(agent.id)
-    if (!this.disposed && !this.isBusyForImmediateTurn(agent) && this.promptQueue.shouldDrain(agent)) {
-      this.drainNextQueued(agent)
-      return
-    }
-    if (active.checkCompaction) this.checkCompaction(agent)
+    const willDrain = !this.disposed && !this.isBusyForImmediateTurn(agent) && this.promptQueue.shouldDrain(agent)
+    if (active.checkCompaction) this.checkCompaction(agent, willDrain)
+    if (willDrain) this.drainNextQueued(agent)
   }
 
   private drainNextQueued(agent: Agent): void {
     if (this.disposed || this.deps.sessionStore.isChanging(agent.id) || !this.isAgySession(agent)) return
     if (this.isBusyForImmediateTurn(agent) || !this.promptQueue.shouldDrain(agent)) return
-    const nextMessage = this.promptQueue.dequeueNext(agent)
+    const nextMessage = this.promptQueue.peekNext(agent)
     if (nextMessage === undefined) return
-    void this.launchTurn(agent, new AbortController().signal, (s) => prepareAcpMessage(this.deps.ctx, agent, nextMessage, s)).catch((error) => {
-      this.deps.ctx.logger.warn('dsh-agy-acp: failed to dispatch queued prompt', error)
-    })
+    try {
+      const receipt = this.launchTurn(agent, new AbortController().signal, (s) => prepareAcpMessage(this.deps.ctx, agent, nextMessage, s))
+      // Remove only once activity.run has been claimed so a synchronous busy throw never loses nextMessage.
+      this.promptQueue.removeById(agent, nextMessage.id)
+      void receipt.catch((error) => {
+        this.promptQueue.retireMessage(agent, nextMessage)
+        this.deps.ctx.logger.warn('dsh-agy-acp: failed to dispatch queued prompt', error)
+      })
+    } catch {
+      // Transient maintenance contention (e.g. concurrent /compact): keep item queued and retry once idle.
+      void Promise.resolve(agent.whenIdle?.()).then(() => this.drainNextQueued(agent)).catch(() => {})
+    }
   }
 
-  private checkCompaction(agent: Agent): void {
+  private checkCompaction(agent: Agent, deferStart = false): void {
     if (this.disposed || this.isActive(agent) || this.parkedPrompts.has(agent.id)) return
     const hooks = this.deps.compaction
     const warn = () => this.deps.ctx.logger.warn('dsh-agy-acp: automatic compaction failed')
-    try { if (hooks) void Promise.resolve(hooks.noteTurnSettled(agent)).catch(warn) } catch { warn() }
+    try { if (hooks) void Promise.resolve(hooks.noteTurnSettled(agent, deferStart ? { deferStart: true } : undefined)).catch(warn) } catch { warn() }
   }
 
   watchAgent(agent: Agent): void {
@@ -201,30 +208,33 @@ export class AcpAgentDriver {
     if (this.disposed || store.isChanging(agent.id) || !this.isAgySession(agent)) {
       throw this.busy('Session is not available for a standalone ACP turn.')
     }
-    if (this.isBusyForImmediateTurn(agent)) {
-      // Non-interrupting queue/steer: never send session/cancel to an active or parked ACP prompt.
-      this.canSteer(agent)
-      await this.deps.assertCanRun?.(agent)
-      using prepared = await prepare(caller)
+    const releaseInFlight = this.promptQueue.trackInFlightRequest(agent.id, requestId)
+    try {
+      if (this.isBusyForImmediateTurn(agent)) {
+        // Non-interrupting queue/steer: never send session/cancel to an active or parked ACP prompt.
+        this.canSteer(agent)
+        await this.deps.assertCanRun?.(agent)
+        using prepared = await prepare(caller)
+        caller.throwIfAborted()
+        if (this.disposed || store.isChanging(agent.id) || !this.isAgySession(agent)) throw this.busy('Session is not available for a standalone ACP turn.')
+        if (requestId && hasAcceptedRequest(agent.session, requestId)) return { accepted: true }
+        if (this.isBusyForImmediateTurn(agent) || this.promptQueue.hasPending(agent)) {
+          this.promptQueue.enqueue(agent, prepared.message, mode)
+          prepared.commit()
+          if (!this.isBusyForImmediateTurn(agent)) this.drainNextQueued(agent)
+          return { accepted: true }
+        }
+        return await this.launchTurn(agent, caller, async () => prepared)
+      }
+      this.promptQueue.allowDrain(agent.id)
+      await this.conversations.clearRetired(agent.id)
       caller.throwIfAborted()
       if (this.disposed || store.isChanging(agent.id) || !this.isAgySession(agent)) throw this.busy('Session is not available for a standalone ACP turn.')
-      if (requestId && (hasAcceptedRequest(agent.session, requestId) || this.promptQueue.hasRequestId(agent, requestId))) return { accepted: true }
-      if (this.isBusyForImmediateTurn(agent) || this.promptQueue.hasPending(agent)) {
-        this.promptQueue.enqueue(agent, prepared.message, mode)
-        prepared.commit()
-        if (!this.isBusyForImmediateTurn(agent)) this.drainNextQueued(agent)
-        return { accepted: true }
-      }
-      return await this.launchTurn(agent, caller, async () => prepared)
+      if (this.isBusyForImmediateTurn(agent)) { releaseInFlight(); return this.admit(agent, caller, prepare, requestId, mode) }
+      return await this.launchTurn(agent, caller, prepare)
+    } finally {
+      releaseInFlight()
     }
-    this.promptQueue.allowDrain(agent.id)
-    await this.conversations.clearRetired(agent.id)
-    caller.throwIfAborted()
-    if (this.disposed || store.isChanging(agent.id) || !this.isAgySession(agent)) {
-      throw this.busy('Session is not available for a standalone ACP turn.')
-    }
-    if (this.isBusyForImmediateTurn(agent)) return this.admit(agent, caller, prepare, requestId, mode)
-    return this.launchTurn(agent, caller, prepare)
   }
 
   private launchTurn(
@@ -397,8 +407,9 @@ export class AcpAgentDriver {
         },
         onInvalidated: () => this.conversations.retire(sessionId, activeAcpId),
         onReleased: () => {
-          if (!this.disposed && !this.isBusyForImmediateTurn(agent) && this.promptQueue.shouldDrain(agent)) { this.drainNextQueued(agent); return }
-          if (compactAfterRelease) this.checkCompaction(agent)
+          const willDrain = !this.disposed && !this.isBusyForImmediateTurn(agent) && this.promptQueue.shouldDrain(agent)
+          if (compactAfterRelease) this.checkCompaction(agent, willDrain)
+          if (willDrain) this.drainNextQueued(agent)
         },
         recorder,
         quietMs: this.deps.quietMs,
