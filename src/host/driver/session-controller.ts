@@ -9,7 +9,7 @@ import type { AcpAgentDriver } from './acp-agent-driver.js'
 
 export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, store: AcpSessionStore, strict: boolean): () => void {
   const controller = ctx.sessionController
-  const { prompt, cancel, selectModel } = controller
+  const { prompt, cancel, selectModel, updateQueue } = controller
   const rejectBusy = (reason: string): never => { throw new RemoteError('session/agent-busy', reason, { reason }) }
   // Uninstalling must hand the host back even while a page still holds this
   // controller: a torn-down instance owns a closed store, so it steps aside
@@ -80,9 +80,23 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
       return selectModel.call(this, request)
     })
   }
+  const wrappedUpdateQueue: SessionController['updateQueue'] = async function (this: SessionController, request) {
+    if (uninstalled || typeof updateQueue !== 'function') return updateQueue.call(this, request)
+    const found = await this.resolveAgent(request.sessionId)
+    if (uninstalled) return updateQueue.call(this, request)
+    if ('error' in found) {
+      if (found.error.code !== 'session/not-found') throw found.error
+      throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
+    }
+    await store.hydrateEngine(found.agent.session)
+    if (uninstalled) return updateQueue.call(this, request)
+    if (driver.isAgySession(found.agent)) return driver.updateQueue(found.agent, request)
+    return updateQueue.call(this, request)
+  }
   controller.prompt = wrappedPrompt
   controller.cancel = wrappedCancel
   controller.selectModel = wrappedSelect
+  if (typeof updateQueue === 'function') controller.updateQueue = wrappedUpdateQueue
   return () => {
     uninstalled = true
     // Restore the saved face when this instance is still the outermost layer;
@@ -91,5 +105,6 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
     if (controller.prompt === wrappedPrompt) controller.prompt = prompt
     if (controller.cancel === wrappedCancel) controller.cancel = cancel
     if (controller.selectModel === wrappedSelect) controller.selectModel = selectModel
+    if (controller.updateQueue === wrappedUpdateQueue) controller.updateQueue = updateQueue
   }
 }

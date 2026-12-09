@@ -1,0 +1,224 @@
+/**
+ * Non-interrupting prompt queue and native steering probe for AGY ACP sessions.
+ *
+ * Aligns with DSH's native `agent.inbox` (`nextTurn` -> `placement: 'queued'`,
+ * `nextStep` user messages -> `placement: 'steering'`) so `SessionState.queue`,
+ * `observeState`, `updateQueue` (`edit` / `remove` / `steer`), and `requestId`
+ * idempotency all work without ever interrupting a running or parked ACP prompt.
+ *
+ * @module host/driver/prompt-queue
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type {
+  SessionPromptRequest,
+  SessionUpdateQueueRequest,
+  SessionUpdateQueueValue,
+} from '@deepseek-ai/dsh-api-session-controller'
+import { freezeMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+
+/** Native steering capability probe result for an ACP session. */
+export type AcpSteeringMode = 'injected' | 'promptRequired'
+
+/**
+ * Capability boundary for mid-turn steering.
+ *
+ * Returns `'promptRequired'` until `agy acp` declares a native `_session/steering`
+ * extension, so callers always queue non-interruptively instead of issuing `session/cancel`.
+ */
+export interface AcpSteeringProbe {
+  canSteer(agent: Agent): AcpSteeringMode
+}
+
+export const defaultAcpSteeringProbe: AcpSteeringProbe = {
+  canSteer: () => 'promptRequired',
+}
+
+type InboxTarget = 'next-turn' | 'next-step'
+
+interface InboxLike {
+  readonly nextTurn: readonly UserMessage[]
+  readonly nextStep: readonly UserMessage[]
+  append(message: UserMessage, target?: InboxTarget): void
+  replace(id: string, message: UserMessage): void
+  remove(id: string): void
+}
+
+interface FileUploadsRetireLike {
+  retirePrompt?(agent: Agent, rpcId: string): void
+}
+
+function optionalFileUploads(ctx: Context): FileUploadsRetireLike | undefined {
+  const withGet = ctx as unknown as { get?: (key: string) => unknown }
+  if (typeof withGet.get === 'function') {
+    try { return withGet.get('fileUploads') as FileUploadsRetireLike | undefined } catch { return undefined }
+  }
+  return (ctx as unknown as Record<string, unknown>).fileUploads as FileUploadsRetireLike | undefined
+}
+
+function hasTextContent(content: readonly { readonly type?: unknown; readonly text?: unknown }[]): boolean {
+  return content.some(block => block.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0)
+}
+
+function createMemoryInbox(): InboxLike {
+  const nextTurn: UserMessage[] = []
+  const nextStep: UserMessage[] = []
+  return {
+    get nextTurn() { return nextTurn },
+    get nextStep() { return nextStep },
+    append(message, target = 'next-turn') {
+      if (target === 'next-step') nextStep.push(message)
+      else nextTurn.push(message)
+    },
+    replace(id, message) {
+      const turnIdx = nextTurn.findIndex(m => m.id === id)
+      if (turnIdx >= 0) { nextTurn[turnIdx] = message; return }
+      const stepIdx = nextStep.findIndex(m => m.id === id)
+      if (stepIdx >= 0) nextStep[stepIdx] = message
+    },
+    remove(id) {
+      const turnIdx = nextTurn.findIndex(m => m.id === id)
+      if (turnIdx >= 0) { nextTurn.splice(turnIdx, 1); return }
+      const stepIdx = nextStep.findIndex(m => m.id === id)
+      if (stepIdx >= 0) nextStep.splice(stepIdx, 1)
+    },
+  }
+}
+
+export class AcpPromptQueue {
+  private readonly fallbackInboxes = new WeakMap<Agent, InboxLike>()
+  private readonly suppressedDrain = new Set<string>()
+  private readonly probe: AcpSteeringProbe
+
+  constructor(private readonly ctx: Context, probe: AcpSteeringProbe = defaultAcpSteeringProbe) {
+    this.probe = probe
+  }
+
+  canSteer(agent: Agent): AcpSteeringMode {
+    return this.probe.canSteer(agent)
+  }
+
+  private inboxOf(agent: Agent): InboxLike {
+    const native = (agent as unknown as { inbox?: Partial<InboxLike> }).inbox
+    if (native && typeof native.append === 'function' && typeof native.remove === 'function'
+      && typeof native.replace === 'function' && Array.isArray(native.nextTurn) && Array.isArray(native.nextStep)) {
+      return native as InboxLike
+    }
+    let fallback = this.fallbackInboxes.get(agent)
+    if (fallback === undefined) {
+      fallback = createMemoryInbox()
+      this.fallbackInboxes.set(agent, fallback)
+    }
+    return fallback
+  }
+
+  hasRequestId(agent: Agent, requestId: string): boolean {
+    const inbox = this.inboxOf(agent)
+    const matches = (message: UserMessage): boolean =>
+      message.source.kind === 'user' && 'rpcId' in message.source && message.source.rpcId === requestId
+    return inbox.nextStep.some(matches) || inbox.nextTurn.some(matches)
+  }
+
+  hasPending(agent: Agent): boolean {
+    const inbox = this.inboxOf(agent)
+    return inbox.nextStep.some(m => m.source.kind === 'user') || inbox.nextTurn.length > 0
+  }
+
+  /** Record a validated prompt in `agent.inbox` without interrupting active/parked work. */
+  enqueue(agent: Agent, message: UserMessage, mode?: SessionPromptRequest['mode']): void {
+    const target: InboxTarget = mode === 'steer' ? 'next-step' : 'next-turn'
+    this.inboxOf(agent).append(message, target)
+    this.suppressedDrain.delete(agent.id)
+  }
+
+  /**
+   * Dequeue the next prompt to run once the session settles naturally:
+   * user `'steering'` entries (`nextStep`, FIFO) take precedence over `'queued'` (`nextTurn`, FIFO).
+   */
+  dequeueNext(agent: Agent): UserMessage | undefined {
+    const inbox = this.inboxOf(agent)
+    const steering = inbox.nextStep.find(m => m.source.kind === 'user')
+    const chosen = steering ?? inbox.nextTurn[0]
+    if (chosen === undefined) return undefined
+    inbox.remove(chosen.id)
+    return chosen
+  }
+
+  /** Suppress automatic drain after an explicit Stop (`cancelSession` / `agy-wait` stop). */
+  suppressDrain(sessionId: string): void {
+    this.suppressedDrain.add(sessionId)
+  }
+
+  allowDrain(sessionId: string): void {
+    this.suppressedDrain.delete(sessionId)
+  }
+
+  shouldDrain(agent: Agent): boolean {
+    return !this.suppressedDrain.has(agent.id) && this.hasPending(agent)
+  }
+
+  /** Apply native DSH `updateQueue` (`edit` / `remove` / `steer`) without calling `agent.steer()`. */
+  updateQueue(agent: Agent, request: SessionUpdateQueueRequest, acceptingSteer: boolean): SessionUpdateQueueValue {
+    if (request.action.kind === 'edit') {
+      if (request.action.content.some(block => block.type !== 'text')) {
+        throw new RemoteError(
+          'session/attachment-invalid',
+          'queue edits accept text content only',
+          { reason: 'QUEUE_EDIT_NON_TEXT' },
+        )
+      }
+      if (!hasTextContent(request.action.content)) {
+        throw new RemoteError(
+          'gateway/bad-request',
+          'queue edit content must include non-whitespace text',
+          {},
+        )
+      }
+    }
+    const inbox = this.inboxOf(agent)
+    const nextTurn = inbox.nextTurn.find(m => m.id === request.itemId)
+    const nextStep = inbox.nextStep.find(m => m.id === request.itemId)
+    const located = nextTurn === undefined
+      ? nextStep === undefined ? undefined : { target: 'next-step' as const, message: nextStep }
+      : { target: 'next-turn' as const, message: nextTurn }
+    if (located === undefined) {
+      throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
+    }
+    const { target, message } = located
+    if (request.action.kind === 'steer' && (target !== 'next-turn' || !acceptingSteer)) {
+      throw new RemoteError('session/steer-unavailable', 'current turn no longer accepts steering', { itemId: request.itemId })
+    }
+    switch (request.action.kind) {
+      case 'edit':
+        inbox.replace(request.itemId, freezeMessage<UserMessage>({
+          ...message,
+          content: [...request.action.content],
+        }))
+        break
+      case 'remove': {
+        inbox.remove(request.itemId)
+        const source = message.source
+        if (source.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string') {
+          optionalFileUploads(this.ctx)?.retirePrompt?.(agent, source.rpcId)
+        }
+        break
+      }
+      case 'steer':
+        // Promote within inbox without invoking `agent.steer()`, which would wake the native DSH loop.
+        inbox.remove(request.itemId)
+        inbox.append(message, 'next-step')
+        break
+    }
+    return { accepted: true }
+  }
+
+  releaseSession(sessionId: string): void {
+    this.suppressedDrain.add(sessionId)
+  }
+
+  dispose(): void {
+    this.suppressedDrain.clear()
+  }
+}

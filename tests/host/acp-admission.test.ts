@@ -193,20 +193,18 @@ describe('prepareAcpAdmission', () => {
     assert.equal(fileUploads.bound.length, 0)
   })
 
-  it('refuses a steer submission before any durable admission work', async () => {
+  it('admits a steer submission durably so the driver can queue it non-interruptively', async () => {
     const agent = fakeAgent(fakeSession())
     const attachments = fakeAttachments()
     const fileUploads = fakeFileUploads()
     const ctx = fakeContext({ attachments, fileUploads, agents: { get: () => agent } })
-    // An ACP turn cannot be interleaved, so steering is refused before the receipt
-    // resolution, attachment admission, or upload binding that make a turn durable.
-    const error = await rejection(prepareAcpAdmission(
-      ctx, agent, promptRequest([{ type: 'text', text: 'hi' }], { mode: 'steer' }), new AbortController().signal,
-    ))
-    assert.equal(error.code, 'gateway/bad-request')
-    assert.match(error.message, /cannot be steered while running/)
-    assert.equal(attachments.admittedInputs.length, 0)
-    assert.equal(fileUploads.bound.length, 0)
+    using prepared = await prepareAcpAdmission(
+      ctx, agent, promptRequest([{ type: 'text', text: 'hi' }], { mode: 'steer', requestId: 'req-steer-1' }), new AbortController().signal,
+    )
+    assert.equal(prepared.message.source.kind, 'user')
+    assert.equal((prepared.message.source as { rpcId?: string }).rpcId, 'req-steer-1')
+    assert.equal(attachments.admittedInputs.length, 1)
+    assert.equal(fileUploads.bound.length, 1)
   })
 
   it('refuses a session whose previous turn was left open before any admission work', async () => {

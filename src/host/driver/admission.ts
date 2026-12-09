@@ -371,16 +371,6 @@ export async function prepareAcpAdmission(
   // A session whose previous turn was left open refuses before any durable work:
   // nothing may append onto a turn this process cannot close.
   assertTurnClosed(agent)
-  // An ACP turn cannot be interleaved, so a `steer` submission is refused here before
-  // any durable work: it would have to interrupt a running prompt. `queue` is accepted
-  // only because a busy Session is already refused with `session/agent-busy`, so an
-  // accepted queued submit is simply this Session's next turn, run once it is idle.
-  if (request.mode === 'steer') {
-    // The pinned protocol declares no steer-specific refusal code: `session/steer-unavailable`
-    // addresses a queued MessageId this request does not have, so the generic business
-    // refusal carries the message instead of inventing a wire code the client cannot read.
-    throw badRequest('Antigravity turns cannot be steered while running.')
-  }
   assertPromptContent(request.content)
   const requestedZone = request.clientTimeZone
   const clientTimeZone = requestedZone === undefined ? undefined : canonicalClientTimeZone(requestedZone)

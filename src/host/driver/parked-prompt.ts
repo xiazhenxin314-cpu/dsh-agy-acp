@@ -42,6 +42,7 @@ export interface ParkedPromptManagerOptions {
   /** Bound for a resumed turn's native lease to close (default 30000ms). */
   readonly resumeDrainTimeoutMs?: number
   readonly onError?: (error: unknown) => void
+  readonly onStopped?: (sessionId: string) => void
 }
 
 interface SettleWithin<T> {
@@ -85,11 +86,13 @@ export class ParkedPromptManager {
   private readonly cancelAckTimeoutMs: number
   private readonly resumeDrainTimeoutMs: number
   private readonly report: (error: unknown) => void
+  private readonly onStopped?: (sessionId: string) => void
 
   constructor(private readonly ctx: Context, options: ParkedPromptManagerOptions = {}) {
     this.cancelAckTimeoutMs = options.cancelAckTimeoutMs ?? DEFAULT_CANCEL_ACK_MS
     this.resumeDrainTimeoutMs = options.resumeDrainTimeoutMs ?? DEFAULT_RESUME_DRAIN_MS
     this.report = options.onError ?? (() => {})
+    this.onStopped = options.onStopped
   }
 
   has(sessionId: string): boolean { return this.parked.has(sessionId) }
@@ -114,7 +117,10 @@ export class ParkedPromptManager {
       ctx: this.ctx,
       sessionId,
       ...(role === undefined ? {} : { role }),
-      onStop: (reason) => this.cancelAndDrain(sessionId, { reason: reason ?? 'stopped by user' }).then(() => undefined),
+      onStop: (reason) => {
+        this.onStopped?.(sessionId)
+        return this.cancelAndDrain(sessionId, { reason: reason ?? 'stopped by user' }).then(() => undefined)
+      },
       onError: (error) => { this.report(error) },
     })
   }
