@@ -299,3 +299,37 @@ test('real agy 1.5.27 run-4 sample: 10854/0/26/23 attributes and reconciles exac
     cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
   })
 })
+
+test('unreadable database during takeStep warns once, stops per-step claims, and keeps reconcile authoritative', (t) => {
+  const { root, dbPath } = makeDb(t, 'sid-unreadable-mid', [])
+  const warnings: string[] = []
+  const source = createStepUsageSource()
+  const cursor = createStepUsageCursor('sid-unreadable-mid', {
+    dataRoot: root,
+    source,
+    onWarning: (msg) => warnings.push(msg),
+  })
+  // Corrupt the schema mid-request so readAgyModelStepAfter returns kind: 'unknown'.
+  const db = new DatabaseSync(dbPath)
+  db.exec('drop table steps')
+  db.close()
+
+  assert.equal(cursor.takeStep(), undefined)
+  assert.equal(cursor.disabled, false)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0] ?? '', /per-step usage read failed/)
+  // Subsequent calls are latched by missedRound without repeating warnings.
+  assert.equal(cursor.takeStep(), undefined)
+  assert.equal(warnings.length, 1)
+
+  const reconciled = cursor.reconcile(promptUsage(500, 100, 50, 10))
+  assert.equal(reconciled.disabled, false)
+  assert.deepEqual(reconciled.remainder, {
+    inputTokens: 500,
+    outputTokens: 50,
+    totalTokens: 650,
+    cacheReadTokens: 100,
+    cacheWriteTokens: 0,
+    reasoningTokens: 10,
+  })
+})

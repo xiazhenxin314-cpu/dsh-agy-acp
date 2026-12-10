@@ -141,10 +141,9 @@ describe('conversation-db readOnly timeout', () => {
       readAgyModelStepBaseline('sid-lock', { dataRoot: root, timeoutMs: 20 }),
       { kind: 'unknown' },
     )
-    assert.deepEqual(
-      readAgyModelStepAfter('sid-lock', 1, { dataRoot: root, timeoutMs: 20 }),
-      { kind: 'none' },
-    )
+    const lockedStep = readAgyModelStepAfter('sid-lock', 1, { dataRoot: root, timeoutMs: 20 })
+    assert.equal(lockedStep.kind, 'unknown')
+    assert.match(lockedStep.reason ?? '', /locked|busy/i)
   })
 })
 

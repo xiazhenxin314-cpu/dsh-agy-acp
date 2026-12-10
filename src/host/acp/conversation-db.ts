@@ -14,7 +14,7 @@
  *
  * The database is internal AGY state with no public schema, so every read is
  * small, strictly parsed, and fail-closed: a malformed row reports `invalid`
- * instead of inventing counts, and an unreadable database reports `none`.
+ * instead of inventing counts, and an unreadable database reports `unknown`.
  * Connections are opened read-only, one query per call, and closed again so a
  * long-lived plugin never holds AGY's writer open.
  *
@@ -57,6 +57,7 @@ export type AgyModelStepRead =
   | { readonly kind: 'step'; readonly step: AgyModelStepUsage }
   | { readonly kind: 'invalid'; readonly index: number }
   | { readonly kind: 'none' }
+  | { readonly kind: 'unknown'; readonly reason: string }
 
 /** AGY's own latest compaction step: `undefined` means no compaction step exists. */
 export interface AgyCompactionStep {
@@ -309,14 +310,28 @@ export function readAgyModelStepBaseline(
   }
 }
 
-/** The first model-call row with `idx > afterIndex`, or `none` when there is no new row. */
+/**
+ * The first model-call row with `idx > afterIndex`.
+ *
+ * Returns `none` when the database is absent or holds no newer row, `invalid`
+ * when a row exists with malformed metadata, and `unknown` when a present
+ * database could not be opened or queried (lock timeout, schema error, path
+ * mismatch) so callers can distinguish read failures from missing rows.
+ */
 export function readAgyModelStepAfter(
   acpSessionId: string,
   afterIndex: number,
   options?: AgyConversationDbOptions,
 ): AgyModelStepRead {
   if (!Number.isSafeInteger(afterIndex) || afterIndex < 0) return { kind: 'none' }
-  const result = withDatabase<AgyModelStepRead>(acpSessionId, options, (db) => {
+  const state = resolveDatabase(acpSessionId, options)
+  if (state.kind === 'absent') return { kind: 'none' }
+  if (state.kind === 'invalid') return { kind: 'unknown', reason: 'invalid-database-path' }
+  const Ctor = loadSqlite()
+  if (Ctor === null) return { kind: 'unknown', reason: 'sqlite-unavailable' }
+  let db: SqliteDatabase | undefined
+  try {
+    db = openReadOnly(Ctor, state.path, options?.timeoutMs ?? DEFAULT_SQLITE_READ_TIMEOUT_MS)
     const row = db.prepare(
       'select idx, metadata from steps where step_type = 15 and idx > ? order by idx limit 1',
     ).get(afterIndex)
@@ -327,8 +342,11 @@ export function readAgyModelStepAfter(
     if (metadata === undefined || metadata.byteLength > MAX_METADATA_BYTES) return { kind: 'invalid', index }
     const step = parseModelStep(index, metadata)
     return step === undefined ? { kind: 'invalid', index } : { kind: 'step', step }
-  })
-  return result ?? { kind: 'none' }
+  } catch (error: unknown) {
+    return { kind: 'unknown', reason: error instanceof Error && error.message ? error.message : String(error) }
+  } finally {
+    try { db?.close() } catch { /* best effort */ }
+  }
 }
 
 /**

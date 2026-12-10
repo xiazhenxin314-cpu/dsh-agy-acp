@@ -103,7 +103,7 @@ test('rejects unsafe session ids and database files outside the data root', (t) 
   const root = makeRoot(t)
   assert.equal(readAgyCompactionStep('../../etc/passwd', { dataRoot: root }), undefined)
   assert.deepEqual(readAgyModelStepBaseline('..', { dataRoot: root }), { kind: 'unknown' })
-  assert.equal(readAgyModelStepAfter('a/b', 0, { dataRoot: root }).kind, 'none')
+  assert.equal(readAgyModelStepAfter('a/b', 0, { dataRoot: root }).kind, 'unknown')
   const outside = join(root, 'outside.db')
   const db = new DatabaseSync(outside)
   db.exec('create table steps (idx integer, step_type integer, metadata blob, step_payload blob)')
@@ -230,4 +230,20 @@ test('strict baseline distinguishes an empty history from an unreadable database
   broken.exec('create table other (x integer)')
   broken.close()
   assert.deepEqual(readAgyCompactionBaseline('sid-broken', { dataRoot: root }), { kind: 'unknown' })
+})
+
+test('readAgyModelStepAfter distinguishes absent/empty (none) from unreadable database (unknown)', (t) => {
+  const root = makeRoot(t)
+  assert.deepEqual(readAgyModelStepAfter('missing', 0, { dataRoot: root }), { kind: 'none' })
+  const invalidPath = readAgyModelStepAfter('../escape', 0, { dataRoot: root })
+  assert.equal(invalidPath.kind, 'unknown')
+
+  const broken = new DatabaseSync(join(root, 'conversations', 'sid-broken-after.db'))
+  broken.exec('create table other (x integer)')
+  broken.close()
+  const brokenRead = readAgyModelStepAfter('sid-broken-after', 0, { dataRoot: root })
+  assert.equal(brokenRead.kind, 'unknown')
+  if (brokenRead.kind === 'unknown') {
+    assert.ok(typeof brokenRead.reason === 'string' && brokenRead.reason.length > 0)
+  }
 })

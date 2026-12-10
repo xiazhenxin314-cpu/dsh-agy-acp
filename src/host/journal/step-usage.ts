@@ -184,6 +184,14 @@ export function createStepUsageCursor(
       missedRound = true
       return undefined
     }
+    if (read.kind === 'unknown') {
+      missedRound = true
+      warn(
+        options,
+        `agy-acp: per-step usage read failed (${read.reason}); falling back to prompt totals for this request`,
+      )
+      return undefined
+    }
     if (read.kind === 'invalid') {
       // Advance past the bad row so it is not retried every step, then stop claiming.
       lastIndex = read.index
