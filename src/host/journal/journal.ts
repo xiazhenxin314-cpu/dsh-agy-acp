@@ -161,6 +161,10 @@ export function createAcpTurnRecorder(options: AcpTurnRecorderOptions): AcpTurnR
       })
       call.emitted = true
       openCalls.add(call.state.acpToolCallId)
+      const liveAcpSessionId = options.getAcpSessionId?.()
+      if (options.brainReader !== undefined && liveAcpSessionId !== undefined && isSubagentOrSwarmTool(call.state)) {
+        options.brainReader.recordToolUpdate({ dshSessionId, acpSessionId: liveAcpSessionId, state: call.state, meta: { toolName: call.state.name } })
+      }
     }
   }
 

@@ -8,12 +8,12 @@ import {
   normalizeStatusTone,
   statusLabelKey,
   type WorkbenchAgentNode,
+  type WorkbenchTranslate,
 } from './api.js'
-import type { WorkbenchTranslate } from './AgentTreeView.js'
 
 export interface SwarmBoardViewProps {
   readonly snapshot: AgyWorkbenchSnapshot
-  readonly onSelectNode: (node: WorkbenchAgentNode) => void
+  readonly onSelectNode?: (node: WorkbenchAgentNode) => void
   readonly t: WorkbenchTranslate
 }
 
@@ -174,7 +174,7 @@ export function SwarmBoardView({ snapshot, onSelectNode, t }: SwarmBoardViewProp
               <BoardMessageCard
                 key={`${msg.seq}:${msg.agent}`}
                 message={msg}
-                onClickAuthor={matchedNode ? () => onSelectNode(matchedNode) : undefined}
+                onClickAuthor={matchedNode && onSelectNode ? () => onSelectNode(matchedNode) : undefined}
               />
             )
           })}
@@ -187,7 +187,7 @@ export function SwarmBoardView({ snapshot, onSelectNode, t }: SwarmBoardViewProp
 export interface SwarmMembersViewProps {
   readonly snapshot: AgyWorkbenchSnapshot
   readonly selectedNodeKey: string | null
-  readonly onSelectNode: (node: WorkbenchAgentNode) => void
+  readonly onSelectNode?: (node: WorkbenchAgentNode) => void
   readonly t: WorkbenchTranslate
 }
 
@@ -217,7 +217,7 @@ export function SwarmMembersView({
             key={node.key}
             className="agy-wb-node-card"
             data-selected={selectedNodeKey === node.key ? 'true' : undefined}
-            onClick={() => onSelectNode(node)}
+            onClick={() => onSelectNode?.(node)}
           >
             <div className="agy-wb-card-top">
               <div className="agy-wb-card-title-wrap">

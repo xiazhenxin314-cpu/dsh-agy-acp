@@ -6,7 +6,7 @@
 import type { ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { EngineStore } from '../../features/engine-toggle/store.js'
-import type { WorkbenchTranslate } from '../../features/workbench/AgentTreeView.js'
+import type { WorkbenchTranslate } from '../../features/workbench/api.js'
 import { isSwarmPluginEnabled } from '../../features/workbench/WorkbenchPanel.js'
 import {
   WorkbenchTabBody,

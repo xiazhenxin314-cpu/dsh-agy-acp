@@ -45,6 +45,7 @@ import {
 } from './telemetry/projection.js'
 import { McpToolCatalog } from './tools/mcp-catalog.js'
 import { AgyBrainReader } from './workbench/brain-reader.js'
+import { SubagentMirrorManager } from './workbench/subagent-mirror.js'
 
 export { Config }
 export const name = 'agy-acp'
@@ -85,6 +86,14 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
     })
   }
   const brainReader = new AgyBrainReader(sessionStore)
+  const subagentMirror = new SubagentMirrorManager(ctx)
+  brainReader.setSubagentUpdateListener(({ parentSessionId, item, promptText }) => {
+    const sync = async () => {
+      const transcript = item.conversationId ? await brainReader.getTranscript(item.conversationId).catch(() => undefined) : undefined
+      await subagentMirror.syncSubagent({ parentSessionId, item, promptText, transcript })
+    }
+    void sync()
+  })
 
   let persistQueue: Promise<void> = Promise.resolve()
   const defaultsTracker = new FamilyDefaultTracker({
@@ -307,6 +316,7 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
 
   for (const agent of ctx.agents.list()) driver.watchAgent(agent)
   ctx.on('agent/created', async ({ agent }) => {
+    if (agent.session.header.origin === 'subagent') return
     driver.watchAgent(agent)
     await sessionStore.hydrateEngine(agent.session).catch(() => {
       ctx.logger.warn('dsh-agy-acp: a newly created session engine state was not hydrated')
@@ -331,7 +341,7 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
     } catch { return { kind: 'reject' } }
     return next()
   }, { prepend: true })
-  ctx.effect(() => installAcpAgentDriver(ctx, driver, sessionStore, config.strictSingleModelLock), 'dsh-agy-acp: standalone session controller')
+  ctx.effect(() => installAcpAgentDriver(ctx, driver, sessionStore, config.strictSingleModelLock, (id) => subagentMirror.isMirrorChild(id)), 'dsh-agy-acp: standalone session controller')
 
   ctx.effect(
     () => installAcpCommandBridge({
@@ -417,6 +427,7 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
   })
   ctx.on('agent/disposed', ({ agent }) => {
     driver.releaseSession(agent)
+    void subagentMirror.releaseParent(agent.id)
     clearSubmoduleSessionState(agent.id)
     clearLiveAgyTelemetry(agent.id)
     brainReader.clearSession(agent.id)
@@ -445,6 +456,7 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
     projectionHandle = undefined
     telemetryProjectionHandle = undefined
     // Order matters: turns stop before their tenants, link, and login child go away.
+    await subagentMirror.dispose()
     await driver.dispose()
     await authManager.dispose()
     await pool.dispose()

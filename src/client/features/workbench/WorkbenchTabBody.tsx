@@ -8,7 +8,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { EngineStore } from '../engine-toggle/store.js'
-import type { WorkbenchTranslate } from './AgentTreeView.js'
+import type { WorkbenchTranslate } from './api.js'
 import { WorkbenchPanel } from './WorkbenchPanel.js'
 import type { LOCALE_NS } from '../../messages.js'
 

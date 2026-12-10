@@ -5,12 +5,24 @@ import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
 import { stateWithTurn } from '../gate/engine-control.js'
+import { isAgyMirrorChildId } from '../workbench/subagent-mirror.js'
 import type { AcpAgentDriver } from './acp-agent-driver.js'
 
-export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, store: AcpSessionStore, strict: boolean): () => void {
+const MIRROR_READ_ONLY_MSG = 'This Antigravity subagent session is a read-only mirror; send follow-ups to the parent session.'
+
+export function installAcpAgentDriver(
+  ctx: Context,
+  driver: AcpAgentDriver,
+  store: AcpSessionStore,
+  strict: boolean,
+  isMirrorChild: (sessionId: string) => boolean = isAgyMirrorChildId,
+): () => void {
   const controller = ctx.sessionController
   const { prompt, cancel, selectModel, updateQueue } = controller
   const rejectBusy = (reason: string): never => { throw new RemoteError('session/agent-busy', reason, { reason }) }
+  const rejectReadOnlyMirror = (): never => {
+    throw new RemoteError('session/agent-busy', MIRROR_READ_ONLY_MSG, { reason: 'read-only-mirror' })
+  }
   // Uninstalling must hand the host back even while a page still holds this
   // controller: a torn-down instance owns a closed store, so it steps aside
   // instead of failing every later prompt or model selection.
@@ -18,6 +30,7 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
   const wrappedPrompt: SessionController['prompt'] = async function (this: SessionController, request, signal) {
     signal.throwIfAborted()
     if (uninstalled) return prompt.call(this, request, signal)
+    if (isMirrorChild(request.sessionId)) return rejectReadOnlyMirror()
     if (store.isChanging(request.sessionId)) {
       await store.waitForPendingChange?.(request.sessionId, signal)
       signal?.throwIfAborted?.()
@@ -53,6 +66,7 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
   }
   const wrappedSelect: SessionController['selectModel'] = async function (this: SessionController, request) {
     if (uninstalled) return selectModel.call(this, request)
+    if (isMirrorChild(request.sessionId)) return rejectReadOnlyMirror()
     if (store.isChanging(request.sessionId)) return rejectBusy('Engine selection is in progress.')
     const result = await this.resolveAgent(request.sessionId)
     if (uninstalled) return selectModel.call(this, request)
@@ -82,6 +96,7 @@ export function installAcpAgentDriver(ctx: Context, driver: AcpAgentDriver, stor
   }
   const wrappedUpdateQueue: SessionController['updateQueue'] = async function (this: SessionController, request) {
     if (uninstalled) return updateQueue.call(this, request)
+    if (isMirrorChild(request.sessionId)) return rejectReadOnlyMirror()
     const found = await this.resolveAgent(request.sessionId)
     if (uninstalled) return updateQueue.call(this, request)
     if ('error' in found) {

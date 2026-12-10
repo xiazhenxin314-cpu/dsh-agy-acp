@@ -1,20 +1,15 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { GeminiAuroraIcon } from '../brand-marks/BrandIcons.js'
 import type { EngineSnapshot, EngineStore } from '../engine-toggle/store.js'
-import { AgentTreeView, type WorkbenchTranslate } from './AgentTreeView.js'
 import {
-  buildAgentNodes,
   formatMessageTemplate,
   getWorkbenchCounts,
-  type WorkbenchAgentNode,
+  type WorkbenchTranslate,
 } from './api.js'
 import { useWorkbenchFeed } from './feed.js'
-import { JobsDrawer } from './JobsDrawer.js'
 import { SwarmBoardView, SwarmMembersView } from './SwarmBoardView.js'
-import { TasksGraphView, type TasksViewMode } from './TasksGraphView.js'
-import { TranscriptDrawer } from './TranscriptDrawer.js'
 
-export type WorkbenchTabId = 'topology' | 'board' | 'members'
+export type WorkbenchTabId = 'board' | 'members'
 
 export interface WorkbenchPanelProps {
   readonly sessionId: string | undefined
@@ -41,10 +36,7 @@ export function WorkbenchPanel({
   const swarmEnabled = isSwarmPluginEnabled(engineSnap)
   const statusLoaded = engineSnap.status !== undefined || Boolean(engineSnap.statusFailed)
 
-  const [activeTab, setActiveTab] = useState<WorkbenchTabId>('topology')
-  const [viewMode, setViewMode] = useState<TasksViewMode>('graph')
-  const [folded, setFolded] = useState(true)
-  const [selectedNode, setSelectedNode] = useState<WorkbenchAgentNode | null>(null)
+  const [activeTab, setActiveTab] = useState<WorkbenchTabId>('board')
   // One snapshot owner per session: a remount never starts a second poll.
   const { snapshot, loading, error, refresh } = useWorkbenchFeed(
     sessionId,
@@ -53,8 +45,7 @@ export function WorkbenchPanel({
   )
 
   useEffect(() => {
-    setSelectedNode(null)
-    setActiveTab('topology')
+    setActiveTab('board')
   }, [sessionId])
 
   useEffect(() => {
@@ -63,20 +54,6 @@ export function WorkbenchPanel({
   }, [bindRefresh, refresh])
 
   const counts = useMemo(() => getWorkbenchCounts(snapshot), [snapshot])
-  const latestSelectedNode = useMemo(() => {
-    if (!selectedNode) return null
-    if (!snapshot) return selectedNode
-    if (selectedNode.kind === 'coordinator') {
-      const convId = snapshot.coordinatorConversationId ?? snapshot.acpSessionId
-      return {
-        ...selectedNode,
-        conversationId: convId,
-        statusTone: counts.running > 0 ? 'running' : 'done',
-      } satisfies WorkbenchAgentNode
-    }
-    const found = buildAgentNodes(snapshot).find((n) => n.key === selectedNode.key)
-    return found ?? selectedNode
-  }, [selectedNode, snapshot, counts.running])
 
   if (!statusLoaded) {
     return (
@@ -114,31 +91,10 @@ export function WorkbenchPanel({
     )
   }
 
-  if (latestSelectedNode) {
-    return (
-      <div className="agy-wb-root">
-        <TranscriptDrawer
-          sessionId={sessionId}
-          node={latestSelectedNode}
-          visible={visible}
-          onBack={() => setSelectedNode(null)}
-          t={t}
-        />
-      </div>
-    )
-  }
-
   const hasSwarmActivity = Boolean(
     snapshot
-    && (snapshot.mode === 'swarm' || snapshot.board.length > 0 || snapshot.members.length > 0),
+    && (snapshot.mode === 'swarm' || snapshot.board.length > 0 || snapshot.members.length > 0 || snapshot.plan !== null),
   )
-
-  const isCompletelyIdle =
-    snapshot !== undefined
-    && snapshot.mode === 'idle'
-    && counts.total === 0
-    && snapshot.board.length === 0
-    && snapshot.plan === null
 
   return (
     <div className="agy-wb-root">
@@ -173,18 +129,8 @@ export function WorkbenchPanel({
         </div>
       </div>
 
-      {/* Zero-noise Swarm strip: hidden on ordinary sessions, revealed when Swarm is active */}
       {hasSwarmActivity && (
         <div className="agy-wb-tabs" role="tablist" aria-label={t('workbench.tabTitle')}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'topology'}
-            className="agy-wb-tab-btn"
-            onClick={() => setActiveTab('topology')}
-          >
-            <span>{viewMode === 'graph' ? 'Graph' : t('workbench.tabTree')}</span>
-          </button>
           <button
             type="button"
             role="tab"
@@ -230,7 +176,7 @@ export function WorkbenchPanel({
           <div className="agy-wb-empty">
             <p className="agy-wb-empty-desc">{t('workbench.loading')}</p>
           </div>
-        ) : isCompletelyIdle ? (
+        ) : !hasSwarmActivity ? (
           <div className="agy-wb-empty">
             <div className="agy-wb-empty-icon">
               <GeminiAuroraIcon size={20} />
@@ -238,40 +184,12 @@ export function WorkbenchPanel({
             <p className="agy-wb-empty-title">{t('workbench.idleTitle')}</p>
             <p className="agy-wb-empty-desc">{t('workbench.idleDesc')}</p>
           </div>
-        ) : activeTab === 'board' && hasSwarmActivity ? (
-          <SwarmBoardView snapshot={snapshot} onSelectNode={setSelectedNode} t={t} />
-        ) : activeTab === 'members' && hasSwarmActivity ? (
-          <SwarmMembersView snapshot={snapshot} selectedNodeKey={null} onSelectNode={setSelectedNode} t={t} />
-        ) : viewMode === 'graph' ? (
-          <TasksGraphView
-            snapshot={snapshot}
-            folded={folded}
-            onToggleFold={() => setFolded((f) => !f)}
-            onSwitchMode={setViewMode}
-            onSelectNode={setSelectedNode}
-            t={t}
-          />
+        ) : activeTab === 'members' ? (
+          <SwarmMembersView snapshot={snapshot} selectedNodeKey={null} t={t} />
         ) : (
-          <AgentTreeView
-            snapshot={snapshot}
-            folded={folded}
-            onToggleFold={() => setFolded((f) => !f)}
-            onSwitchMode={setViewMode}
-            onSelectNode={setSelectedNode}
-            t={t}
-          />
+          <SwarmBoardView snapshot={snapshot} t={t} />
         )}
       </div>
-
-      {snapshot && !isCompletelyIdle && (
-        <JobsDrawer
-          sessionId={sessionId}
-          snapshot={snapshot}
-          agentCount={counts.total}
-          onSelectNode={setSelectedNode}
-          t={t}
-        />
-      )}
     </div>
   )
 }

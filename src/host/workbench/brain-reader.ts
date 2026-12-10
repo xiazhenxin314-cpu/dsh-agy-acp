@@ -53,6 +53,14 @@ export class AgyBrainReader {
     })
   }
 
+  private onSubagentUpdate?: (input: { readonly parentSessionId: string; readonly item: AgySubagentItem; readonly promptText?: string }) => void
+
+  setSubagentUpdateListener(
+    fn: ((input: { readonly parentSessionId: string; readonly item: AgySubagentItem; readonly promptText?: string }) => void) | undefined,
+  ): void {
+    this.onSubagentUpdate = fn
+  }
+
   constructor(
     private readonly sessionStore?: SessionLookupLike,
     brainRoots?: readonly string[],
@@ -178,6 +186,11 @@ export class AgyBrainReader {
 
     sessionMap.set(input.state.acpToolCallId, item)
     this.cache.invalidate(input.dshSessionId)
+    this.onSubagentUpdate?.({
+      parentSessionId: input.dshSessionId,
+      item,
+      ...(typeof rawTask === 'string' && rawTask.trim() ? { promptText: rawTask.trim() } : {}),
+    })
   }
 
   private buildArtifactRefs(meta: SwarmToolMetaLike): AgyArtifactRef[] {

@@ -82,8 +82,6 @@ test('a partial profile registers only the supported slots and releases all effe
     'conversation.input.left',
     'conversation.input.overlay',
     'conversation.input.right',
-    'conversation.session.panel.section',
-    'conversation.session.panel.section.actions',
     'settings.section',
     'settings.section.icon',
     'sidebar.session.action',
@@ -94,13 +92,8 @@ test('a partial profile registers only the supported slots and releases all effe
   ])
   const tools = [...registrations].filter(record => record.options.name === 'tool.call.toolview')
   assert.deepEqual(tools.map(({ options }) => options.key), ['invoke_subagent'])
-  const section = [...registrations].find(record => record.options.name === 'conversation.session.panel.section')
-  assert.equal(section?.options.id, 'agy-subagents')
-  assert.equal(section?.options.order, 210)
-  assert.equal(typeof section?.options.label === 'function' ? section.options.label() : section?.options.label, 'panel.subagents.title')
-  assert.equal(section?.options.locale, 'agy-acp')
-  const sectionActions = [...registrations].find(record => record.options.name === 'conversation.session.panel.section.actions')
-  assert.equal(sectionActions?.options.key, 'agy-subagents')
+  assert.equal([...registrations].find(record => record.options.name === 'conversation.session.panel.section'), undefined)
+  assert.equal([...registrations].find(record => record.options.name === 'conversation.session.panel.section.actions'), undefined)
   const noticeNode = [...registrations].find(record => record.options.name === 'conversation.chat.node')
   assert.equal(noticeNode?.options.key, 'agy-notice')
   const noticeDefinition = [...definitions].find(definition => (definition as { kind?: unknown }).kind === 'agy-notice')

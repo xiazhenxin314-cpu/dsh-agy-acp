@@ -300,9 +300,8 @@ test('Module 3: workbench right sidebar degrades gracefully without sidebarRight
   const treeText = collectText(populatedTree)
   assert.match(treeText, /Phase 7 Swarm/)
   assert.match(treeText, /worker-1/)
-  assert.match(treeText, /Background Tasks & Outputs/)
-  assert.match(treeText, /snap\.png/)
-  assert.equal(findAllElements(populatedTree, el => el.props['data-tg-card'] === 'true').length, 3)
+  assert.match(treeText, /Verify everything/)
+  assert.match(treeText, /workbench\.boardFeed/)
 })
 
 test('Module 3 & 4: AcpOtherCard renders subagent/swarm/images/resources, Settings shows 3 submodules + forwardWorkspaceInstructions, and surface CSS hides PTC badge', async t => {

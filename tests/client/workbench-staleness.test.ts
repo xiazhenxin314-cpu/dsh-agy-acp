@@ -216,68 +216,6 @@ type DrawerProps = {
   t: (key: string) => string
 }
 
-test('transcript clears on conversation switch, sends sessionId, and closes the lightbox on back', async () => {
-  const { TranscriptDrawer } = loadClientModule<{ TranscriptDrawer: (props: DrawerProps) => React.ReactNode }>('src/client/features/workbench/TranscriptDrawer.tsx')
-  const dom = installDom()
-  let releaseB: ((value: unknown) => void) | undefined
-  const net = stubFetch((url) => {
-    const parsed = new URL(url, 'https://localhost')
-    if (!parsed.pathname.endsWith('/workbench/transcript')) return { entries: [] }
-    const convId = parsed.searchParams.get('convId')
-    if (convId === 'conv-B') return new Promise(resolve => { releaseB = resolve })
-    return { convId, entries: [{ index: 0, type: 'planner', text: 'ALPHA-ENTRY' }] }
-  })
-  const t = (key: string) => key
-  let back = 0
-  const nodeA = {
-    key: 'conv:conv-A',
-    kind: 'subagent',
-    name: 'worker',
-    title: 'Worker',
-    role: null,
-    model: null,
-    statusTone: 'running',
-    statusRaw: 'working',
-    conversationId: 'conv-A',
-    stepCount: 1,
-    lastActivity: 'tick',
-    error: null,
-    artifacts: [artifact('shot.png')],
-    wakeMode: null,
-    waitSince: null,
-    lastReadSeq: null,
-    updatedAt: null,
-  }
-  const render = (node: Record<string, unknown>) => dom.mount(React.createElement(TranscriptDrawer, {
-    sessionId: 'sess-1', node, visible: true, onBack: () => { back += 1 }, t,
-  }))
-  try {
-    render(nodeA)
-    await flush()
-    assert.match(dom.container.textContent ?? '', /ALPHA-ENTRY/)
-    assert.ok(net.calls[0]?.url.includes('sessionId=sess-1'))
-    assert.ok(net.calls[0]?.url.includes('convId=conv-A'))
-    const img = dom.container.querySelector('img.agy-wb-artifact-img')
-    assert.ok(img?.getAttribute('src')?.includes('sessionId=sess-1'))
-
-    const thumb = dom.container.querySelector('.agy-wb-artifact-thumb') as HTMLElement
-    await act(async () => { thumb.click() })
-    assert.ok(dom.container.querySelector('.agy-wb-lightbox'))
-    await act(async () => { (dom.container.querySelector('.agy-wb-back-btn') as HTMLElement).click() })
-    assert.equal(back, 1)
-    assert.equal(dom.container.querySelector('.agy-wb-lightbox'), null, 'back dismisses the lightbox')
-
-    render({ ...nodeA, conversationId: 'conv-B', stepCount: 2 })
-    await flush()
-    assert.doesNotMatch(dom.container.textContent ?? '', /ALPHA-ENTRY/, 'stale transcript must not survive a switch')
-    releaseB?.({ entries: [] })
-    await flush()
-  } finally {
-    net.restore()
-    dom.restore()
-  }
-})
-
 test('panel shares one snapshot owner and never shows the previous session after a switch', async () => {
   const { WorkbenchPanel } = loadClientModule<{ WorkbenchPanel: (props: Record<string, unknown>) => React.ReactNode }>('src/client/features/workbench/WorkbenchPanel.tsx')
   const dom = installDom()

@@ -12,6 +12,8 @@ import type {
   AgyWorkbenchSnapshot,
 } from '../../../shared/workbench-contracts.js'
 
+export type WorkbenchTranslate = (key: string) => string
+
 export type WorkbenchStatusTone = 'running' | 'waiting' | 'done' | 'failed' | 'stopped' | 'unknown'
 
 export interface WorkbenchAgentNode {
