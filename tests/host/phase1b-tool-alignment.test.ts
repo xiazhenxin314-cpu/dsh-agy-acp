@@ -65,6 +65,23 @@ describe('Phase 1B: bash native TerminalBlock contract', () => {
     assert.equal(text, 'all green\n[exit code: 2]')
     assert.equal((payload.meta as Record<string, unknown>).exitCode, 2)
   })
+
+  it('keeps isError=false for failed run_command with wire exit_code so TerminalBlock renders ExitCodeBadge', () => {
+    const state = createToolState({
+      toolCallId: 'tc-bash-nonzero',
+      name: 'run_command',
+      title: 'Run failing test',
+      kind: 'execute',
+      status: 'failed',
+      rawInput: { CommandLine: 'exit 1' },
+      content: [{ type: 'content', content: { type: 'text', text: 'boom' } }],
+      rawOutput: { exit_code: 1 },
+    })
+    const { payload } = buildAcpToolResultPayload(state, brandString<ToolCallId>('tc-bash-nonzero'), undefined, 'ACP_FAILED')
+    assert.equal(payload.message.isError, false)
+    assert.equal((payload.message.content[0] as { text: string }).text, 'boom\n[exit code: 1]')
+    assert.equal((payload.meta as Record<string, unknown>).exitCode, 1)
+  })
 })
 
 describe('Phase 1B: truthful parameter-level native mapping for read/search/web', () => {

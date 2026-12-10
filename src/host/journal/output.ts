@@ -119,18 +119,19 @@ export function buildAcpToolResultPayload(
   failure: { readonly code: string; readonly reason: string } | undefined,
   fallbackCode: string,
 ): { readonly payload: AcpToolResultPayload; readonly presentation: ExtendedAcpToolMeta } {
-  const isError = failure !== undefined || state.status === 'failed'
   const presentation = buildPresentationMeta(state)
   const nativeMeta = buildAgyToolMeta(state, presentation)
   const rawBody = failure?.reason ?? (presentation.outputText?.trim() || presentation.title || '')
   const exitCode = typeof nativeMeta.exitCode === 'number' && Number.isInteger(nativeMeta.exitCode)
     ? nativeMeta.exitCode
     : undefined
-  const body = failure === undefined
+  const bashWithExitCode = failure === undefined
     && state.name === AGY_WIRE_TOOL.command
     && exitCode !== undefined
-    ? formatBashExitBody(rawBody, exitCode)
-    : rawBody
+  // DSH's native TerminalBlock suppresses itself when isError === true; when
+  // run_command carries a wire exit_code, surface it via the trailer so ExitCodeBadge renders.
+  const isError = failure !== undefined || (state.status === 'failed' && !bashWithExitCode)
+  const body = bashWithExitCode ? formatBashExitBody(rawBody, exitCode) : rawBody
   return {
     payload: {
       message: createToolResultMessage({ callId, content: [{ type: 'text', text: body }], isError }),

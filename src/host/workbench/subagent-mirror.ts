@@ -5,19 +5,31 @@
  *
  * Both DSH's native right sidebar and `DSH-better-sidebar` consume these
  * standard durable records (`subagent/catalog` v1 on parent, `subagent/descriptor`
- * v3 + `turn/start`..`turn/end` on child) with zero custom sidebar coupling.
+ * v3 + `turn/start`..`step/start`..`assistant/message`..`step/end`..`turn/end`
+ * on child) with zero custom sidebar coupling.
  */
-import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionHeaderMeta, TurnEndReason } from '@deepseek-ai/dsh-session'
 import type { AgySubagentItem, AgyTranscriptEntry } from '../../shared/workbench-contracts.js'
 import { getOptionalService } from '../service-lookup.js'
+import {
+  AGY_MIRROR_PREFIX,
+  appendCustomEvent,
+  deriveMirrorChildId,
+  formatTranscriptEntry,
+  isAgyMirrorChildId,
+  readSessionEvents,
+  reconstructMirrorState,
+  sanitizeLabel,
+  truncateText,
+} from './subagent-mirror-helpers.js'
 
-export const AGY_MIRROR_PREFIX = 'agym-'
-const MAX_ENTRY_CHARS = 8_192
+export { AGY_MIRROR_PREFIX, deriveMirrorChildId, isAgyMirrorChildId }
+
 const MAX_ENTRIES_PER_SYNC = 40
+const MAX_TERMINAL_ENTRIES = 200
 
 interface SessionDataServiceLike {
   create(id: string, meta: SessionHeaderMeta): Promise<unknown>
@@ -42,6 +54,7 @@ export interface MirrorSubagentInput {
   readonly item: AgySubagentItem
   readonly promptText?: string | undefined
   readonly transcript?: readonly AgyTranscriptEntry[] | undefined
+  readonly loadTranscript?: (() => Promise<readonly AgyTranscriptEntry[] | undefined>) | undefined
 }
 
 interface ActiveMirror {
@@ -57,87 +70,11 @@ interface ActiveMirror {
   settled: boolean
 }
 
-function appendCustomEvent(session: Session, type: string, data: unknown): void {
-  const fn = session.append as unknown as (t: string, d: unknown) => unknown
-  fn.call(session, type, data)
-}
-
-function truncateText(text: string, max = MAX_ENTRY_CHARS): string {
-  if (text.length <= max) return text
-  return `${text.slice(0, max - 16)}\n...[truncated]`
-}
-
-function sanitizeLabel(item: AgySubagentItem): string {
-  const raw = item.agentName && item.title && item.title !== item.agentName
-    ? `${item.agentName}: ${item.title}`
-    : (item.agentName || item.title || 'Antigravity Subagent')
-  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 120)
-  // DSH subagent/catalog reserves the 'Side: ' prefix for side-questions.
-  return cleaned.startsWith('Side: ') ? `AGY ${cleaned}` : cleaned
-}
-
-export function deriveMirrorChildId(parentSessionId: string, stableKey: string): string {
-  const digest = createHash('sha256').update(`${parentSessionId}:${stableKey}`).digest('hex').slice(0, 24)
-  return `${AGY_MIRROR_PREFIX}${digest}`
-}
-
-export function isAgyMirrorChildId(sessionId: string): boolean {
-  return sessionId.startsWith(AGY_MIRROR_PREFIX)
-}
-
-function hasCatalogEntry(parent: Session, childId: string): boolean {
-  try {
-    const events = (parent as unknown as {
-      events?: readonly { type?: string; data?: { childId?: string } }[]
-    }).events
-    if (!Array.isArray(events)) return false
-    return events.some((ev) => ev?.type === 'subagent/catalog' && ev.data?.childId === childId)
-  } catch {
-    return false
-  }
-}
-
-function hasDescriptorEvent(child: Session): boolean {
-  try {
-    const events = (child as unknown as {
-      events?: readonly { type?: string }[]
-    }).events
-    if (!Array.isArray(events)) return false
-    return events.some((ev) => ev?.type === 'subagent/descriptor')
-  } catch {
-    return false
-  }
-}
-
-function formatTranscriptEntry(entry: AgyTranscriptEntry): { readonly role: 'user' | 'assistant'; readonly text: string } | null {
-  if (entry.type === 'user') {
-    const text = (entry.text ?? '').trim()
-    return text ? { role: 'user', text: truncateText(text) } : null
-  }
-  if (entry.type === 'thought') {
-    const text = (entry.thinking ?? entry.text ?? '').trim()
-    return text ? { role: 'assistant', text: truncateText(`[thought] ${text}`) } : null
-  }
-  if (entry.type === 'tool_call') {
-    const label = entry.toolName?.trim() || 'tool'
-    const body = (entry.text ?? (entry.args !== undefined ? JSON.stringify(entry.args) : '')).trim()
-    return { role: 'assistant', text: truncateText(`[tool:${label}] ${body}`.trim()) }
-  }
-  if (entry.type === 'tool_result') {
-    const label = entry.toolName?.trim() || 'tool'
-    const body = (entry.text ?? (entry.result !== undefined ? JSON.stringify(entry.result) : '')).trim()
-    return body ? { role: 'assistant', text: truncateText(`[result:${label}] ${body}`) } : null
-  }
-  const text = (entry.text ?? '').trim()
-  if (!text) return null
-  const prefix = entry.type === 'error' ? '[error] ' : ''
-  return { role: 'assistant', text: truncateText(`${prefix}${text}`) }
-}
-
 export class SubagentMirrorManager {
   private readonly mirrors = new Map<string, ActiveMirror>()
   private readonly keyToChildId = new Map<string, string>()
   private readonly parentChildren = new Map<string, Set<string>>()
+  private readonly releasedParents = new Set<string>()
   private readonly cataloged = new Set<string>()
   private readonly inflight = new Map<string, Promise<void>>()
   private disposed = false
@@ -150,10 +87,12 @@ export class SubagentMirrorManager {
 
   /**
    * Synchronize one AGY subagent / Swarm member into a read-only DSH child
-   * Session. Serialized per childId to prevent overlapping append races.
+   * Session. Serialized per childId so `loadTranscript()` and event appends
+   * never race out of order.
    */
   syncSubagent(input: MirrorSubagentInput): Promise<void> {
     if (this.disposed) return Promise.resolve()
+    this.releasedParents.delete(input.parentSessionId)
     const parentAgent = this.getParentAgent(input.parentSessionId)
     if (!parentAgent) return Promise.resolve()
     if (parentAgent.session.header.origin === 'subagent') return Promise.resolve()
@@ -174,13 +113,20 @@ export class SubagentMirrorManager {
   }
 
   async releaseParent(parentSessionId: string): Promise<void> {
-    const children = this.parentChildren.get(parentSessionId)
-    if (!children) return
-    this.parentChildren.delete(parentSessionId)
-    const ids = [...children]
-    await Promise.all(ids.map((id) => this.finalizeMirror(id, { kind: 'aborted', reason: { kind: 'hook', reason: 'agy-mirror:disposed' } })))
+    this.releasedParents.add(parentSessionId)
+    const childIds = new Set<string>(this.parentChildren.get(parentSessionId) ?? [])
     for (const [k, v] of this.keyToChildId) {
-      if (k.startsWith(`${parentSessionId}:`) || children.has(v)) {
+      if (k.startsWith(`${parentSessionId}:`)) childIds.add(v)
+    }
+    await Promise.all([...childIds].map((id) => this.inflight.get(id)?.catch(() => {})))
+    const activeChildren = this.parentChildren.get(parentSessionId)
+    if (activeChildren) {
+      for (const id of activeChildren) childIds.add(id)
+      this.parentChildren.delete(parentSessionId)
+    }
+    await Promise.all([...childIds].map((id) => this.finalizeMirror(id, { kind: 'aborted', reason: { kind: 'hook', reason: 'agy-mirror:disposed' } })))
+    for (const [k, v] of this.keyToChildId) {
+      if (k.startsWith(`${parentSessionId}:`) || childIds.has(v)) {
         this.keyToChildId.delete(k)
       }
     }
@@ -188,11 +134,17 @@ export class SubagentMirrorManager {
 
   async dispose(): Promise<void> {
     this.disposed = true
+    await Promise.all([...this.inflight.values()].map((p) => p.catch(() => {})))
     const ids = [...this.mirrors.keys()]
     await Promise.all(ids.map((id) => this.finalizeMirror(id, { kind: 'aborted', reason: { kind: 'hook', reason: 'agy-mirror:disposed' } })))
     this.parentChildren.clear()
     this.keyToChildId.clear()
     this.cataloged.clear()
+    this.releasedParents.clear()
+  }
+
+  private isTornDown(parentSessionId: string): boolean {
+    return this.disposed || this.releasedParents.has(parentSessionId)
   }
 
   private getParentAgent(parentSessionId: string): Agent | undefined {
@@ -221,6 +173,7 @@ export class SubagentMirrorManager {
     childId: string,
     item: AgySubagentItem,
   ): Promise<ActiveMirror | undefined> {
+    if (this.isTornDown(parentSession.id)) return undefined
     const existing = this.mirrors.get(childId)
     if (existing) return existing
 
@@ -251,6 +204,7 @@ export class SubagentMirrorManager {
       const alreadyExists = typeof sessionData.exists === 'function'
         ? await sessionData.exists(childId).catch(() => false)
         : false
+      if (this.isTornDown(parentSession.id)) return undefined
       if (alreadyExists) {
         data = await sessionData.open(childId, { mode: 'write' })
         mode = 'restore'
@@ -262,12 +216,21 @@ export class SubagentMirrorManager {
           mode = 'restore'
         }
       }
+      if (this.isTornDown(parentSession.id)) return undefined
       session = await sessions.prepare(data, { mode })
+      if (this.isTornDown(parentSession.id)) return undefined
       detach = sessions.enter(session)
       sessions.announce?.(session)
     }
 
-    if (!hasDescriptorEvent(session)) {
+    const childEvents = await readSessionEvents(session)
+    if (this.isTornDown(parentSession.id)) {
+      try { detach() } catch {}
+      return undefined
+    }
+    const restored = reconstructMirrorState(childEvents)
+
+    if (!restored.hasDescriptor) {
       appendCustomEvent(session, 'subagent/descriptor', {
         version: 3,
         mode: 'one-shot',
@@ -277,29 +240,48 @@ export class SubagentMirrorManager {
     }
 
     const catalogKey = `${parentSession.id}:${childId}`
-    if (!this.cataloged.has(catalogKey) && !hasCatalogEntry(parentSession, childId)) {
-      appendCustomEvent(parentSession, 'subagent/catalog', {
-        version: 1,
-        childId,
-        childCreatedAt: createdAt,
-        mode: 'one-shot',
-        label,
-      })
-      await sessions.flush?.(parentSession).catch(() => {})
+    if (!this.cataloged.has(catalogKey)) {
+      const parentEvents = await readSessionEvents(parentSession)
+      if (this.isTornDown(parentSession.id)) {
+        try { detach() } catch {}
+        return undefined
+      }
+      const alreadyCataloged = parentEvents.some(
+        (ev) => ev?.type === 'subagent/catalog' && ev.data?.childId === childId,
+      )
+      if (!alreadyCataloged) {
+        appendCustomEvent(parentSession, 'subagent/catalog', {
+          version: 1,
+          childId,
+          childCreatedAt: createdAt,
+          mode: 'one-shot',
+          label,
+        })
+        await sessions.flush?.(parentSession).catch(() => {})
+      }
+      this.cataloged.add(catalogKey)
     }
-    this.cataloged.add(catalogKey)
+
+    if (this.isTornDown(parentSession.id)) {
+      try { detach() } catch {}
+      return undefined
+    }
 
     const mirror: ActiveMirror = {
       childId,
       parentSessionId: parentSession.id,
       session,
       detach,
-      turnOpen: false,
-      step: 0,
-      promptWritten: false,
-      lastMirroredIndex: 0,
+      turnOpen: restored.turnOpen,
+      step: restored.step,
+      promptWritten: restored.promptWritten,
+      lastMirroredIndex: restored.mirroredEntries,
       lastStatus: item.status,
-      settled: false,
+      settled: restored.settled,
+    }
+    if (mirror.settled) {
+      try { detach() } catch {}
+      return mirror
     }
     this.mirrors.set(childId, mirror)
     let set = this.parentChildren.get(parentSession.id)
@@ -316,9 +298,12 @@ export class SubagentMirrorManager {
     childId: string,
     input: MirrorSubagentInput,
   ): Promise<void> {
-    if (this.disposed) return
+    if (this.isTornDown(parentSession.id)) return
     const mirror = await this.ensureMirror(parentSession, childId, input.item)
-    if (!mirror || mirror.settled) return
+    if (!mirror || mirror.settled || this.isTornDown(parentSession.id)) return
+
+    const transcript = input.transcript ?? (input.loadTranscript ? await input.loadTranscript().catch(() => undefined) : undefined)
+    if (this.isTornDown(parentSession.id) || mirror.settled) return
 
     const sessions = getOptionalService<SessionsServiceLike>(this.ctx, 'sessions')
     const { item } = input
@@ -335,7 +320,7 @@ export class SubagentMirrorManager {
           'user/message',
           createUserMessage({
             content: [{ type: 'text', text: truncateText(prompt) }],
-            source: { kind: 'plugin', plugin: 'agy-acp' } as never,
+            source: { kind: 'user' },
           }),
           { surfaceOp: 'append' },
         )
@@ -343,10 +328,12 @@ export class SubagentMirrorManager {
       mirror.promptWritten = true
     }
 
-    if (input.transcript && input.transcript.length > mirror.lastMirroredIndex) {
-      const slice = input.transcript.slice(
+    const isTerminal = item.status === 'completed' || item.status === 'failed'
+    if (transcript && transcript.length > mirror.lastMirroredIndex) {
+      const batchLimit = isTerminal ? MAX_TERMINAL_ENTRIES : MAX_ENTRIES_PER_SYNC
+      const slice = transcript.slice(
         mirror.lastMirroredIndex,
-        mirror.lastMirroredIndex + MAX_ENTRIES_PER_SYNC,
+        mirror.lastMirroredIndex + batchLimit,
       )
       for (const entry of slice) {
         this.appendTranscriptEntry(mirror, entry)
@@ -354,24 +341,10 @@ export class SubagentMirrorManager {
       mirror.lastMirroredIndex += slice.length
     }
 
-    const isTerminal = item.status === 'completed' || item.status === 'failed'
     if (isTerminal) {
       const summary = (item.error ?? item.lastActivity ?? '').trim()
       if (summary && mirror.step === 0) {
-        mirror.step += 1
-        mirror.session.append(
-          'assistant/message',
-          {
-            turn: 1,
-            step: mirror.step,
-            message: createAssistantMessage({
-              content: [{ type: 'text', text: truncateText(summary) }],
-              source: { provider: 'agy-acp', model: 'subagent' },
-            }),
-            stream: [],
-          },
-          { surfaceOp: 'append' },
-        )
+        this.appendAssistantStep(mirror, truncateText(summary))
       }
       const reason: TurnEndReason = item.status === 'completed'
         ? { kind: 'completed' }
@@ -384,6 +357,25 @@ export class SubagentMirrorManager {
     await sessions?.flush?.(mirror.session).catch(() => {})
   }
 
+  private appendAssistantStep(mirror: ActiveMirror, text: string): void {
+    mirror.step += 1
+    mirror.session.append('step/start', { turn: 1, step: mirror.step })
+    mirror.session.append(
+      'assistant/message',
+      {
+        turn: 1,
+        step: mirror.step,
+        message: createAssistantMessage({
+          content: [{ type: 'text', text }],
+          source: { provider: 'agy-acp', model: 'subagent' },
+        }),
+        stream: [],
+      },
+      { surfaceOp: 'append' },
+    )
+    mirror.session.append('step/end', { turn: 1, step: mirror.step })
+  }
+
   private appendTranscriptEntry(mirror: ActiveMirror, entry: AgyTranscriptEntry): void {
     const formatted = formatTranscriptEntry(entry)
     if (!formatted) return
@@ -392,26 +384,13 @@ export class SubagentMirrorManager {
         'user/message',
         createUserMessage({
           content: [{ type: 'text', text: formatted.text }],
-          source: { kind: 'plugin', plugin: 'agy-acp' } as never,
+          source: { kind: 'user' },
         }),
         { surfaceOp: 'append' },
       )
       return
     }
-    mirror.step += 1
-    mirror.session.append(
-      'assistant/message',
-      {
-        turn: 1,
-        step: mirror.step,
-        message: createAssistantMessage({
-          content: [{ type: 'text', text: formatted.text }],
-          source: { provider: 'agy-acp', model: 'subagent' },
-        }),
-        stream: [],
-      },
-      { surfaceOp: 'append' },
-    )
+    this.appendAssistantStep(mirror, formatted.text)
   }
 
   private async finalizeMirror(childId: string, reason: TurnEndReason): Promise<void> {

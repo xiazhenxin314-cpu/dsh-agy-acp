@@ -88,11 +88,12 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
   const brainReader = new AgyBrainReader(sessionStore)
   const subagentMirror = new SubagentMirrorManager(ctx)
   brainReader.setSubagentUpdateListener(({ parentSessionId, item, promptText }) => {
-    const sync = async () => {
-      const transcript = item.conversationId ? await brainReader.getTranscript(item.conversationId).catch(() => undefined) : undefined
-      await subagentMirror.syncSubagent({ parentSessionId, item, promptText, transcript })
-    }
-    void sync()
+    void subagentMirror.syncSubagent({
+      parentSessionId,
+      item,
+      promptText,
+      ...(item.conversationId ? { loadTranscript: () => brainReader.getTranscript(item.conversationId!) } : {}),
+    })
   })
 
   let persistQueue: Promise<void> = Promise.resolve()

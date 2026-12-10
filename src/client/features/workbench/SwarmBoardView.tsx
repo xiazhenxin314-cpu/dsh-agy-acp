@@ -212,12 +212,11 @@ export function SwarmMembersView({
       {nodes.map((node) => {
         const imageCount = node.artifacts.filter(isImageArtifact).length
         return (
-          <button
-            type="button"
+          <div
             key={node.key}
             className="agy-wb-node-card"
             data-selected={selectedNodeKey === node.key ? 'true' : undefined}
-            onClick={() => onSelectNode?.(node)}
+            onClick={onSelectNode ? () => onSelectNode(node) : undefined}
           >
             <div className="agy-wb-card-top">
               <div className="agy-wb-card-title-wrap">
@@ -260,7 +259,7 @@ export function SwarmMembersView({
             ) : node.lastActivity ? (
               <div className="agy-wb-card-activity">{node.lastActivity}</div>
             ) : null}
-          </button>
+          </div>
         )
       })}
     </div>
