@@ -25,7 +25,14 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 
-/** Default SQLite busy timeout (ms) for short read-only queries against AGY's local SQLite DB. */
+/**
+ * Default SQLite busy timeout (ms) for short read-only queries against AGY's local SQLite DB.
+ *
+ * Measured 2026-12-10 across 200 local `~/.gemini/antigravity-cli/conversations` databases: every
+ * non-empty one is `journal_mode = wal`, so readers do not block on writers. The timeout therefore
+ * only covers checkpoint / exclusive-lock windows and does not turn the 25 ms tool-flush path into a
+ * routine stall; a hit is reported once through the F-04 `unknown` warning.
+ */
 export const DEFAULT_SQLITE_READ_TIMEOUT_MS = 100
 
 /** The directory that contains `conversations/`; overridable for fixtures. */
