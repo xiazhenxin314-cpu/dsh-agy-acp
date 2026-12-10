@@ -6,8 +6,12 @@
  * Only measured wire facts become native identities (WIRE-FACTS W-6/W-7):
  *   `write_file {Path, Content}`              -> native `write`
  *   `edit_file {Path, Target, Replacement}`   -> native `edit`
- *   `run_command {CommandLine}`               -> native `bash`
- *   `read_file {Path}`                        -> generic (no result fields on the wire)
+ *   `run_command {CommandLine}`               -> native `bash` (with non-empty `description`)
+ *   `read_file {Path}`                        -> native `read` (row/grouping/Session Lens; body falls back honestly)
+ *   `grep_search {Query|Pattern}`             -> native `grep` (row/grouping; body falls back honestly)
+ *   `find_by_name {Pattern}`                  -> native `glob` (row/grouping; body falls back honestly)
+ *   `search_web {query|queries}`              -> native `web_search` (row/grouping; body falls back honestly)
+ *   `read_url_content {Url|url}`              -> native `web_fetch` (row/link menu/grouping; body falls back honestly)
  *   `invoke_subagent {Prompt, Role}`          -> own card under the exact wire name
  * Everything else keeps its ACP name and raw arguments and renders generic.
  * A measured name whose arguments are incomplete falls back to that generic
@@ -106,6 +110,15 @@ function argString(raw: Record<string, unknown> | undefined, key: string): strin
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
+/** First non-empty string across a list of candidate argument keys. */
+function firstArgString(raw: Record<string, unknown> | undefined, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = argString(raw, key)
+    if (value !== undefined) return value
+  }
+  return undefined
+}
+
 /** A string argument where `''` is meaningful (file bodies, replacement text). */
 function argText(raw: Record<string, unknown> | undefined, key: string): string | undefined {
   const value = raw?.[key]
@@ -124,6 +137,19 @@ function normalizeLocalPath(raw: string | undefined): string | undefined {
     }
   }
   return trimmed
+}
+
+function firstCommandLine(command: string): string {
+  return command.split(/\r?\n/u, 1)[0]?.trim() || command
+}
+
+function stringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out = value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+  return out.length > 0 ? out : undefined
 }
 
 /**
@@ -188,8 +214,70 @@ const NATIVE_RECIPES: readonly NativeRecipe[] = [
     wireName: WIRE.command,
     nativeName: 'bash',
     build: (call) => {
-      const command = argString(asRecord(call.rawInput), ARG.command.commandLine)
-      return command === undefined ? undefined : { command }
+      const raw = asRecord(call.rawInput)
+      const command = argString(raw, ARG.command.commandLine)
+      if (command === undefined) return undefined
+      // DSH `shellCall` treats omitted `description` as a persistent shell,
+      // which causes `terminalCardModel` to return null after settlement.
+      // Derive a truthful description strictly from wire args (never `title`).
+      const description = firstArgString(raw, [ARG.command.description, 'description']) ?? firstCommandLine(command)
+      const workdir = normalizeLocalPath(firstArgString(raw, [ARG.command.cwd, 'cwd', 'workdir']))
+      return {
+        command,
+        description,
+        ...(workdir !== undefined ? { workdir } : {}),
+      }
+    },
+  },
+  {
+    wireName: WIRE.read,
+    nativeName: 'read',
+    build: (call) => {
+      const raw = asRecord(call.rawInput)
+      const filePath = normalizeLocalPath(firstArgString(raw, [ARG.read.path, 'path', 'file_path']))
+      return filePath === undefined ? undefined : { file_path: filePath }
+    },
+  },
+  {
+    wireName: WIRE.grep,
+    nativeName: 'grep',
+    build: (call) => {
+      const raw = asRecord(call.rawInput)
+      const pattern = firstArgString(raw, [ARG.grep.query, ARG.grep.pattern, 'query', 'pattern'])
+      if (pattern === undefined) return undefined
+      const path = normalizeLocalPath(firstArgString(raw, [ARG.grep.searchPath, ARG.grep.path, 'path']))
+      return path === undefined ? { pattern } : { pattern, path }
+    },
+  },
+  {
+    wireName: WIRE.glob,
+    nativeName: 'glob',
+    build: (call) => {
+      const raw = asRecord(call.rawInput)
+      const pattern = firstArgString(raw, [ARG.glob.pattern, 'pattern'])
+      if (pattern === undefined) return undefined
+      const path = normalizeLocalPath(firstArgString(raw, [ARG.glob.searchDirectory, ARG.glob.path, 'path']))
+      return path === undefined ? { pattern } : { pattern, path }
+    },
+  },
+  {
+    wireName: WIRE.webSearch,
+    nativeName: 'web_search',
+    build: (call) => {
+      const raw = asRecord(call.rawInput)
+      const queries = stringList(raw?.[ARG.webSearch.queries])
+      if (queries !== undefined) return { queries }
+      const query = firstArgString(raw, [ARG.webSearch.query, ARG.webSearch.queryPascal])
+      return query === undefined ? undefined : { queries: [query] }
+    },
+  },
+  {
+    wireName: WIRE.webFetch,
+    nativeName: 'web_fetch',
+    build: (call) => {
+      const raw = asRecord(call.rawInput)
+      const url = firstArgString(raw, [ARG.webFetch.url, ARG.webFetch.urlLower])
+      return url === undefined ? undefined : { url }
     },
   },
 ]
@@ -206,8 +294,6 @@ const REGISTRY: ReadonlyMap<string, ToolEntry> = new Map<string, ToolEntry>([
       args: (call) => recipe.build(call) ?? rawArgs(call),
     },
   ]),
-  // Measured, but the native read card needs result fields the wire never carries.
-  [WIRE.read, GENERIC_ENTRY],
   // Kept under its exact wire key: the wire has no child session, report, or wait.
   [WIRE.subagent, OWN_ENTRY],
 ])
@@ -259,7 +345,7 @@ const FILE_WIRE_NAMES: ReadonlySet<string> = new Set<string>([WIRE.write, WIRE.e
 function measuredArgPath(call: AgyToolCallLike): string | undefined {
   const wireName = typeof call.name === 'string' ? call.name.trim() : ''
   if (!FILE_WIRE_NAMES.has(wireName)) return undefined
-  return normalizeLocalPath(argString(asRecord(call.rawInput), ARG.write.path))
+  return normalizeLocalPath(firstArgString(asRecord(call.rawInput), [ARG.write.path, 'path', 'file_path']))
 }
 
 /** The file ACP itself pointed at: a diff item, a declared location, or a measured `Path`. */

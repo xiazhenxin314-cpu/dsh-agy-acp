@@ -23,6 +23,7 @@ import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import { mapAcpKindToProxyTool } from '../acp/tool-mapper.js'
 import type { AgyAcpPluginConfig } from '../config.js'
+import { resolveAgyToolIdentity } from '../journal/tool-identity.js'
 import { getOptionalService } from '../service-lookup.js'
 
 /**
@@ -165,6 +166,19 @@ function permissionOptions(req: RequestPermissionRequest): readonly AcpPermissio
   return Array.isArray(req.options) ? req.options : []
 }
 
+function resolvePermissionToolName(toolCall: RequestPermissionRequest['toolCall']): string {
+  const wireName = typeof toolCall.name === 'string' ? toolCall.name.trim() : ''
+  if (wireName.length > 0) {
+    return resolveAgyToolIdentity({
+      name: wireName,
+      kind: toolCall.kind ?? undefined,
+      title: toolCall.title ?? undefined,
+      rawInput: toolCall.rawInput,
+    }).name
+  }
+  return mapAcpKindToProxyTool(toolCall.kind ?? 'other')
+}
+
 /**
  * Bridge one ACP permission request onto DSH's approval seam.
  *
@@ -202,8 +216,7 @@ export async function bridgeAcpPermission(
   const approval = getOptionalService<Context['approval']>(ctx, 'approval')
   if (!approval) return denied(offered)
 
-  const toolKind = req.toolCall.kind ?? 'other'
-  const toolName = mapAcpKindToProxyTool(toolKind)
+  const toolName = resolvePermissionToolName(req.toolCall)
   const title = req.toolCall.title ?? req.toolCall.name ?? toolName
   const callId = brandString<ToolCallId>(req.toolCall.toolCallId)
 

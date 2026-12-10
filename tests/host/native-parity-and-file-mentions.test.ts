@@ -35,8 +35,8 @@ describe('Native tool display parity & transparent MCP unwrapping', () => {
       content: [{ type: 'content', content: { type: 'text', text: 'const x = 1' } }],
     })
     const readName = resolveAgyToolIdentity(readState).name
-    assert.equal(readName, 'read_file')
-    assert.deepEqual(resolveAgyToolIdentity(readState).args, { Path: '/workspace/src/app.ts' })
+    assert.equal(readName, 'read')
+    assert.deepEqual(resolveAgyToolIdentity(readState).args, { file_path: '/workspace/src/app.ts' })
     const readMeta = buildAgyToolMeta(readState, buildPresentationMeta(readState))
     assert.equal(readMeta.path, '/workspace/src/app.ts')
     assert.equal('nativeToolName' in readMeta, false)
@@ -73,7 +73,7 @@ describe('Native tool display parity & transparent MCP unwrapping', () => {
       rawOutput: { output: 'green', exit_code: 0 },
     })
     assert.equal(resolveAgyToolIdentity(bashState).name, 'bash')
-    assert.deepEqual(resolveAgyToolIdentity(bashState).args, { command: 'pnpm test' })
+    assert.deepEqual(resolveAgyToolIdentity(bashState).args, { command: 'pnpm test', description: 'pnpm test' })
     const bashMeta = buildAgyToolMeta(bashState, buildPresentationMeta(bashState))
     assert.equal(bashMeta.exitCode, 0)
   })

@@ -109,7 +109,7 @@ describe('P2-02 native parity: arguments and card fields stay truthful', () => {
       rawOutput: 'Showing lines 1-1 of 1\n1: A',
     })
     const name = resolveAgyToolIdentity(read).name
-    assert.equal(name, 'read_file')
+    assert.equal(name, 'read')
     const meta = buildAgyToolMeta(read, buildPresentationMeta(read))
     assert.equal(meta.path, '/workspace/src/app.ts')
     assert.equal('nativeToolName' in meta, false)
@@ -127,7 +127,7 @@ describe('P2-02 native parity: arguments and card fields stay truthful', () => {
       rawInput: { pattern: 'needle' },
       rawOutput: { hits: 2 },
     })
-    assert.equal(resolveAgyToolIdentity(grep).name, 'grep_search')
+    assert.equal(resolveAgyToolIdentity(grep).name, 'grep')
     const meta = buildAgyToolMeta(grep, buildPresentationMeta(grep))
     assert.equal('nativeToolName' in meta, false)
     assert.equal(meta.files, undefined)
@@ -198,7 +198,7 @@ describe('P2-02 tool state merging: sticky settlement, null policy, bounded payl
     applyToolUpdate(state, { sessionUpdate: 'tool_call_update', toolCallId: 'tc-null', rawInput: null, rawOutput: null })
     assert.deepEqual(state.rawInput, { CommandLine: 'pnpm test' })
     assert.equal(state.rawOutput, undefined)
-    assert.deepEqual(resolveAgyToolIdentity(state).args, { command: 'pnpm test' })
+    assert.deepEqual(resolveAgyToolIdentity(state).args, { command: 'pnpm test', description: 'pnpm test' })
     assert.equal(buildPresentationMeta(state).command, 'pnpm test')
   })
 

@@ -9,10 +9,18 @@ import type { Context } from '@deepseek-ai/cordis'
 import { emitAgentEvent, type Agent, type AgentSubjectEvent } from '@deepseek-ai/dsh-agent'
 import { createToolResultMessage, type ToolCallId, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { AGY_WIRE_TOOL } from '../../shared/agy-tools.js'
 import { buildAgyToolMeta } from './tool-identity.js'
 import { buildPresentationMeta, type ExtendedAcpToolMeta, type MergedAcpToolState } from '../acp/tool-mapper.js'
 import type { AcpParsedTurnUsage } from '../acp/turn-helpers.js'
 import { recordAgyTurnTelemetry } from '../telemetry/projection.js'
+
+const EXIT_STATUS_SUFFIX_RE = /\n\[(?:exit code: (?:-?\d+|null)|killed by signal: [^\]\n]+)\]$/
+
+function formatBashExitBody(body: string, exitCode: number): string {
+  if (EXIT_STATUS_SUFFIX_RE.test(body)) return body
+  return `${body}\n[exit code: ${exitCode}]`
+}
 
 /** Publish one agent-scoped notification without ever failing the ACP turn. */
 export function emitAgentSafe<K extends AgentSubjectEvent>(
@@ -96,7 +104,9 @@ export interface AcpToolResultPayload {
  * Build the durable `tool/result` payload for one settled ACP tool call.
  *
  * Only recorded ACP facts enrich the body; an explicit failure carries its code and
- * reason. The caller appends first and only then marks the call settled.
+ * reason. For `run_command` calls that reported a wire `exit_code`, appends the
+ * DSH `parseExitStatus` trailer (`\n[exit code: N]`) so the native `TerminalBlock`
+ * renders its `ExitCodeBadge` faithfully.
  * @param state - merged ACP tool state at settlement.
  * @param callId - id advertised by the assistant message and its `tool/call`.
  * @param failure - forced failure for a call that ended without reporting a result.
@@ -112,12 +122,20 @@ export function buildAcpToolResultPayload(
   const isError = failure !== undefined || state.status === 'failed'
   const presentation = buildPresentationMeta(state)
   const nativeMeta = buildAgyToolMeta(state, presentation)
-  const body = failure?.reason ?? (presentation.outputText?.trim() || presentation.title || '')
+  const rawBody = failure?.reason ?? (presentation.outputText?.trim() || presentation.title || '')
+  const exitCode = typeof nativeMeta.exitCode === 'number' && Number.isInteger(nativeMeta.exitCode)
+    ? nativeMeta.exitCode
+    : undefined
+  const body = failure === undefined
+    && state.name === AGY_WIRE_TOOL.command
+    && exitCode !== undefined
+    ? formatBashExitBody(rawBody, exitCode)
+    : rawBody
   return {
     payload: {
       message: createToolResultMessage({ callId, content: [{ type: 'text', text: body }], isError }),
       meta: nativeMeta as unknown as JsonValue,
-      ...(isError ? { error: { name: 'AcpToolError' as const, code: failure?.code ?? fallbackCode, reason: failure?.reason ?? (body || state.title) } } : {}),
+      ...(isError ? { error: { name: 'AcpToolError' as const, code: failure?.code ?? fallbackCode, reason: failure?.reason ?? (rawBody || state.title) } } : {}),
     },
     presentation,
   }

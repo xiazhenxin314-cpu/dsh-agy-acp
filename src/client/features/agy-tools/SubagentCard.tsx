@@ -5,8 +5,9 @@
  * the card shows what was asked of the subagent and never presents the call's
  * own duration as background waiting.
  *
- * No child Session exists for this call (W-9): there is nothing to open, and
- * the card claims none.
+ * Visually aligned with DSH's native `DisclosureRow` + `StateDot` +
+ * `InspectButton` primitives using `--dsw-*` tokens while preserving the
+ * zero-DSH-runtime-import client bundle invariant.
  *
  * @module client/features/agy-tools/SubagentCard
  */
@@ -31,6 +32,23 @@ function PeopleIcon() {
   )
 }
 
+/** Native-weight chevron shown on hover or when expanded. */
+function ChevronIcon({ expanded }: { readonly expanded: boolean }) {
+  return (
+    <svg
+      className="agy-subagent-card__chevron-svg"
+      data-expanded={expanded ? 'true' : 'false'}
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
 function firstLine(text: string | undefined): string | undefined {
   return text?.trimStart().split(/\r?\n/u, 1)[0]?.trim() || undefined
 }
@@ -42,16 +60,17 @@ function settledOf(block: ToolCallViewProps['block']): Extract<ToolCallViewProps
 
 /**
  * Render one `invoke_subagent` call.
- * @param props - Call phase data, the row's disclosure hook, and copy.
- * @returns a one-line row with role/type/prompt details when expanded.
+ * @param props - Call phase data, the row's disclosure hook, optional trajectory inspect action, and copy.
+ * @returns a one-line native-aligned row with role/type/prompt details when expanded.
  */
-export function AgySubagentCard({ block, useDisclosure, t }: AgySubagentCardProps) {
+export function AgySubagentCard({ block, useDisclosure, inspect, t }: AgySubagentCardProps) {
   const { expanded, toggle } = useDisclosure()
   const role = block.args.text(AGY_WIRE_ARG.subagent.role)?.trim()
   const typeName = block.args.text(AGY_WIRE_ARG.subagent.typeName)?.trim()
   const prompt = block.args.text(AGY_WIRE_ARG.subagent.prompt)
   const settled = settledOf(block)
   const failed = settled?.isError === true
+  const running = settled === undefined
   // A real call duration only when the recorded result carries both timestamps
   // and the call actually took time: a spawn's measured 37 ms stays hidden.
   const callMs = settled !== undefined && typeof settled.callTime === 'number'
@@ -68,21 +87,41 @@ export function AgySubagentCard({ block, useDisclosure, t }: AgySubagentCardProp
   ].filter((field): field is { name: string; value: string } => Boolean(field.value))
 
   return (
-    <div className="agy-subagent-card" data-agy-subagent-card="">
-      <button
-        type="button"
-        className="agy-subagent-card__row"
-        aria-expanded={expanded}
-        aria-label={t('tool.subagentDetails')}
-        onClick={toggle}
-      >
-        <span className="agy-subagent-card__icon"><PeopleIcon /></span>
-        <span className="agy-subagent-card__title">{t('tool.subagentTitle')}</span>
-        <span className="agy-subagent-card__sep" aria-hidden="true" />
-        <span className="agy-subagent-card__summary">{summary}</span>
-        {duration === null ? null : <span className="agy-subagent-card__duration">{t('tool.subagentDuration', { duration })}</span>}
-        <span className="agy-subagent-card__dot" data-state={state} aria-hidden="true" />
-      </button>
+    <div
+      className="agy-subagent-card"
+      data-agy-subagent-card=""
+      data-inspect-scope=""
+      data-running={running ? 'true' : 'false'}
+      data-expanded={expanded ? 'true' : 'false'}
+    >
+      <div className="agy-subagent-card__header">
+        <button
+          type="button"
+          className="agy-subagent-card__row"
+          aria-expanded={expanded}
+          aria-label={t('tool.subagentDetails')}
+          onClick={toggle}
+        >
+          <span className="agy-subagent-card__leading">
+            <span className="agy-subagent-card__icon"><PeopleIcon /></span>
+            <span className="agy-subagent-card__chevron"><ChevronIcon expanded={expanded} /></span>
+          </span>
+          <span className="agy-subagent-card__title">{t('tool.subagentTitle')}</span>
+          <span className="agy-subagent-card__sep" aria-hidden="true" />
+          <span className="agy-subagent-card__summary">{summary}</span>
+          {duration === null ? null : <span className="agy-subagent-card__duration">{t('tool.subagentDuration', { duration })}</span>}
+          <span className="agy-subagent-card__dot" data-state={state} aria-hidden="true" />
+        </button>
+        {typeof inspect === 'function' ? (
+          <button
+            type="button"
+            className="agy-subagent-card__inspect"
+            onClick={inspect}
+          >
+            {t('tool.inspect')}
+          </button>
+        ) : null}
+      </div>
       {expanded ? (
         <div className="agy-subagent-card__body">
           {fields.map(field => (

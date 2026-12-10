@@ -159,7 +159,11 @@ describe('measured identity table', () => {
     assert.equal(toolEntryOf('write_file').nativeName, 'write')
     assert.equal(toolEntryOf('edit_file').nativeName, 'edit')
     assert.equal(toolEntryOf('run_command').nativeName, 'bash')
-    assert.equal(toolEntryOf('read_file').display, 'generic')
+    assert.equal(toolEntryOf('read_file').nativeName, 'read')
+    assert.equal(toolEntryOf('grep_search').nativeName, 'grep')
+    assert.equal(toolEntryOf('find_by_name').nativeName, 'glob')
+    assert.equal(toolEntryOf('search_web').nativeName, 'web_search')
+    assert.equal(toolEntryOf('read_url_content').nativeName, 'web_fetch')
     assert.equal(toolEntryOf('invoke_subagent').display, 'own')
     assert.equal(toolEntryOf('unheard_tool').display, 'generic')
     assert.equal(toolEntryOf(undefined).display, 'generic')
@@ -209,14 +213,14 @@ describe('measured native identities (WIRE-FACTS W-6/W-7)', () => {
     })
     const identity = resolveAgyToolIdentity(state)
     assert.equal(identity.name, 'bash')
-    assert.deepEqual(identity.args, { command: 'pnpm test' })
+    assert.deepEqual(identity.args, { command: 'pnpm test', description: 'pnpm test' })
     const meta = buildAgyToolMeta(state, buildPresentationMeta(state))
     assert.equal(meta.exitCode, 0)
   })
 })
 
 describe('read_file and unmeasured calls keep their own name and raw arguments', () => {
-  it('keeps read_file generic: the native read card needs fields the wire omits', () => {
+  it('maps read_file {Path} to native read without fabricating result fields', () => {
     const state = createToolState({
       toolCallId: 'tc-read',
       name: 'read_file',
@@ -227,10 +231,10 @@ describe('read_file and unmeasured calls keep their own name and raw arguments',
       rawOutput: 'Showing lines 1-1 of 1\n1: A',
     })
     const identity = resolveAgyToolIdentity(state)
-    assert.equal(identity.display, 'generic')
-    assert.equal(identity.name, 'read_file')
-    assert.equal(identity.nativeName, undefined)
-    assert.deepEqual(identity.args, { Path: '/workspace/a.ts' })
+    assert.equal(identity.display, 'native')
+    assert.equal(identity.name, 'read')
+    assert.equal(identity.nativeName, 'read')
+    assert.deepEqual(identity.args, { file_path: '/workspace/a.ts' })
     const meta = buildAgyToolMeta(state, buildPresentationMeta(state))
     assert.equal('nativeToolName' in meta, false)
     assert.equal(meta.lines, undefined)
@@ -253,10 +257,7 @@ describe('read_file and unmeasured calls keep their own name and raw arguments',
       'create_file',
       'replace_file_content',
       'multi_replace_file_content',
-      'grep_search',
       'web_search',
-      'search_web',
-      'read_url_content',
       'execute_bash',
       'view_file',
       'write_todos',

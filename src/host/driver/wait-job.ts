@@ -3,8 +3,9 @@
  *
  * While a prompt waits for AGY's background subagent, the DSH turn is already
  * closed, so the UI would show nothing at all. This module registers one owned
- * background job (kind `agy-wait`) so the native jobs panel carries the wait row,
- * the user can stop it, and the row disappears as soon as the turn resumes.
+ * background job (kind `agy-wait`) so the native jobs panel and
+ * `DSH-better-sidebar` carry the wait row, show live waiting progress in the
+ * output window, let the user stop it, and clean up the row on settlement.
  *
  * Access control is the registry's: the job is owned by the DSH session id, and
  * `kill`/`remove` are fenced to that owner. This module exposes no kill API of
@@ -25,7 +26,10 @@ export type WaitJobStatus = 'completed' | 'killed' | 'failed'
 
 interface JobOutcomeLike { readonly status: WaitJobStatus; readonly detail?: string }
 interface JobHooksLike { readonly done: Promise<JobOutcomeLike>; readonly cancel: (reason?: string) => void }
-interface JobHandleLike { /* producer face; this job writes no output */ }
+interface JobHandleLike {
+  append?(text: string, options?: { readonly channel?: string }): void
+  updateProgress?(line: string): void
+}
 interface JobSpecLike {
   readonly kind: string
   readonly label: string
@@ -76,12 +80,18 @@ export function releaseAgyWaitJobControllers(): void {
   attachedControllers.clear()
 }
 
+function formatSubject(role: string | undefined): string {
+  const trimmed = role?.trim()
+  return trimmed ? `subagent (${trimmed})` : 'background subagent'
+}
+
 /** One registered waiting row. `undefined` from {@link start} means no registry. */
 export class AgyWaitJob {
   private readonly jobs: JobsLike
   private readonly options: AgyWaitJobOptions
   private readonly done: Promise<JobOutcomeLike>
   private resolveDone: ((outcome: JobOutcomeLike) => void) | undefined
+  private handle: JobHandleLike | undefined
   private id: string | undefined
   private settled = false
   private stopping = false
@@ -103,6 +113,16 @@ export class AgyWaitJob {
   /** Registry-issued id (diagnostics/tests only; never handed to the model). */
   get jobId(): string | undefined { return this.id }
 
+  /** Append one progress line to the job's output stream and update its live status line. */
+  log(line: string, progress?: string): void {
+    if (this.settled || !this.handle) return
+    const text = line.endsWith('\n') ? line : `${line}\n`
+    try { this.handle.append?.(text) } catch { /* best-effort observability */ }
+    if (progress !== undefined) {
+      try { this.handle.updateProgress?.(progress) } catch { /* best-effort observability */ }
+    }
+  }
+
   private register(): boolean {
     try {
       this.registerOnce()
@@ -123,14 +143,25 @@ export class AgyWaitJob {
   }
 
   private registerOnce(): void {
+    const label = agyWaitJobLabel(this.options.role)
+    const subject = formatSubject(this.options.role)
     const id = this.jobs.start({
       kind: AGY_WAIT_JOB_KIND,
-      label: agyWaitJobLabel(this.options.role),
+      label,
       owner: this.options.sessionId,
-      run: () => ({
-        done: this.done,
-        cancel: (reason?: string) => { this.requestStop(reason) },
-      }),
+      run: (job) => {
+        this.handle = job
+        try {
+          job?.updateProgress?.(`Waiting for ${subject}`)
+          job?.append?.(`[agy-wait] Waiting for ${subject} to respond...\n`)
+        } catch {
+          // Best-effort observability must never fail job registration.
+        }
+        return {
+          done: this.done,
+          cancel: (reason?: string) => { this.requestStop(reason) },
+        }
+      },
     })
     if (typeof id !== 'string' || id.length === 0) {
       throw new Error('dsh-agy-acp: the jobs registry returned no job id')
@@ -142,6 +173,7 @@ export class AgyWaitJob {
   private requestStop(reason?: string): void {
     if (this.settled || this.stopping) return
     this.stopping = true
+    this.log(`[agy-wait] Stop requested (${reason ?? 'stopped by user'}), cancelling ACP prompt...`, 'Stopping...')
     let stopping: Promise<void>
     try {
       stopping = Promise.resolve(this.options.onStop(reason))
@@ -158,6 +190,8 @@ export class AgyWaitJob {
   /** Settle the row once and drop it from the visible set (id was never handed out). */
   settle(status: WaitJobStatus = 'completed', detail?: string): void {
     if (this.settled) return
+    const summary = detail ? `${status}: ${detail}` : status
+    try { this.handle?.append?.(`[agy-wait] Settled (${summary})\n`) } catch { /* best-effort */ }
     this.settled = true
     this.resolveDone?.({ status, ...(detail === undefined ? {} : { detail }) })
     this.scheduleRemove()

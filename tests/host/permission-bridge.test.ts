@@ -189,7 +189,7 @@ test('derives the proxy tool and title fallbacks from an incomplete tool call', 
     options: [{ optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }],
   })
   await bridgeAcpPermission(ctx, agent, request, new AbortController().signal)
-  assert.equal(captured.toolName, 'acp_other')
+  assert.equal(captured.toolName, 'custom_tool')
   assert.equal(captured.reason, 'Antigravity requests permission: custom_tool')
 })
 

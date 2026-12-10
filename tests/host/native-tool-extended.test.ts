@@ -106,7 +106,7 @@ test('recorder projects ACP plan updates, and a running measured command under i
   const calls = events.filter((e) => e.type === 'tool/call') as Array<{ type: string; data: { name: string; arguments: string } }>
   assert.equal(calls.length, 1)
   assert.equal(calls[0].data.name, 'bash')
-  assert.deepEqual(JSON.parse(calls[0].data.arguments), { command: 'pnpm test' })
+  assert.deepEqual(JSON.parse(calls[0].data.arguments), { command: 'pnpm test', description: 'pnpm test' })
 
   assert.equal(startedJobs.length, 0, 'ordinary ACP commands do not manufacture native background jobs')
 })

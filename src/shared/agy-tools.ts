@@ -15,6 +15,10 @@ export const AGY_WIRE_TOOL = {
   edit: 'edit_file',
   read: 'read_file',
   command: 'run_command',
+  grep: 'grep_search',
+  glob: 'find_by_name',
+  webSearch: 'search_web',
+  webFetch: 'read_url_content',
   subagent: 'invoke_subagent',
 } as const
 
@@ -26,7 +30,11 @@ export const AGY_WIRE_ARG = {
   write: { path: 'Path', content: 'Content' },
   edit: { path: 'Path', target: 'Target', replacement: 'Replacement' },
   read: { path: 'Path' },
-  command: { commandLine: 'CommandLine' },
+  command: { commandLine: 'CommandLine', description: 'Description', cwd: 'Cwd' },
+  grep: { query: 'Query', pattern: 'Pattern', searchPath: 'SearchPath', path: 'Path' },
+  glob: { pattern: 'Pattern', searchDirectory: 'SearchDirectory', path: 'Path' },
+  webSearch: { query: 'query', queryPascal: 'Query', queries: 'queries' },
+  webFetch: { url: 'Url', urlLower: 'url' },
   subagent: { prompt: 'Prompt', role: 'Role', typeName: 'TypeName' },
 } as const
 
