@@ -51,6 +51,16 @@ Integrates the local Antigravity CLI (`agy acp`) as a native DeepSeek Harness (D
 | `filterSidebarByEngine` | `true` | Filters sidebar session list to match the active top-left engine toggle |
 | `hideHeroPresetInAgy` | `true` | Hides the Hero Agent Preset selector while Antigravity is active |
 
+### Default Submodule & Engine Behaviors (Managed via Plugin Config)
+
+To keep the **Main** settings tab focused on Account/Quota and daily session controls, the following default behaviors are managed directly via plugin configuration rather than rendered in the Main Settings UI:
+
+- **Submodules (`./bridge`, `./telemetry`, `./swarm`)**: Enabled/disabled in DSH Plugin Manager. `./bridge` consolidates Cordis tools, non-PTC preset tools, third-party tool adapters, and per-`$DSH_HOME` context under the **拼多多 / Tools & Context** tab.
+- **`forwardWorkspaceInstructions` (default `false`)**: Off by default because Antigravity natively reads workspace `AGENTS.md`.
+- **`hideHeroPresetInAgy` (default `true`)**: Hides the Hero Agent Preset selector in Antigravity mode while keeping DeepSeek Harness mode unchanged.
+- **`strictSingleModelLock` (default `false`)**: Family-level Turn-1 lock by default; set to `true` in plugin config to also lock intra-family switches.
+- **`turboAutoApprove` / Per-Session Permission Sync**: Synced automatically from the Composer permission selector (selecting Full Access enables Antigravity Turbo auto-approval and accept-edits mode).
+
 ## Development & Verification
 
 ```bash

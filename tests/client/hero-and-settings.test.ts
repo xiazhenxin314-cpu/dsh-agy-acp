@@ -259,29 +259,25 @@ test('Figure 2 Settings tab renders 3 clean cards, 2-step logout, OAuth drawer, 
   const renderPage = () => renderTree(() => section.render({ close: () => {}, t: (k: string, p?: Record<string, unknown>) => p?.pct !== undefined ? `${p.pct}%` : k }))
   let tree = renderPage()
 
-  // Drawer hidden when idle, 3 cards rendered, quota bars & tier present.
+  // Drawer hidden when idle, 2 cards rendered (account + runtime), quota bars & tier present.
   assert.equal(findElement(tree, el => el.props.className === 'agy-acp-auth-drawer'), undefined)
   const cards = findAllElements(tree, el => el.props.className === 'agy-acp-settings-card')
-  assert.equal(cards.length, 3)
+  assert.equal(cards.length, 2)
   assert.ok(findElement(tree, el => el.props.children === 'Google AI Pro'))
   assert.ok(findElement(tree, el => el.props.children === '72%'))
 
-  // Toggle hideHeroPresetInAgy -> updates root dataset immediately!
+  // Runtime card keeps filterSidebarByEngine; default modules & engine switches are trimmed from Main Settings.
   const switches = findAllElements(tree, el => el.type === 'input' && el.props.role === 'switch')
-  const hidePresetSwitch = switches.find(el => el.props['aria-label'] === 'settings.runtime.hideHeroPreset')
-  assert.ok(hidePresetSwitch)
-  if (typeof hidePresetSwitch.props.onChange === 'function') hidePresetSwitch.props.onChange({ currentTarget: { checked: false } })
-  await drain()
-  assert.equal(fixture.rootAttributes.get('data-agy-hide-preset'), 'false')
+  const filterSidebarSwitch = switches.find(el => el.props['aria-label'] === 'settings.runtime.filterSidebar')
+  assert.ok(filterSidebarSwitch)
+  assert.equal(switches.find(el => el.props['aria-label'] === 'settings.runtime.hideHeroPreset'), undefined)
 
-  // Account remark row is removed; unified bridge submodule row & Tools & Context tab are present.
+  // Account remark & modules card are removed; Tools & Context ("拼多多") tab is present.
   assert.equal(findElement(tree, el => el.type === 'input' && el.props.id === 'agy-acp-remark-input'), undefined)
-  assert.ok(findElement(tree, el => el.props.children === 'settings.modules.bridgeTitle'))
+  assert.equal(findElement(tree, el => el.props['data-agy-card'] === 'modules'), undefined)
   const bridgeTab = findAllElements(tree, el => el.type === 'button' && el.props.role === 'tab')
     .find(el => el.props.id === 'agy-acp-tab-tools-context')
   assert.ok(bridgeTab)
-  assert.ok(findElement(tree, el => el.props.children === 'settings.runtime.strictLockOff'))
-  assert.ok(findElement(tree, el => el.props['data-agy-strict-lock'] === '' && el.props['data-readonly'] === 'true'))
 
   // 2-step Logout: first click asks confirmation without calling /auth/logout.
   let buttons = findAllElements(tree, el => el.type === 'button')

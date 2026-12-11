@@ -1807,7 +1807,7 @@ test('AgySettingsPage keeps dirty hero drafts across theme refreshes and reverts
   }
 
   const page = dom.mount(React.createElement(AgySettingsPage, { engine, themes, auth, t: (key: string) => key }))
-  assert.ok(page.container.querySelector('[data-agy-strict-lock][data-readonly="true"]'))
+  assert.equal(page.container.querySelector('[data-agy-strict-lock]'), null)
   const themeTab = page.container.querySelector('#agy-acp-tab-theme') as unknown as HTMLButtonElement
   assert.ok(themeTab)
   await act(async () => { themeTab.click(); await drain() })

@@ -322,21 +322,12 @@ test('Module 3 & 4: AcpOtherCard renders subagent/swarm/images/resources, Settin
   // Native tool rendering: no custom acp_other toolview overrides native DSH tool cards
   assert.equal([...fixture.registrations].some(r => r.options.name === 'tool.call.toolview' && r.options.key === 'acp_other'), false)
 
-  // Settings tab shows 3 new submodule rows and forwardWorkspaceInstructions switch
+  // Settings tab keeps Account + Runtime cards cleanly and omits the default modules card
   const settingsTab = [...fixture.registrations].find(r => r.options.name === 'settings.section')!
   const settingsTree = renderTree(() => settingsTab.render({ t: (k: string) => k }))
-  const modulesCard = findElement(settingsTree, el => el.props['data-agy-card'] === 'modules')!
-  const modText = collectText(modulesCard)
-  assert.match(modText, /settings\.modules\.bridgeTitle/)
-  assert.match(modText, /settings\.modules\.telemetryTitle/)
-  assert.match(modText, /settings\.modules\.swarmTitle/)
-  assert.match(modText, /settings\.modules\.forwardWorkspaceTitle/)
-  const forwardSwitch = findElement(
-    modulesCard,
-    el => el.type === 'input' && el.props.role === 'switch' && el.props['aria-label'] === 'settings.modules.forwardWorkspaceTitle',
-  )
-  assert.ok(forwardSwitch)
-  assert.equal(forwardSwitch.props.checked, false)
+  assert.ok(findElement(settingsTree, el => el.props['data-agy-card'] === 'account'))
+  assert.ok(findElement(settingsTree, el => el.props['data-agy-card'] === 'runtime'))
+  assert.equal(findElement(settingsTree, el => el.props['data-agy-card'] === 'modules'), undefined)
 })
 
 test('Module 5: switchEngine refreshes status (no stale cache), preserves valid reasoningEffort, and falls back when invalid', async t => {

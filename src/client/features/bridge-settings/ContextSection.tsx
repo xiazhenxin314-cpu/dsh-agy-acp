@@ -1,28 +1,30 @@
 /**
- * Context card inside「设置 - Antigravity - 工具&上下文」:
- * 1. Read-only per-`$DSH_HOME` isolation badge (architectural invariant, never a toggle).
- * 2. Single-`.md` file picker anchored under `$DSH_HOME/dsh-agy-acp/`.
- * 3. Unified vertical draggable card list merging local `.md` files and DSH / third-party
- *    plugin contexts, with left 3-bar drag grip and bottom-right `order` indicator.
- *    Always appended strictly after AGY ACP's native system prompt.
+ * Context card inside「设置 - Antigravity - 拼多多」:
+ * 1. Progressive disclosure for per-`$DSH_HOME` storage paths with one-click Copy.
+ * 2. Intent-driven `.md` file picker + one-click quick-add chips + duplicate highlight.
+ * 3. Drag-handle-only live reordering with floating Drag Overlay, dashed Drop
+ *    Placeholder, React-state-driven FLIP live reflow, and keyboard ArrowUp/Down support.
  *
  * @module client/features/bridge-settings/ContextSection
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   BridgeContextItem,
   BridgeContextItemView,
   BridgeFileEntry,
   BridgeStateResponse,
-  UpdateBridgeConfigRequest,
 } from '../../../shared/bridge-contracts.js'
 import type { AgyTranslate } from '../../messages.js'
 import { fetchBridgeFiles } from './bridge-api.js'
+import type { BridgeUpdateFn, BridgeUpdateOptions } from './BridgeSettingsPanel.js'
+import { isDragMotionReduced, startHandleDragReorder } from './drag-reorder.js'
+
+const MAX_QUICK_CHIPS = 6
 
 interface ContextSectionProps {
   readonly state: BridgeStateResponse
-  readonly saving: boolean
-  readonly onUpdate: (patch: UpdateBridgeConfigRequest) => Promise<boolean>
+  readonly syncing: boolean
+  readonly onUpdate: BridgeUpdateFn
   readonly t: AgyTranslate
 }
 
@@ -34,10 +36,6 @@ function DragGripIcon() {
   )
 }
 
-/**
- * Built-in DSH / third-party context cards are identified by `sectionId` (their host-side
- * `title` is a frozen string), so only those sections translate; anything else keeps its title.
- */
 const PLUGIN_CONTEXT_TITLE_KEYS = {
   'dsh:soul': 'bridge.context.section.soul',
   'dsh:memory': 'bridge.context.section.memory',
@@ -52,6 +50,10 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`
 }
 
+function normalizePathKey(raw: string): string {
+  return raw.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+}
+
 function contextItemTitle(item: BridgeContextItemView, t: AgyTranslate): string {
   if (item.kind === 'file') return item.title
   const sectionId = item.sectionId ?? item.id
@@ -59,12 +61,10 @@ function contextItemTitle(item: BridgeContextItemView, t: AgyTranslate): string 
   return t(PLUGIN_CONTEXT_TITLE_KEYS[sectionId as keyof typeof PLUGIN_CONTEXT_TITLE_KEYS])
 }
 
-/** Local `.md` files share one source label; a plugin's source id stays raw because it persists. */
 function contextItemSourceLabel(item: BridgeContextItemView, t: AgyTranslate): string {
   return item.kind === 'file' ? t('bridge.context.file.source') : item.sourceLabel
 }
 
-/** Static files report a byte count (0 B when empty); plugin contexts compute size at runtime. */
 function contextItemSizeLabel(item: BridgeContextItemView, t: AgyTranslate): string {
   if (item.byteSize > 0) return formatBytes(item.byteSize)
   return item.kind === 'plugin' ? t('bridge.context.dynamic') : '0 B'
@@ -74,14 +74,7 @@ function toConfigItems(views: readonly BridgeContextItemView[]): BridgeContextIt
   return views.map((v, idx) => {
     const order = idx * 10
     if (v.kind === 'file') {
-      return {
-        kind: 'file',
-        id: v.id,
-        enabled: v.enabled,
-        order,
-        filePath: v.filePath ?? '',
-        label: v.title,
-      }
+      return { kind: 'file', id: v.id, enabled: v.enabled, order, filePath: v.filePath ?? '', label: v.title }
     }
     return {
       kind: 'plugin',
@@ -95,11 +88,31 @@ function toConfigItems(views: readonly BridgeContextItemView[]): BridgeContextIt
   })
 }
 
-export function ContextSection({ state, saving, onUpdate, t }: ContextSectionProps) {
+export function ContextSection({ state, syncing, onUpdate, t }: ContextSectionProps) {
   const [filePathInput, setFilePathInput] = useState('')
   const [dirEntries, setDirEntries] = useState<readonly BridgeFileEntry[]>([])
-  const [dragId, setDragId] = useState<string | null>(null)
-  const [inputInvalid, setInputInvalid] = useState(false)
+  const [inputNotice, setInputNotice] = useState<'invalid' | 'duplicate' | null>(null)
+  const [highlightId, setHighlightId] = useState<string | null>(null)
+  const [copiedPath, setCopiedPath] = useState<'home' | 'dir' | null>(null)
+  const [dragState, setDragState] = useState<{ draggingId: string; previewIds: readonly string[] } | null>(null)
+
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const cardRefs = useRef(new Map<string, HTMLDivElement>())
+  const prevTopsRef = useRef<Map<string, number> | null>(null)
+  const activeDragCancelRef = useRef<(() => void) | null>(null)
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const itemsRef = useRef(state.contextItems)
+  itemsRef.current = state.contextItems
+
+  useEffect(() => {
+    return () => {
+      activeDragCancelRef.current?.()
+      activeDragCancelRef.current = null
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     void fetchBridgeFiles(state.defaultContextDir)
@@ -107,36 +120,186 @@ export function ContextSection({ state, saving, onUpdate, t }: ContextSectionPro
       .catch(() => setDirEntries([]))
   }, [state.defaultContextDir])
 
-  const commitItems = (nextViews: readonly BridgeContextItemView[]) => {
-    void onUpdate({ context: { items: toConfigItems(nextViews) } })
+  const displayItems = useMemo(() => {
+    if (!dragState) return state.contextItems
+    const byId = new Map(state.contextItems.map((item) => [item.id, item]))
+    const ordered: BridgeContextItemView[] = []
+    const seen = new Set<string>()
+    for (const id of dragState.previewIds) {
+      const item = byId.get(id)
+      if (item && !seen.has(id)) {
+        ordered.push(item)
+        seen.add(id)
+      }
+    }
+    for (const item of state.contextItems) {
+      if (!seen.has(item.id)) ordered.push(item)
+    }
+    return ordered
+  }, [dragState, state.contextItems])
+
+  useLayoutEffect(() => {
+    const prevTops = prevTopsRef.current
+    if (!prevTops) return
+    prevTopsRef.current = null
+    if (isDragMotionReduced()) return
+
+    for (const [id, el] of cardRefs.current.entries()) {
+      if (dragState && id === dragState.draggingId) continue
+      const beforeTop = prevTops.get(id)
+      if (beforeTop === undefined) continue
+      const afterTop = el.getBoundingClientRect().top
+      const dy = beforeTop - afterTop
+      if (Math.abs(dy) > 0.5) {
+        el.style.transition = 'none'
+        el.style.transform = `translateY(${dy}px)`
+        void el.getBoundingClientRect()
+        el.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)'
+        el.style.transform = 'translateY(0)'
+      }
+    }
+  }, [dragState])
+
+  const existingFileKeys = useMemo(() => {
+    const set = new Set<string>()
+    for (const item of state.contextItems) {
+      if (item.kind === 'file' && item.filePath) set.add(normalizePathKey(item.filePath))
+    }
+    return set
+  }, [state.contextItems])
+
+  const unaddedEntries = useMemo(
+    () => dirEntries.filter((entry) => !existingFileKeys.has(normalizePathKey(entry.path))),
+    [dirEntries, existingFileKeys],
+  )
+
+  const flashHighlight = (id: string) => {
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+    setHighlightId(id)
+    cardRefs.current.get(id)?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightId(null)
+      highlightTimerRef.current = null
+    }, 1600)
+  }
+
+  const copyToClipboard = (which: 'home' | 'dir', value: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(value).catch(() => {})
+    }
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    setCopiedPath(which)
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedPath(null)
+      copyTimerRef.current = null
+    }, 1800)
+  }
+
+  const commitItems = (nextViews: readonly BridgeContextItemView[], options?: BridgeUpdateOptions) => {
+    void onUpdate({ context: { items: toConfigItems(nextViews) } }, options)
   }
 
   const addMarkdownFile = async (rawPath: string) => {
     const trimmed = rawPath.trim()
     if (!trimmed) return
     if (!/\.md$/i.test(trimmed)) {
-      setInputInvalid(true)
+      setInputNotice('invalid')
       return
     }
-    setInputInvalid(false)
+    const normalized = normalizePathKey(trimmed)
+    const duplicate = state.contextItems.find(
+      (item) => item.kind === 'file' && item.filePath && normalizePathKey(item.filePath) === normalized,
+    )
+    if (duplicate) {
+      setInputNotice('duplicate')
+      flashHighlight(duplicate.id)
+      return
+    }
+
+    setInputNotice(null)
     const id = `file:${Date.now().toString(36)}`
     const nextOrder = state.contextItems.length * 10
-    const existing = toConfigItems(state.contextItems)
     const nextItems: BridgeContextItem[] = [
-      ...existing,
+      ...toConfigItems(state.contextItems),
       { kind: 'file', id, enabled: true, order: nextOrder, filePath: trimmed },
     ]
     const ok = await onUpdate({ context: { items: nextItems } })
     if (ok) setFilePathInput('')
   }
 
-  const moveItem = (fromIdx: number, toIdx: number) => {
-    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || toIdx >= state.contextItems.length) return
-    const next = [...state.contextItems]
-    const [moved] = next.splice(fromIdx, 1)
-    if (!moved) return
-    next.splice(toIdx, 0, moved)
-    commitItems(next)
+  const removeFileItem = (item: BridgeContextItemView) => {
+    const previousConfig = toConfigItems(state.contextItems)
+    const next = state.contextItems.filter((x) => x.id !== item.id)
+    commitItems(next, {
+      undo: {
+        label: t('bridge.undo.removedFile', { name: contextItemTitle(item, t) }),
+        revertPatch: { context: { items: previousConfig } },
+      },
+    })
+  }
+
+  const commitReorderedIds = (orderedIds: readonly string[]) => {
+    const snapshot = itemsRef.current
+    const prevConfig = toConfigItems(snapshot)
+    const byId = new Map(snapshot.map((item) => [item.id, item]))
+    const nextViews = orderedIds
+      .map((id) => byId.get(id))
+      .filter((item): item is BridgeContextItemView => Boolean(item))
+    if (nextViews.length !== snapshot.length) return
+    commitItems(nextViews, {
+      undo: {
+        label: t('bridge.undo.reordered'),
+        revertPatch: { context: { items: prevConfig } },
+      },
+    })
+  }
+
+  const captureSiblingTops = () => {
+    const tops = new Map<string, number>()
+    for (const [id, el] of cardRefs.current.entries()) {
+      tops.set(id, el.getBoundingClientRect().top)
+    }
+    prevTopsRef.current = tops
+  }
+
+  const moveItemByKeyboard = (itemId: string, delta: -1 | 1) => {
+    const ids = itemsRef.current.map((item) => item.id)
+    const idx = ids.indexOf(itemId)
+    const targetIdx = idx + delta
+    if (idx < 0 || targetIdx < 0 || targetIdx >= ids.length) return
+    const nextIds = [...ids]
+    nextIds.splice(idx, 1)
+    nextIds.splice(targetIdx, 0, itemId)
+    commitReorderedIds(nextIds)
+  }
+
+  const beginDrag = (e: React.PointerEvent<HTMLSpanElement>, itemId: string) => {
+    if (activeDragCancelRef.current) return
+    const initialIds = itemsRef.current.map((item) => item.id)
+    const cancel = startHandleDragReorder({
+      pointerEvent: e,
+      itemId,
+      initialIds,
+      listEl: listRef.current,
+      getRowEl: (id) => cardRefs.current.get(id),
+      onPreviewOrder: (previewIds) => {
+        captureSiblingTops()
+        setDragState({ draggingId: itemId, previewIds })
+      },
+      onCommitOrder: commitReorderedIds,
+      onEnd: () => {
+        activeDragCancelRef.current = null
+        setDragState(null)
+        for (const el of cardRefs.current.values()) {
+          el.style.transition = ''
+          el.style.transform = ''
+        }
+      },
+    })
+    if (cancel) {
+      activeDragCancelRef.current = cancel
+      setDragState({ draggingId: itemId, previewIds: initialIds })
+    }
   }
 
   return (
@@ -146,92 +309,114 @@ export function ContextSection({ state, saving, onUpdate, t }: ContextSectionPro
           <h3 className="agy-acp-settings-card-title">{t('bridge.context.title')}</h3>
           <span className="agy-acp-pill" data-tone="info">{t('bridge.context.isolation')}</span>
           <span className="agy-acp-pill" data-tone="muted">{t('bridge.context.appendTiming')}</span>
+          {syncing && <span className="agy-acp-pill" data-tone="info" role="status">{t('bridge.syncing')}</span>}
         </div>
         <span className="agy-acp-settings-desc">
           {t('bridge.context.totalBytes', { size: formatBytes(state.totalContextBytes) })}
         </span>
       </div>
 
-      {/* 1. per-$DSH_HOME 硬隔离只读锚点（非开关） */}
-      <div className="agy-acp-settings-desc" style={{ marginBottom: 10 }}>
-        {t('bridge.context.home')} <code>{state.dshHome}</code>
-        {' · '}
-        {t('bridge.context.defaultDir')} <code>{state.defaultContextDir}</code>
-      </div>
+      <details className="agy-acp-disclosure" data-bridge-section="storage-paths">
+        <summary>{t('bridge.context.pathsToggle')}</summary>
+        <div className="agy-acp-disclosure-body">
+          <div className="agy-acp-path-row">
+            <span>{t('bridge.context.home')} <code>{state.dshHome}</code></span>
+            <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary"
+              onClick={() => copyToClipboard('home', state.dshHome)}>
+              {t(copiedPath === 'home' ? 'bridge.context.copied' : 'bridge.context.copyPath')}
+            </button>
+          </div>
+          <div className="agy-acp-path-row">
+            <span>{t('bridge.context.defaultDir')} <code>{state.defaultContextDir}</code></span>
+            <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary"
+              onClick={() => copyToClipboard('dir', state.defaultContextDir)}>
+              {t(copiedPath === 'dir' ? 'bridge.context.copied' : 'bridge.context.copyPath')}
+            </button>
+          </div>
+        </div>
+      </details>
 
-      {/* 2. 单 .md 文件添加栏 */}
-      <div className="agy-acp-bridge-add-row" style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+      <div className="agy-acp-bridge-add-row">
         <input
           type="text"
           className="agy-acp-settings-input"
           style={{ flex: 1, minWidth: 220 }}
           placeholder={t('bridge.context.file.placeholder')}
           value={filePathInput}
-          disabled={saving}
-          onChange={(e) => { setFilePathInput(e.target.value); setInputInvalid(false) }}
-          onKeyDown={(e) => { if (e.key === 'Enter') void addMarkdownFile(filePathInput) }}
+          onChange={(e) => { setFilePathInput(e.target.value); setInputNotice(null) }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              void addMarkdownFile(filePathInput)
+            } else if (e.key === 'Escape') {
+              setFilePathInput('')
+              setInputNotice(null)
+            }
+          }}
         />
-        <button
-          type="button"
-          className="agy-acp-btn agy-acp-btn-sm"
-          data-variant="primary"
-          disabled={saving || !filePathInput.trim()}
-          onClick={() => { void addMarkdownFile(filePathInput) }}
-        >
+        <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="primary"
+          disabled={!filePathInput.trim()} onClick={() => { void addMarkdownFile(filePathInput) }}>
           {t('bridge.context.file.add')}
         </button>
-        {dirEntries.length > 0 && (
-          <select
-            className="agy-acp-settings-select"
-            aria-label={t('bridge.context.file.select')}
-            disabled={saving}
-            value=""
-            onChange={(e) => { if (e.target.value) void addMarkdownFile(e.target.value) }}
-          >
+        {unaddedEntries.length > MAX_QUICK_CHIPS && (
+          <select className="agy-acp-settings-select" aria-label={t('bridge.context.file.select')} value=""
+            onChange={(e) => { if (e.target.value) void addMarkdownFile(e.target.value) }}>
             <option value="">{t('bridge.context.file.quickPick')}</option>
-            {dirEntries.map((entry) => (
-              <option key={entry.path} value={entry.path}>{entry.name}</option>
-            ))}
+            {unaddedEntries.map((entry) => <option key={entry.path} value={entry.path}>{entry.name}</option>)}
           </select>
         )}
       </div>
-      {inputInvalid && (
-        <div className="agy-acp-banner-error" role="alert" style={{ marginBottom: 8 }}>
-          {t('bridge.context.file.invalid')}
+
+      {unaddedEntries.length > 0 && (
+        <div className="agy-acp-quick-chips" data-bridge-section="quick-add-chips">
+          <span className="agy-acp-settings-desc">{t('bridge.context.quickAddLabel')}</span>
+          {unaddedEntries.slice(0, MAX_QUICK_CHIPS).map((entry) => (
+            <button key={entry.path} type="button" className="agy-acp-chip-btn"
+              data-quick-add-file={entry.path} onClick={() => { void addMarkdownFile(entry.path) }}>
+              <span>+</span>
+              <span>{entry.name}</span>
+            </button>
+          ))}
         </div>
       )}
 
-      {/* 3. 纵列可拖拽卡片：融合本地 .md 与 DSH/第三方插件上下文 */}
-      <div className="agy-acp-bridge-context-list" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {state.contextItems.map((item, idx) => (
+      {inputNotice && (
+        <div className={inputNotice === 'invalid' ? 'agy-acp-banner-error' : 'agy-acp-banner-warn'} role="alert">
+          {t(inputNotice === 'invalid' ? 'bridge.context.file.invalid' : 'bridge.context.file.duplicate')}
+        </div>
+      )}
+
+      <div ref={listRef} className="agy-acp-bridge-context-list">
+        {displayItems.map((item) => (
           <div
             key={item.id}
-            draggable={!saving}
-            onDragStart={() => setDragId(item.id)}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={() => {
-              if (!dragId) return
-              const fromIdx = state.contextItems.findIndex((x) => x.id === dragId)
-              setDragId(null)
-              moveItem(fromIdx, idx)
+            ref={(el) => {
+              if (el) cardRefs.current.set(item.id, el)
+              else cardRefs.current.delete(item.id)
             }}
-            onDragEnd={() => setDragId(null)}
+            className="agy-acp-context-card"
             data-bridge-context-item={item.id}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              padding: '10px 12px',
-              borderRadius: 10,
-              border: '1px solid var(--dsh-border-subtle, rgba(128,128,128,0.22))',
-              opacity: item.enabled ? 1 : 0.58,
-              position: 'relative',
-            }}
+            data-disabled={!item.enabled ? 'true' : undefined}
+            data-highlight={highlightId === item.id ? 'true' : undefined}
+            data-drag-placeholder={dragState?.draggingId === item.id ? 'true' : undefined}
           >
             <span
+              role="button"
+              tabIndex={0}
               className="agy-acp-drag-grip"
+              data-bridge-drag-handle={item.id}
               title={t('bridge.context.drag')}
-              style={{ cursor: 'grab', display: 'inline-flex', opacity: 0.7 }}
+              aria-label={t('bridge.context.drag')}
+              onPointerDown={(e) => beginDrag(e, item.id)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  moveItemByKeyboard(item.id, -1)
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  moveItemByKeyboard(item.id, 1)
+                }
+              }}
             >
               <DragGripIcon />
             </span>
@@ -264,30 +449,9 @@ export function ContextSection({ state, saving, onUpdate, t }: ContextSectionPro
             </div>
 
             <div className="agy-acp-settings-control">
-              <button
-                type="button"
-                className="agy-acp-btn agy-acp-btn-sm"
-                data-variant="secondary"
-                disabled={saving || idx === 0}
-                aria-label={t('bridge.context.moveUp')}
-                onClick={() => moveItem(idx, idx - 1)}
-              >↑</button>
-              <button
-                type="button"
-                className="agy-acp-btn agy-acp-btn-sm"
-                data-variant="secondary"
-                disabled={saving || idx === state.contextItems.length - 1}
-                aria-label={t('bridge.context.moveDown')}
-                onClick={() => moveItem(idx, idx + 1)}
-              >↓</button>
               {item.kind === 'file' && (
-                <button
-                  type="button"
-                  className="agy-acp-btn agy-acp-btn-sm"
-                  data-variant="secondary"
-                  disabled={saving}
-                  onClick={() => commitItems(state.contextItems.filter((x) => x.id !== item.id))}
-                >{t('bridge.context.remove')}</button>
+                <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary"
+                  onClick={() => removeFileItem(item)}>{t('bridge.context.remove')}</button>
               )}
               <label className="agy-acp-switch">
                 <input
@@ -295,7 +459,6 @@ export function ContextSection({ state, saving, onUpdate, t }: ContextSectionPro
                   role="switch"
                   className="agy-acp-switch-input"
                   checked={Boolean(item.enabled)}
-                  disabled={saving}
                   aria-label={contextItemTitle(item, t)}
                   onChange={() => {
                     const next = state.contextItems.map((x) => (x.id === item.id ? { ...x, enabled: !x.enabled } : x))
@@ -308,17 +471,7 @@ export function ContextSection({ state, saving, onUpdate, t }: ContextSectionPro
               </label>
             </div>
 
-            <span
-              data-bridge-order={item.order}
-              style={{
-                position: 'absolute',
-                right: 10,
-                bottom: 3,
-                fontSize: 10,
-                opacity: 0.6,
-                fontFamily: 'monospace',
-              }}
-            >
+            <span className="agy-acp-context-order" data-bridge-order={item.order}>
               {t('bridge.context.order', { order: item.order })}
             </span>
           </div>

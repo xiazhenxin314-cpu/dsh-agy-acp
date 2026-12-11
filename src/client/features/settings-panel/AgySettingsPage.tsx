@@ -10,8 +10,13 @@ import type { ProviderController } from '../dsh-provider/controller.js'
 import { BridgeGlyph, BridgeSettingsPanel } from '../bridge-settings/BridgeSettingsPanel.js'
 import { ModelsGlyph, ProviderSettingsPanel } from '../dsh-provider/ProviderSettingsPanel.js'
 import type { AuthStore } from './auth-store.js'
+import { quotaLevelForPct } from './extra-messages.js'
+
+type SettingsTabId = 'main' | 'tools-context' | 'models' | 'theme'
 
 interface SettingsPageProps { engine: EngineStore; auth: AuthStore; themes: ThemeController; provider?: ProviderController; t: AgyTranslate }
+
+const SKELETON_DELAY_MS = 160
 
 function formatResetTime(raw: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw || null
@@ -61,25 +66,25 @@ function SettingRow({ title, description, badge, disabled, children }: {
 }
 
 function QuotaBucketRow({ bucket, t }: { bucket: AgyAuthQuotaBucket; t: AgyTranslate }) {
-  const pct = Math.max(0, Math.min(100, Math.round(bucket.remainingFraction * 100)))
-  const level = pct < 20 ? 'low' : pct < 50 ? 'warn' : 'ok'
+  const rawFraction = Number.isFinite(bucket.remainingFraction) ? bucket.remainingFraction : 0
+  const pct = Math.max(0, Math.min(100, Math.round(rawFraction * 100)))
+  const level = quotaLevelForPct(pct)
   const resetLabel = bucket.resetTime ? formatResetTime(bucket.resetTime) : null
   return (
     <div className="agy-acp-quota-item">
       <div className="agy-acp-quota-meta">
         <span className="agy-acp-quota-name">{bucket.name}</span>
         <span className="agy-acp-quota-numbers">
-          <span>{t('settings.account.quotaRemaining', { pct })}</span>
+          <span className="agy-acp-quota-remaining" data-level={level}>{t('settings.account.quotaRemaining', { pct })}</span>
           {resetLabel && <span className="agy-acp-quota-reset">{t('settings.account.quotaReset', { time: resetLabel })}</span>}
         </span>
       </div>
       <div className="agy-acp-quota-bar" aria-hidden="true">
-        <div className="agy-acp-quota-fill" data-level={level} style={{ width: `${pct}%` }} />
+        <div className="agy-acp-quota-fill" style={{ width: `${pct}%` }} />
       </div>
     </div>
   )
 }
-
 
 function AccountCard({ status, auth, t }: {
   status: AgyStatusResponse; auth: AuthStore; t: AgyTranslate
@@ -218,32 +223,13 @@ function AccountCard({ status, auth, t }: {
 function RuntimeCard({ engine, status, t }: {
   status: AgyStatusResponse; engine: EngineStore; t: AgyTranslate
 }) {
-
   return (
     <section className="agy-acp-settings-card" data-agy-card="runtime">
       <div className="agy-acp-settings-card-head"><h3 className="agy-acp-settings-card-title">{t('settings.runtime.title')}</h3></div>
       <div className="agy-acp-settings-rows">
-
         <SettingRow title={t('settings.runtime.filterSidebar')} description={t('settings.runtime.filterSidebarDesc')}>
           <SwitchControl checked={Boolean(status.filterSidebarByEngine)}
             label={t('settings.runtime.filterSidebar')} onChange={next => { void engine.updateConfig({ filterSidebarByEngine: next }) }} />
-        </SettingRow>
-        <SettingRow title={t('settings.runtime.hideHeroPreset')} description={t('settings.runtime.hideHeroPresetDesc')}>
-          <SwitchControl checked={Boolean(status.hideHeroPresetInAgy)}
-            label={t('settings.runtime.hideHeroPreset')} onChange={next => { void engine.updateConfig({ hideHeroPresetInAgy: next }) }} />
-        </SettingRow>
-        <SettingRow title={t('settings.runtime.strictLock')} description={t('settings.runtime.strictLockDesc')}>
-          <span className="agy-acp-readonly-value" data-readonly="true" data-agy-strict-lock=""
-            title={t('settings.runtime.strictLockDesc')}>
-            <span className="agy-acp-pill" data-tone={status.strictSingleModelLock ? 'info' : 'muted'}>
-              {t(status.strictSingleModelLock ? 'settings.runtime.strictLockOn' : 'settings.runtime.strictLockOff')}
-            </span>
-          </span>
-        </SettingRow>
-        <SettingRow title={t('settings.runtime.turboPermissionTitle')} description={t('settings.runtime.turboPermissionDesc')}>
-          <span className="agy-acp-pill" data-tone={status.turboAutoApprove ? 'info' : 'muted'}>
-            {t(status.turboAutoApprove ? 'settings.runtime.turboPermissionActive' : 'settings.runtime.turboPermissionSynced')}
-          </span>
         </SettingRow>
       </div>
     </section>
@@ -252,27 +238,39 @@ function RuntimeCard({ engine, status, t }: {
 
 const EMPTY_SUB = () => () => {}
 const EMPTY_PROVIDER_SNAP = { enabled: false, loading: false, saving: false, saveFailed: false, availableDshModels: [], enabledModels: [], advertisedBridgedModels: [] } as const
+
 export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsPageProps) {
   const engineSnap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const authSnap = useSyncExternalStore(auth.subscribe, auth.getSnapshot)
   const themeSnap = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
   const providerSnap = useSyncExternalStore(provider ? provider.subscribe : EMPTY_SUB, provider ? provider.getSnapshot : () => EMPTY_PROVIDER_SNAP)
-  const [tab, setTab] = useState<'main' | 'tools-context' | 'models' | 'theme'>('main')
+  const [tab, setTab] = useState<SettingsTabId>('main')
+  const [showSkeleton, setShowSkeleton] = useState(false)
   const status = engineSnap.status
   const loginState = (authSnap.authStatus ?? status?.authStatus)?.loginState
   const bridgeTabVisible = Boolean(status?.submodules?.bridgePluginEnabled)
   const modelsTabVisible = Boolean(provider && providerSnap.enabled)
   const themeTabVisible = themeSnap.enabled
-  const visibleTabs: Array<'main' | 'tools-context' | 'models' | 'theme'> = [
+  const visibleTabs: SettingsTabId[] = [
     'main',
     ...(bridgeTabVisible ? ['tools-context' as const] : []),
     ...(modelsTabVisible ? ['models' as const] : []),
     ...(themeTabVisible ? ['theme' as const] : []),
   ]
   const activeTab = visibleTabs.includes(tab) ? tab : 'main'
+
+  useEffect(() => {
+    if (status || engineSnap.statusFailed) {
+      setShowSkeleton(false)
+      return
+    }
+    const timer = setTimeout(() => setShowSkeleton(true), SKELETON_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [engineSnap.statusFailed, status])
+
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     const idx = visibleTabs.indexOf(activeTab)
-    let nextTab: 'main' | 'tools-context' | 'models' | 'theme'
+    let nextTab: SettingsTabId
     if (event.key === 'ArrowRight') nextTab = visibleTabs[(idx + 1) % visibleTabs.length]!
     else if (event.key === 'ArrowLeft') nextTab = visibleTabs[(idx - 1 + visibleTabs.length) % visibleTabs.length]!
     else if (event.key === 'Home') nextTab = visibleTabs[0]!
@@ -284,7 +282,6 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
   }
 
   useEffect(() => { void engine.refreshStatus() }, [engine])
-  // Re-read the theme entry once on open: a plugin enable/disable then shows up without polling.
   useEffect(() => { void themes.refresh() }, [themes])
   useEffect(() => { if (provider) void provider.refresh() }, [provider])
   useEffect(() => {
@@ -292,32 +289,35 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
     return () => auth.setPollingActive(false)
   }, [auth, loginState])
 
-  const submodules = status?.submodules ?? {
-    bridgePluginEnabled: false,
-    telemetryPluginEnabled: false,
-    swarmPluginEnabled: false,
-  }
-  const optionalSubmodules = status ? [
-    { key: 'bridge', title: t('settings.modules.bridgeTitle'), desc: t('settings.modules.bridgeDesc'), enabled: Boolean(submodules.bridgePluginEnabled) },
-    { key: 'telemetry', title: t('settings.modules.telemetryTitle'), desc: t('settings.modules.telemetryDesc'), enabled: Boolean(submodules.telemetryPluginEnabled) },
-    { key: 'swarm', title: t('settings.modules.swarmTitle'), desc: t('settings.modules.swarmDesc'), enabled: Boolean(submodules.swarmPluginEnabled) },
-  ] as const : []
-
   return (
     <section className="agy-acp-settings" data-agy-section="agy-acp">
       <header className="agy-acp-settings-header">
-        <h2 className="agy-acp-settings-title">{t('settings.pageTitle')}</h2>
-        <p className="agy-acp-settings-subtitle">{t('settings.pageSubtitle')}</p>
+        <div className="agy-acp-settings-header-copy">
+          <h2 className="agy-acp-settings-title">{t('settings.pageTitle')}</h2>
+          <p className="agy-acp-settings-subtitle">{t('settings.pageSubtitle')}</p>
+        </div>
       </header>
       {!status ? (
-        <div className="agy-acp-settings-card">
-          <div className="agy-acp-settings-card-head">
-            <span className="agy-acp-settings-desc">{engineSnap.statusFailed ? t('engine.statusFailed') : t('settings.loading')}</span>
-            <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary" onClick={() => void engine.refreshStatus()}>
-              {t('settings.refresh')}
-            </button>
+        engineSnap.statusFailed ? (
+          <div className="agy-acp-settings-card">
+            <div className="agy-acp-settings-card-head">
+              <span className="agy-acp-settings-desc">{t('engine.statusFailed')}</span>
+              <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary" onClick={() => void engine.refreshStatus()}>
+                {t('settings.refresh')}
+              </button>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="agy-acp-settings-card agy-acp-skeleton-card" aria-busy="true" aria-label={t('settings.loading')}>
+            {showSkeleton && (
+              <>
+                <div className="agy-acp-skeleton-line" style={{ width: '36%', height: 15 }} />
+                <div className="agy-acp-skeleton-line" style={{ width: '85%' }} />
+                <div className="agy-acp-skeleton-line" style={{ width: '68%' }} />
+              </>
+            )}
+          </div>
+        )
       ) : <>
         <div className="agy-acp-settings-tabs" role="tablist" aria-label={t('settings.subTabsLabel')}>
           <button type="button" role="tab" id="agy-acp-tab-main" className="agy-acp-settings-tab"
@@ -361,34 +361,6 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
               <div className="agy-acp-banner-error" role="alert">{t('settings.saveFailed')}</div>
             )}
             <AccountCard status={status} auth={auth} t={t} />
-        <section className="agy-acp-settings-card" data-agy-card="modules">
-          <div className="agy-acp-settings-card-head"><h3 className="agy-acp-settings-card-title">{t('settings.modules.title')}</h3></div>
-          <div className="agy-acp-settings-rows">
-            {optionalSubmodules.map(mod => (
-              <SettingRow
-                key={mod.key}
-                title={mod.title}
-                description={mod.enabled ? mod.desc : `${mod.desc} (${t('settings.pluginDisabled')})`}
-                disabled={!mod.enabled}
-              >
-                <span className="agy-acp-pill" data-tone={mod.enabled ? 'success' : 'muted'}>
-                  {mod.enabled && <span className="agy-acp-pill-dot" aria-hidden="true" />}
-                  {t(mod.enabled ? 'settings.pluginActive' : 'settings.pluginDisabled')}
-                </span>
-              </SettingRow>
-            ))}
-            <SettingRow
-              title={t('settings.modules.forwardWorkspaceTitle')}
-              description={t('settings.modules.forwardWorkspaceDesc')}
-            >
-              <SwitchControl
-                checked={Boolean(status.forwardWorkspaceInstructions)}
-                label={t('settings.modules.forwardWorkspaceTitle')}
-                onChange={next => { void engine.updateConfig({ forwardWorkspaceInstructions: next }) }}
-              />
-            </SettingRow>
-          </div>
-        </section>
             <RuntimeCard status={status} engine={engine} t={t} />
           </div>
         ) : activeTab === 'tools-context' ? (

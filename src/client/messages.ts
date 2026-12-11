@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import { BRIDGE_MESSAGES_EN, BRIDGE_MESSAGES_ZH } from './features/bridge-settings/messages.js'
+import { SETTINGS_UX_MESSAGES_EN, SETTINGS_UX_MESSAGES_ZH } from './features/settings-panel/extra-messages.js'
 import { WORKBENCH_MESSAGES_EN, WORKBENCH_MESSAGES_ZH } from './features/workbench/messages.js'
 
 export const LOCALE_NS = 'agy-acp'
@@ -9,6 +10,7 @@ import { ACTIVITY_EN, ACTIVITY_ZH } from './features/agy-activity/messages.js'
 const baseEn = {
   ...ACTIVITY_EN,
   ...BRIDGE_MESSAGES_EN,
+  ...SETTINGS_UX_MESSAGES_EN,
   'engine.useAgy': 'Use Antigravity for this session',
   'engine.locked': 'Locked to {current} · Start a new {target} session',
   'engine.currentLocked': 'Engine locked to {current}',
@@ -232,6 +234,7 @@ const baseEn = {
 const baseZh = {
   ...ACTIVITY_ZH,
   ...BRIDGE_MESSAGES_ZH,
+  ...SETTINGS_UX_MESSAGES_ZH,
   'engine.useAgy': '此会话使用 Antigravity',
   'engine.locked': '已锁定为 {current} · 新建 {target} 会话',
   'engine.currentLocked': '引擎已锁定为 {current}',
@@ -296,7 +299,7 @@ const baseZh = {
   'settings.pageSubtitle': '管理 Antigravity 账号配额、MCP 子模块与引擎行为设置。',
   'settings.subTabsLabel': 'Antigravity 分区',
   'settings.subTab.main': '主设置',
-  'settings.subTab.toolsContext': '工具&上下文',
+  'settings.subTab.toolsContext': '拼多多',
   'settings.subTab.models': '模型',
   'settings.subTab.theme': '主题',
   'settings.models.title': '桥接 DSH 模型',
