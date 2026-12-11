@@ -18,23 +18,11 @@ import {
   type AgySubagentsPluginConfig,
   type SubagentsConfigEditor,
 } from './subagents-config.js'
-import { registerSubagentsRuntime, type SubagentsHostContract } from './subagents-host.js'
+import { registerSubagentsRuntime } from './subagents-host.js'
+import { createSubagentsRuntime } from './subagents/runtime.js'
 
 export { SubagentsConfig as Config }
 export const name = SUBAGENTS_SUBMODULE_NAME
-
-function createScaffoldRuntime(): SubagentsHostContract {
-  return {
-    describeTools: () => [],
-    ownsTool: () => false,
-    callTool: async () => ({
-      isError: true,
-      content: [{ type: 'text', text: 'dsh-agy-acp/subagents runtime not yet wired.' }],
-    }),
-    clearSession: () => {},
-    subscribeWakeup: () => () => {},
-  }
-}
 
 export function apply(ctx: Context, config: AgySubagentsPluginConfig): void {
   const writer = createSubagentsWriter({
@@ -43,10 +31,14 @@ export function apply(ctx: Context, config: AgySubagentsPluginConfig): void {
     getEditor: () => getOptionalService<SubagentsConfigEditor>(ctx, 'configEditor'),
   })
 
-  const runtime = createScaffoldRuntime()
+  const runtime = createSubagentsRuntime({ ctx, writer })
   ctx.effect(
     () => registerSubagentsRuntime(runtime),
     'dsh-agy-acp-subagents: runtime activation',
+  )
+  ctx.effect(
+    () => () => runtime.dispose(),
+    'dsh-agy-acp-subagents: runtime teardown',
   )
 
   const scope = (ctx.inject as unknown as (

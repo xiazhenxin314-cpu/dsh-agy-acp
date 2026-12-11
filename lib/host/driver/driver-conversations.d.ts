@@ -25,6 +25,7 @@ export declare class DriverConversations {
     private readonly tenants;
     private readonly untrusted;
     private readonly unsubscribeBridge;
+    private readonly unsubscribeSubagents;
     constructor(deps: ConversationDeps);
     current(agent: Agent): ActiveBinding | undefined;
     invalidate(sessionId: string): void;
