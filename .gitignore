@@ -7,3 +7,6 @@ dist/
 
 doc/
 代码审查报告/
+
+# Agent 技能包（本地安装，不入库）
+.agents/skills/
