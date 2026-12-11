@@ -25,7 +25,7 @@ import { AcpEmptyResponseError } from '../journal/turn-tail.js'
 import { ParkedPromptManager, runPromptWithSoftYield } from './parked-prompt.js'
 import { createStepUsageCursor, type StepUsageCursor } from '../journal/step-usage.js'
 import { AcpPromptQueue, type AcpSteeringMode, type AcpSteeringProbe } from './prompt-queue.js'
-import { getActiveSubagentsRuntime, subscribeSubagentWakeups } from '../subagents-host.js'
+import { clearSubagentsSession, subscribeSubagentWakeups } from '../subagents-host.js'
 import { AcpWakeupQueue, buildSubagentWakeupMessage, isSubagentWakeupMessage } from './wakeup-queue.js'
 
 export interface AcpAgentDriverDeps extends ConversationDeps {
@@ -111,7 +111,7 @@ export class AcpAgentDriver {
   private finishIdleAndDrain(agent: Agent, checkCompaction: boolean): void {
     const idle = !this.disposed && !this.isBusyForImmediateTurn(agent)
     const drainUser = idle && this.promptQueue.shouldDrain(agent)
-    const drainWake = idle && !drainUser && this.wakeupQueue.hasPending(agent.id)
+    const drainWake = !this.disposed && !drainUser && this.wakeupQueue.hasPending(agent.id) && !this.isActive(agent) && !this.parkedPrompts.has(agent.id)
     if (checkCompaction) this.checkCompaction(agent, drainUser || drainWake)
     if (drainUser) this.drainNextQueued(agent)
     else if (drainWake) this.drainNextWakeup(agent)
@@ -146,21 +146,18 @@ export class AcpAgentDriver {
   }
 
   private enqueueSubagentWakeup(agent: Agent, message: UserMessage): void {
-    if (this.disposed || this.deps.sessionStore.isChanging(agent.id) || !this.isAgySession(agent)) return
-    this.wakeupQueue.enqueue(agent.id, message)
-    if (!this.isBusyForImmediateTurn(agent)) this.drainNextWakeup(agent)
+    if (this.disposed || !this.isAgySession(agent)) return
+    this.watchAgent(agent); this.wakeupQueue.enqueue(agent.id, message); this.drainNextWakeup(agent)
   }
   private drainNextWakeup(agent: Agent): void {
-    if (this.disposed || this.deps.sessionStore.isChanging(agent.id) || !this.isAgySession(agent) || this.isBusyForImmediateTurn(agent)) return
-    const batch = this.wakeupQueue.takeBatch(agent.id)
-    if (!batch) return
-    const done = () => { this.wakeupQueue.clearClaiming(agent.id) }
-    try {
-      void this.launchTurn(agent, new AbortController().signal, (s) => prepareAcpMessage(this.deps.ctx, agent, batch, s), {
-        onCommitted: done,
-        onPreCommitFailure: (e) => { done(); this.deps.ctx.logger.warn('dsh-agy-acp: failed to dispatch subagent wakeup', e) },
-      }).catch(() => {})
-    } catch { done() }
+    if (this.disposed || !this.isAgySession(agent) || this.isActive(agent) || this.parkedPrompts.has(agent.id)) return
+    if (this.deps.sessionStore.isChanging(agent.id)) { void this.deps.sessionStore.waitForPendingChange?.(agent.id).then(() => this.drainNextWakeup(agent)).catch(() => {}); return }
+    if (this.conversations.isRetiring(agent.id)) { void this.conversations.clearRetired(agent.id).then(() => this.drainNextWakeup(agent)).catch(() => {}); return }
+    const claimed = this.wakeupQueue.claimBatch(agent.id)
+    if (!claimed) return
+    const onPreCommitFailure = (e: unknown) => { this.wakeupQueue.requeueClaimed(agent.id, claimed, { countPreCommitRetry: true, retryAfterMs: 50, onRetry: () => this.drainNextWakeup(agent) }); this.deps.ctx.logger.warn('dsh-agy-acp: failed to dispatch subagent wakeup', e) }
+    try { void this.launchTurn(agent, new AbortController().signal, (s) => prepareAcpMessage(this.deps.ctx, agent, claimed.message, s), { onCommitted: () => this.wakeupQueue.commitClaimed(agent.id), onPreCommitFailure }).catch(() => {}) }
+    catch { this.wakeupQueue.requeueClaimed(agent.id, claimed); void Promise.resolve(agent.whenIdle?.()).then(() => this.drainNextWakeup(agent)).catch(() => {}) }
   }
   watchAgent(agent: Agent): void {
     this.activity.watch(agent, () => {
@@ -183,7 +180,7 @@ export class AcpAgentDriver {
     this.deps.compaction?.forget?.(id)
     this.promptQueue.releaseSession(id)
     this.wakeupQueue.releaseSession(id)
-    getActiveSubagentsRuntime()?.clearSession(id)
+    clearSubagentsSession(id)
     this.parkedPrompts.abort(id)
     const active = this.activeTurns.get(id)
     if (active) {

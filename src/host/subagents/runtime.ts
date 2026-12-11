@@ -13,18 +13,20 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { McpBridgeCallResult, McpBridgeToolDescriptor } from '../mcp/mcp-bridge.js'
+import type { McpBridgeCallResult } from '../mcp/mcp-bridge.js'
 import { getOptionalService } from '../service-lookup.js'
 import type { SubagentsConfigWriter } from '../subagents-config.js'
 import type { SubagentsHostContract, SubagentWakeupEvent, SubagentWakeupListener } from '../subagents-host.js'
 import { listSelectableSubagentModels, resolveSubagentRoute } from './model-resolver.js'
+import {
+  DSH_SUBAGENT_TOOL_DESCRIPTORS,
+  DSH_SUBAGENT_TOOL_NAMES,
+  formatSettlementWakeup,
+  textResult,
+  type SubagentResultLike,
+} from './tools.js'
 
-interface SubagentResultLike {
-  readonly output?: readonly { readonly type?: string; readonly text?: string }[]
-  readonly structured?: unknown
-  readonly diagnostic?: string
-  readonly stopReason?: string
-}
+export { DSH_SUBAGENT_TOOL_NAMES }
 
 interface SubagentActivationLike {
   readonly childId: string
@@ -72,71 +74,7 @@ interface SubagentServiceLike {
   listDescendants?(rootSessionId: string, signal?: AbortSignal): Promise<readonly SubagentDescendantLike[]>
 }
 
-export const DSH_SUBAGENT_TOOL_NAMES = new Set<string>([
-  'dsh_subagent_list_models',
-  'dsh_subagent_spawn',
-  'dsh_subagent_send_message',
-  'dsh_subagent_list',
-  'dsh_subagent_interrupt',
-])
-
-const TOOL_DESCRIPTORS: readonly McpBridgeToolDescriptor[] = [
-  {
-    name: 'dsh_subagent_list_models',
-    description:
-      'List DSH ctx.llm models available for spawning DSH multi-provider subagents, together with the currently configured default subagent model.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'dsh_subagent_spawn',
-    description:
-      'Asynchronously spawn a DSH native subagent (ReactLoopAgent) using a DSH ctx.llm provider/model. Returns immediately with the child handle; when the subagent finishes, its result is delivered back asynchronously.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        prompt: { type: 'string', description: 'Complete self-contained task instruction for the DSH subagent.' },
-        label: { type: 'string', description: 'Short task title shown in the DSH sidebar subagent tree.' },
-        name: { type: 'string', description: 'Optional lowercase identifier (1-32 letters/digits/hyphens, not "lead").' },
-        provider: { type: 'string', description: 'Optional DSH provider id; must be paired with `model`. Omit to use the configured default.' },
-        model: { type: 'string', description: 'Optional DSH model id; requires `provider`.' },
-        reasoning_effort: { type: 'string', description: 'Optional reasoning effort id for the selected model.' },
-        agent_preset: { type: 'string', description: 'Optional DSH agent preset id.' },
-      },
-      required: ['prompt'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'dsh_subagent_send_message',
-    description: 'Send a follow-up message or steering instruction to an existing DSH subagent in this session tree.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        target: { type: 'string', description: 'Subagent name (e.g. "agent-1") or child session id.' },
-        message: { type: 'string', description: 'Message text to deliver to the subagent.' },
-      },
-      required: ['target', 'message'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'dsh_subagent_list',
-    description: 'List all DSH subagents (and grandchildren) belonging to the current session tree.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'dsh_subagent_interrupt',
-    description: 'Interrupt an active DSH subagent in this session tree by name or child session id.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        target: { type: 'string', description: 'Subagent name or child session id to interrupt.' },
-      },
-      required: ['target'],
-      additionalProperties: false,
-    },
-  },
-]
+const ACTIVE_DESCENDANT_STATUSES = new Set<string>(['running', 'active', 'pending', 'starting'])
 
 interface TrackedActivation {
   readonly childId: string
@@ -144,6 +82,7 @@ interface TrackedActivation {
   readonly provider: string
   readonly model: string
   readonly activation: SubagentActivationLike
+  suppressed: boolean
 }
 
 function asRecord(raw: unknown): Record<string, unknown> {
@@ -152,43 +91,6 @@ function asRecord(raw: unknown): Record<string, unknown> {
 
 function asNonEmptyString(val: unknown): string | undefined {
   return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined
-}
-
-function textResult(text: string, isError = false): McpBridgeCallResult {
-  return { ...(isError ? { isError: true } : {}), content: [{ type: 'text', text }] }
-}
-
-function extractResultText(result: SubagentResultLike): string {
-  const parts: string[] = []
-  if (Array.isArray(result.output)) {
-    for (const block of result.output) {
-      if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
-        parts.push(block.text.trim())
-      }
-    }
-  }
-  if (parts.length === 0 && result.structured !== undefined) {
-    try { parts.push(JSON.stringify(result.structured, null, 2)) } catch { /* ignore */ }
-  }
-  if (result.diagnostic && result.diagnostic.trim()) {
-    parts.push(`[diagnostic] ${result.diagnostic.trim()}`)
-  }
-  return parts.join('\n\n') || '(no text output)'
-}
-
-function formatSettlementWakeup(
-  childName: string,
-  childId: string,
-  provider: string,
-  model: string,
-  result: SubagentResultLike,
-): string {
-  const status = result.stopReason || 'completed'
-  const body = extractResultText(result)
-  return [
-    `[DSH Subagent Settled] name=${childName} id=${childId} model=${provider}/${model} status=${status}`,
-    body,
-  ].join('\n\n')
 }
 
 export interface SubagentsRuntimeHandle extends SubagentsHostContract {
@@ -202,12 +104,14 @@ export function createSubagentsRuntime(deps: {
 }): SubagentsRuntimeHandle {
   const spawnProviderName = deps.providerName ?? 'spawn'
   const sessions = new Map<string, Map<string, TrackedActivation>>()
-  const closedSessions = new Set<string>()
+  /** Bounded per-session epoch bumped only while `inFlightSpawns > 0` to fence startActivation TOCTOU races. */
+  const sessionEpochs = new Map<string, number>()
+  const inFlightSpawns = new Map<string, number>()
   const wakeupListeners = new Set<SubagentWakeupListener>()
   let disposed = false
 
   function emitWakeup(event: SubagentWakeupEvent): void {
-    if (disposed || closedSessions.has(event.parentSessionId)) return
+    if (disposed) return
     for (const listener of [...wakeupListeners]) {
       if (!wakeupListeners.has(listener)) continue
       try { listener(event) } catch { /* isolate listener errors */ }
@@ -222,6 +126,11 @@ export function createSubagentsRuntime(deps: {
     return svc
   }
 
+  /**
+   * Resolve a target by exact child ID first, then by name (preferring active
+   * entries and throwing an explicit ambiguity error when multiple active
+   * descendants share the same name).
+   */
   async function resolveTargetChildId(
     svc: SubagentServiceLike,
     parent: Agent,
@@ -229,15 +138,35 @@ export function createSubagentsRuntime(deps: {
     signal: AbortSignal,
   ): Promise<string | undefined> {
     const tracked = sessions.get(String(parent.id))
+    if (tracked?.has(target)) return target
+
+    const descendants = typeof svc.listDescendants === 'function'
+      ? await svc.listDescendants(String(parent.id), signal)
+      : undefined
+    const exactDesc = descendants?.find((d) => d.id === target)
+    if (exactDesc) return exactDesc.id
+
     if (tracked) {
-      for (const item of tracked.values()) {
-        if (item.childId === target || item.name === target) return item.childId
+      const activeTracked = [...tracked.values()].filter((item) => item.name === target)
+      if (activeTracked.length === 1) return activeTracked[0]!.childId
+      if (activeTracked.length > 1) {
+        const ids = activeTracked.map((item) => item.childId).join(', ')
+        throw new Error(`Ambiguous subagent name "${target}": multiple active subagents match (${ids}). Specify the child session id.`)
       }
     }
-    if (typeof svc.listDescendants === 'function') {
-      const descendants = await svc.listDescendants(String(parent.id), signal)
-      const hit = descendants.find((d) => d.id === target || d.name === target)
-      if (hit) return hit.id
+
+    if (descendants) {
+      const byName = descendants.filter((d) => d.name === target)
+      if (byName.length === 0) return undefined
+      const activeMatches = byName.filter((d) => d.status && ACTIVE_DESCENDANT_STATUSES.has(d.status))
+      if (activeMatches.length === 1) return activeMatches[0]!.id
+      if (activeMatches.length > 1) {
+        const ids = activeMatches.map((d) => d.id).join(', ')
+        throw new Error(`Ambiguous subagent name "${target}": multiple active subagents match (${ids}). Specify the child session id.`)
+      }
+      if (byName.length === 1) return byName[0]!.id
+      const ids = byName.map((d) => d.id).join(', ')
+      throw new Error(`Ambiguous subagent name "${target}": multiple subagents match (${ids}). Specify the child session id.`)
     }
     return undefined
   }
@@ -270,90 +199,117 @@ export function createSubagentsRuntime(deps: {
     if (!prompt) return textResult('dsh_subagent_spawn requires a non-empty `prompt`.', true)
 
     const svc = getSubagentService()
-    const route = await resolveSubagentRoute({
-      ctx: deps.ctx,
-      requested: {
-        provider: asNonEmptyString(args.provider),
-        model: asNonEmptyString(args.model),
-        reasoningEffort: asNonEmptyString(args.reasoning_effort),
-      },
-      agyDefaultModel: deps.writer.snapshot(),
-      signal,
-    })
+    const startEpoch = sessionEpochs.get(sessionId) ?? 0
+    inFlightSpawns.set(sessionId, (inFlightSpawns.get(sessionId) ?? 0) + 1)
 
-    const label = asNonEmptyString(args.label) ?? prompt.slice(0, 60)
-    const name = asNonEmptyString(args.name)
-    const agentPreset = asNonEmptyString(args.agent_preset)
-    const maxDepth = svc.resolveMaxDepth?.(undefined)
+    try {
+      const route = await resolveSubagentRoute({
+        ctx: deps.ctx,
+        requested: {
+          provider: asNonEmptyString(args.provider),
+          model: asNonEmptyString(args.model),
+          reasoningEffort: asNonEmptyString(args.reasoning_effort),
+        },
+        agyDefaultModel: deps.writer.snapshot(),
+        signal,
+      })
 
-    // `signal` only guards startup publication; post-publication lifetime is owned by `clearSession`/`dispose`.
-    const activation = await svc.startActivation({
-      provider: spawnProviderName,
-      label,
-      ...(name ? { name } : {}),
-      prompt: [{ type: 'text', text: prompt }],
-      parent: agent,
-      ...(agentPreset ? { agentPreset } : {}),
-      agentOptions: {
-        provider: route.provider,
-        model: route.model,
-        ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
-      },
-      ...(maxDepth !== undefined ? { maxDepth } : {}),
-      signal,
-      delivery: 'caller',
-    })
+      if (disposed || (sessionEpochs.get(sessionId) ?? 0) !== startEpoch) {
+        return textResult('Parent session was closed before starting DSH subagent.', true)
+      }
 
-    closedSessions.delete(sessionId)
-    let bucket = sessions.get(sessionId)
-    if (!bucket) {
-      bucket = new Map()
-      sessions.set(sessionId, bucket)
-    }
-    const entry: TrackedActivation = {
-      childId: activation.childId,
-      name: activation.name,
-      provider: route.provider,
-      model: route.model,
-      activation,
-    }
-    bucket.set(activation.childId, entry)
+      const label = asNonEmptyString(args.label) ?? prompt.slice(0, 60)
+      const name = asNonEmptyString(args.name)
+      const agentPreset = asNonEmptyString(args.agent_preset)
+      const maxDepth = svc.resolveMaxDepth?.(undefined)
 
-    void activation.result.then(
-      (result) => {
-        sessions.get(sessionId)?.delete(activation.childId)
-        emitWakeup({
-          parentSessionId: sessionId,
-          childId: activation.childId,
-          childName: activation.name,
-          kind: 'subagent-settled',
-          text: formatSettlementWakeup(activation.name, activation.childId, route.provider, route.model, result),
-        })
-      },
-      (err: unknown) => {
-        sessions.get(sessionId)?.delete(activation.childId)
-        const msg = err instanceof Error ? err.message : String(err)
-        emitWakeup({
-          parentSessionId: sessionId,
-          childId: activation.childId,
-          childName: activation.name,
-          kind: 'subagent-settled',
-          text: `[DSH Subagent Failed] name=${activation.name} id=${activation.childId} model=${route.provider}/${route.model}\n\n${msg}`,
-        })
-      },
-    )
+      const activation = await svc.startActivation({
+        provider: spawnProviderName,
+        label,
+        ...(name ? { name } : {}),
+        prompt: [{ type: 'text', text: prompt }],
+        parent: agent,
+        ...(agentPreset ? { agentPreset } : {}),
+        agentOptions: {
+          provider: route.provider,
+          model: route.model,
+          ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
+        },
+        ...(maxDepth !== undefined ? { maxDepth } : {}),
+        signal,
+        delivery: 'caller',
+      })
 
-    return textResult(
-      JSON.stringify({
-        status: 'started',
-        name: activation.name,
+      if (disposed || (sessionEpochs.get(sessionId) ?? 0) !== startEpoch) {
+        await activation.dispose().catch(() => {})
+        return textResult('Parent session was closed while starting DSH subagent.', true)
+      }
+
+      let bucket = sessions.get(sessionId)
+      if (!bucket) {
+        bucket = new Map()
+        sessions.set(sessionId, bucket)
+      }
+      const entry: TrackedActivation = {
         childId: activation.childId,
+        name: activation.name,
         provider: route.provider,
         model: route.model,
-        ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
-        routeSource: route.source,
-      }),
-    )
+        activation,
+        suppressed: false,
+      }
+      bucket.set(activation.childId, entry)
+
+      void activation.result.then(
+        (result) => {
+          const cur = sessions.get(sessionId)
+          cur?.delete(activation.childId)
+          if (cur && cur.size === 0) sessions.delete(sessionId)
+          if (entry.suppressed) return
+          emitWakeup({
+            parentSessionId: sessionId,
+            childId: activation.childId,
+            childName: activation.name,
+            kind: 'subagent-settled',
+            text: formatSettlementWakeup(activation.name, activation.childId, route.provider, route.model, result),
+          })
+        },
+        (err: unknown) => {
+          const cur = sessions.get(sessionId)
+          cur?.delete(activation.childId)
+          if (cur && cur.size === 0) sessions.delete(sessionId)
+          if (entry.suppressed) return
+          const msg = err instanceof Error ? err.message : String(err)
+          emitWakeup({
+            parentSessionId: sessionId,
+            childId: activation.childId,
+            childName: activation.name,
+            kind: 'subagent-settled',
+            text: `[DSH Subagent Failed] name=${activation.name} id=${activation.childId} model=${route.provider}/${route.model}\n\n${msg}`,
+          })
+        },
+      )
+
+      return textResult(
+        JSON.stringify({
+          status: 'started',
+          name: activation.name,
+          childId: activation.childId,
+          provider: route.provider,
+          model: route.model,
+          ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
+          routeSource: route.source,
+        }),
+      )
+    } finally {
+      const remaining = (inFlightSpawns.get(sessionId) ?? 1) - 1
+      if (remaining <= 0) {
+        inFlightSpawns.delete(sessionId)
+        sessionEpochs.delete(sessionId)
+      } else {
+        inFlightSpawns.set(sessionId, remaining)
+      }
+    }
   }
 
   async function handleSendMessage(
@@ -414,7 +370,7 @@ export function createSubagentsRuntime(deps: {
   }
 
   return {
-    describeTools: () => (disposed ? [] : TOOL_DESCRIPTORS),
+    describeTools: () => (disposed ? [] : DSH_SUBAGENT_TOOL_DESCRIPTORS),
     ownsTool: (name: string) => DSH_SUBAGENT_TOOL_NAMES.has(name),
     async callTool(sessionId, agent, name, rawArgs, signal) {
       if (disposed) return textResult('dsh-agy-acp/subagents is disposed.', true)
@@ -434,11 +390,14 @@ export function createSubagentsRuntime(deps: {
       }
     },
     clearSession(sessionOrAgentId: string) {
-      closedSessions.add(sessionOrAgentId)
+      if ((inFlightSpawns.get(sessionOrAgentId) ?? 0) > 0) {
+        sessionEpochs.set(sessionOrAgentId, (sessionEpochs.get(sessionOrAgentId) ?? 0) + 1)
+      }
       const bucket = sessions.get(sessionOrAgentId)
       if (!bucket) return
       sessions.delete(sessionOrAgentId)
       for (const item of bucket.values()) {
+        item.suppressed = true
         void item.activation.dispose().catch(() => {})
       }
     },
@@ -456,10 +415,12 @@ export function createSubagentsRuntime(deps: {
       const all: Promise<void>[] = []
       for (const bucket of sessions.values()) {
         for (const item of bucket.values()) {
+          item.suppressed = true
           all.push(item.activation.dispose().catch(() => {}))
         }
       }
       sessions.clear()
+      sessionEpochs.clear()
       wakeupListeners.clear()
       await Promise.allSettled(all)
     },

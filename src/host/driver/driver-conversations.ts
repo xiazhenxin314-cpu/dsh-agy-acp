@@ -39,7 +39,10 @@ export class DriverConversations {
       }
     }
     this.unsubscribeBridge = subscribeBridgeRuntime((active) => { if (!active) releaseAllTenants() })
-    this.unsubscribeSubagents = subscribeSubagentsRuntime(() => { releaseAllTenants() })
+    this.unsubscribeSubagents = subscribeSubagentsRuntime((active) => {
+      this.live.clear()
+      if (!active) releaseAllTenants()
+    })
   }
 
   current(agent: Agent): ActiveBinding | undefined {

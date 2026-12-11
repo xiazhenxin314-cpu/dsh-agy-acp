@@ -5,6 +5,7 @@
  * @module host/subagents-config
  */
 import z from '@deepseek-ai/schemastery'
+import { AGY_PROVIDER_ID } from '../shared/constants.js'
 import type { AgySubagentDefaultModelRef } from '../shared/contracts.js'
 import type { VolatileField } from './config.js'
 
@@ -44,23 +45,34 @@ export interface SubagentsConfigWriter {
 }
 
 const MAX_TOKEN_LEN = 160
+// eslint-disable-next-line no-control-regex -- intentionally rejects ASCII control chars in provider/model ids
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 
 /** Parse `{ provider, model, reasoningEffort? }` or `null`; returns `undefined` on malformed input. */
 export function parseDefaultSubagentModelInput(raw: unknown): AgySubagentDefaultModelRef | null | undefined {
   if (raw === null) return null
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const rec = raw as Record<string, unknown>
-  const provider = typeof rec.provider === 'string' ? rec.provider.trim() : ''
-  const model = typeof rec.model === 'string' ? rec.model.trim() : ''
-  if (!provider || !model || provider.length > MAX_TOKEN_LEN || model.length > MAX_TOKEN_LEN) {
+  if (typeof rec.provider !== 'string' || typeof rec.model !== 'string') return undefined
+  if (CONTROL_CHAR_RE.test(rec.provider) || CONTROL_CHAR_RE.test(rec.model)) return undefined
+  const provider = rec.provider.trim()
+  const model = rec.model.trim()
+  if (
+    !provider || !model
+    || provider.length > MAX_TOKEN_LEN || model.length > MAX_TOKEN_LEN
+    || provider.toLowerCase() === AGY_PROVIDER_ID
+  ) {
     return undefined
   }
   const effortRaw = rec.reasoningEffort
   if (effortRaw !== undefined && typeof effortRaw !== 'string') return undefined
+  if (typeof effortRaw === 'string' && CONTROL_CHAR_RE.test(effortRaw)) return undefined
   const reasoningEffort = typeof effortRaw === 'string' && effortRaw.trim()
     ? effortRaw.trim()
     : undefined
-  if (reasoningEffort && reasoningEffort.length > MAX_TOKEN_LEN) return undefined
+  if (reasoningEffort && reasoningEffort.length > MAX_TOKEN_LEN) {
+    return undefined
+  }
   return {
     provider,
     model,

@@ -1,14 +1,14 @@
 /**
  * Adversarial & contract test suite for `@xiaoxia/dsh-agy-acp/subagents`.
  *
- * Covers all 6 first-principles invariants:
+ * Covers all 6 first-principles invariants + regression proofs for F1–F9:
  * 1. Decoupled model pool (works without `./provider` active) & 4-tier route resolution;
  * 2. Zero `agy-acp` leakage into DSH `ReactLoopAgent` at depth 0 -> 1;
  * 3. Native `ctx.subagents` (`provider: 'spawn'`, `delivery: 'caller'`) inheriting `maxDepth` & `maxActiveSubagents`;
  * 4. Cross-turn MCP tenant abort decoupling (`dsh_subagent_spawn` returns immediately; late settlement survives turn end);
  * 5. Single main loop invariant (`agent.send` intercepts `agent-message` without waking native `ReactLoopAgent`);
- * 6. Non-user Reactive Wakeup channel (busy batching, `QueueDock` isolation, parent Stop does NOT suppress subagent wakeup, `releaseSession` stops late wakeups);
- * 7. Owner-only `/api/agy-acp-subagents/*` HTTP route & config validation.
+ * 6. Non-user Reactive Wakeup channel (busy batching, non-destructive requeue, `QueueDock` isolation, parent Stop does NOT suppress subagent wakeup, `releaseSession` stops late wakeups);
+ * 7. Owner-only `/api/agy-acp-subagents/*` HTTP route, config validation (rejecting `agy-acp` & control chars), hot-reload overlap, TOCTOU startActivation fence, and exact-ID/active-name resolution.
  */
 import assert from 'node:assert/strict'
 import { IncomingMessage, ServerResponse } from 'node:http'
@@ -22,7 +22,12 @@ import { AcpWakeupQueue, buildSubagentWakeupMessage, isSubagentWakeupMessage } f
 import { registerProviderActivation } from '../../lib/host/provider-state.js'
 import { registerSubagentsWebRoutes } from '../../lib/host/routes/subagents-api.js'
 import { createSubagentsWriter, parseDefaultSubagentModelInput } from '../../lib/host/subagents-config.js'
-import { registerSubagentsRuntime, subscribeSubagentWakeups, type SubagentWakeupEvent } from '../../lib/host/subagents-host.js'
+import {
+  clearSubagentsSession,
+  registerSubagentsRuntime,
+  subscribeSubagentWakeups,
+  type SubagentWakeupEvent,
+} from '../../lib/host/subagents-host.js'
 import { getSubmodulesStatus } from '../../lib/host/submodules/registry.js'
 import { listSelectableSubagentModels, resolveSubagentRoute } from '../../lib/host/subagents/model-resolver.js'
 import { createSubagentsRuntime } from '../../lib/host/subagents/runtime.js'
@@ -154,7 +159,6 @@ describe('subagents: decoupled model pool & 4-tier route resolver', () => {
       },
     })
 
-    // Tier 1: explicit
     const r1 = await resolveSubagentRoute({
       ctx,
       requested: { provider: 'openai', model: 'gpt-5.2', reasoningEffort: 'high' },
@@ -164,7 +168,6 @@ describe('subagents: decoupled model pool & 4-tier route resolver', () => {
     assert.equal(r1.provider, 'openai')
     assert.equal(r1.reasoningEffort, 'high')
 
-    // Tier 2: AGY Settings -> Antigravity default
     const r2 = await resolveSubagentRoute({
       ctx,
       requested: {},
@@ -173,7 +176,6 @@ describe('subagents: decoupled model pool & 4-tier route resolver', () => {
     assert.equal(r2.source, 'agy-settings-default')
     assert.equal(r2.provider, 'deepseek')
 
-    // Tier 3: DSH subagent settings default
     const r3 = await resolveSubagentRoute({
       ctx,
       requested: {},
@@ -221,7 +223,7 @@ describe('subagents: native ctx.subagents runtime & 5 MCP tools', () => {
 
     const ctx = createFakeLlmContext({
       subagents: {
-        resolveMaxDepth: () => 2, // User configured grandchildren (depth 2) in DSH Settings!
+        resolveMaxDepth: () => 2,
         startActivation: async (spec: Record<string, unknown>) => {
           capturedSpec = spec
           return {
@@ -250,7 +252,6 @@ describe('subagents: native ctx.subagents runtime & 5 MCP tools', () => {
       assert.equal(getSubmodulesStatus().subagentsPluginEnabled, true)
       const agent = createFakeAgent('sess-root')
 
-      // Turn-scoped MCP AbortController
       const turnController = new AbortController()
       const spawnRes = await runtime.callTool(
         'sess-root',
@@ -267,22 +268,18 @@ describe('subagents: native ctx.subagents runtime & 5 MCP tools', () => {
       assert.equal(parsed.model, 'gpt-5.2')
       assert.equal(parsed.routeSource, 'agy-settings-default')
 
-      // Verify exact DSH ctx.subagents contract
       assert.equal(capturedSpec?.provider, 'spawn')
       assert.equal(capturedSpec?.delivery, 'caller')
       assert.equal(capturedSpec?.maxDepth, 2)
       assert.deepEqual(capturedSpec?.agentOptions, { provider: 'openai', model: 'gpt-5.2' })
 
-      // Turn finishes -> MCP tenant aborts its AbortController!
       turnController.abort(new Error('MCP tenant released'))
 
-      // List shows both child and grandchild from DSH tree
       const listRes = await runtime.callTool('sess-root', agent, 'dsh_subagent_list', {}, new AbortController().signal)
       const listed = JSON.parse(listRes.content[0]!.text) as { subagents: { depth: number }[] }
       assert.equal(listed.subagents.length, 2)
       assert.equal(listed.subagents[1]!.depth, 2)
 
-      // Child settles AFTER turn ended -> Reactive Wakeup MUST still fire!
       resolveChild({ stopReason: 'completed', output: [{ type: 'text', text: 'Audit complete: 0 critical bugs.' }] })
       await new Promise((r) => setTimeout(r, 15))
       assert.equal(wakeups.length, 1)
@@ -290,9 +287,8 @@ describe('subagents: native ctx.subagents runtime & 5 MCP tools', () => {
       assert.equal(wakeups[0]!.childName, 'researcher')
       assert.match(wakeups[0]!.text, /Audit complete: 0 critical bugs\./)
 
-      // clearSession disposes any remaining activations and blocks late wakeups
       runtime.clearSession('sess-root')
-      assert.equal(disposedCount, 0) // already settled and removed
+      assert.equal(disposedCount, 0)
     } finally {
       unsubWake()
       releaseReg()
@@ -331,6 +327,145 @@ describe('subagents: native ctx.subagents runtime & 5 MCP tools', () => {
     assert.equal(wakeups.length, 0)
     await runtime.dispose()
   })
+
+  it('F2 regression: disposes activation immediately if clearSession races with in-flight startActivation', async () => {
+    let releaseStart!: () => void
+    const startGate = new Promise<void>((r) => { releaseStart = r })
+    let disposed = false
+    let resolveChild!: (v: { stopReason: string; output: { type: string; text: string }[] }) => void
+    const childPromise = new Promise<{ stopReason: string; output: { type: string; text: string }[] }>((r) => {
+      resolveChild = r
+    })
+
+    const ctx = createFakeLlmContext({
+      subagents: {
+        startActivation: async () => {
+          await startGate
+          return {
+            childId: 'child-race',
+            name: 'racer',
+            result: childPromise,
+            dispose: async () => { disposed = true },
+          }
+        },
+      },
+    })
+    const runtime = createSubagentsRuntime({ ctx, writer: createFakeConfigWriter() })
+    const wakeups: SubagentWakeupEvent[] = []
+    runtime.subscribeWakeup((e) => wakeups.push(e))
+
+    const spawnPromise = runtime.callTool(
+      'sess-race',
+      createFakeAgent('sess-race'),
+      'dsh_subagent_spawn',
+      { prompt: 'In-flight spawn' },
+      new AbortController().signal,
+    )
+    await new Promise((r) => setTimeout(r, 10))
+    runtime.clearSession('sess-race')
+    releaseStart()
+
+    const res = await spawnPromise
+    assert.equal(res.isError, true)
+    assert.equal(disposed, true)
+
+    resolveChild({ stopReason: 'completed', output: [{ type: 'text', text: 'Should never wake' }] })
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(wakeups.length, 0)
+    await runtime.dispose()
+  })
+
+  it('F7 regression: resolves exact childId before name, prefers active over settled, and rejects ambiguous active names', async () => {
+    const sentTo: string[] = []
+    const ctx = createFakeLlmContext({
+      subagents: {
+        startActivation: async () => { throw new Error('unused') },
+        sendMessage: async (_sender: Agent, targetId: string) => { sentTo.push(targetId) },
+        listDescendants: async () => [
+          { id: 'c-old', name: 'worker', status: 'completed', depth: 1 },
+          { id: 'c-live', name: 'worker', status: 'running', depth: 1 },
+          { id: 'dup-1', name: 'dup', status: 'running', depth: 1 },
+          { id: 'dup-2', name: 'dup', status: 'running', depth: 2 },
+        ],
+      },
+    })
+    const runtime = createSubagentsRuntime({ ctx, writer: createFakeConfigWriter() })
+    const agent = createFakeAgent('sess-resolve')
+
+    // Active descendant preferred over completed with same name
+    const r1 = await runtime.callTool('sess-resolve', agent, 'dsh_subagent_send_message', { target: 'worker', message: 'ping' }, new AbortController().signal)
+    assert.equal(r1.isError, undefined)
+    assert.deepEqual(sentTo, ['c-live'])
+
+    // Exact ID selects completed descendant unambiguously
+    const r2 = await runtime.callTool('sess-resolve', agent, 'dsh_subagent_send_message', { target: 'c-old', message: 'ping' }, new AbortController().signal)
+    assert.equal(r2.isError, undefined)
+    assert.deepEqual(sentTo, ['c-live', 'c-old'])
+
+    // Multiple active descendants with same name -> explicit ambiguity error
+    const r3 = await runtime.callTool('sess-resolve', agent, 'dsh_subagent_send_message', { target: 'dup', message: 'ping' }, new AbortController().signal)
+    assert.equal(r3.isError, true)
+    assert.match(r3.content[0]!.text, /Ambiguous subagent name "dup"/)
+    await runtime.dispose()
+  })
+
+  it('F6 regression: preserves R1 wakeups and fans out clearSubagentsSession across overlapping hot-reload runtimes', async () => {
+    let resolveR1!: (v: { stopReason: string; output: { type: string; text: string }[] }) => void
+    const r1Promise = new Promise<{ stopReason: string; output: { type: string; text: string }[] }>((r) => { resolveR1 = r })
+    let r1Disposed = false
+    let r2Disposed = false
+
+    const ctx1 = createFakeLlmContext({
+      subagents: {
+        startActivation: async () => ({
+          childId: 'c-r1',
+          name: 'r1-child',
+          result: r1Promise,
+          dispose: async () => { r1Disposed = true },
+        }),
+      },
+    })
+    const ctx2 = createFakeLlmContext({
+      subagents: {
+        startActivation: async () => ({
+          childId: 'c-r2',
+          name: 'r2-child',
+          result: new Promise(() => {}),
+          dispose: async () => { r2Disposed = true },
+        }),
+      },
+    })
+
+    const r1 = createSubagentsRuntime({ ctx: ctx1, writer: createFakeConfigWriter() })
+    const r2 = createSubagentsRuntime({ ctx: ctx2, writer: createFakeConfigWriter() })
+    const rel1 = registerSubagentsRuntime(r1)
+    const wakeups: SubagentWakeupEvent[] = []
+    const unsub = subscribeSubagentWakeups((e) => wakeups.push(e))
+
+    try {
+      await r1.callTool('sess-hot', createFakeAgent('sess-hot'), 'dsh_subagent_spawn', { prompt: 'from R1' }, new AbortController().signal)
+      // Hot-reload mounts R2 before R1 tears down
+      const rel2 = registerSubagentsRuntime(r2)
+      try {
+        resolveR1({ stopReason: 'completed', output: [{ type: 'text', text: 'R1 survived hot-reload' }] })
+        await new Promise((r) => setTimeout(r, 15))
+        assert.equal(wakeups.length, 1)
+        assert.match(wakeups[0]!.text, /R1 survived hot-reload/)
+
+        await r2.callTool('sess-hot2', createFakeAgent('sess-hot2'), 'dsh_subagent_spawn', { prompt: 'from R2' }, new AbortController().signal)
+        clearSubagentsSession('sess-hot2')
+        assert.equal(r2Disposed, true)
+        assert.equal(r1Disposed, false)
+      } finally {
+        rel2()
+      }
+    } finally {
+      unsub()
+      rel1()
+      await r1.dispose()
+      await r2.dispose()
+    }
+  })
 })
 
 describe('subagents: single-main-loop guard & non-user Reactive Wakeup queue', () => {
@@ -352,7 +487,6 @@ describe('subagents: single-main-loop guard & non-user Reactive Wakeup queue', (
       },
     )
 
-    // 1. Child send_message(lead) -> intercepted, base.send NOT called!
     const relayMsg = createUserMessage({
       content: [{ type: 'text', text: 'Found root cause in auth.js' }],
       source: { kind: 'agent-message', form: 'relay', from: 'researcher' } as unknown as UserMessage['source'],
@@ -361,7 +495,6 @@ describe('subagents: single-main-loop guard & non-user Reactive Wakeup queue', (
     assert.equal(intercepted.length, 1)
     assert.equal(baseSendCalls, 0)
 
-    // 2. Stray native user wakeup -> still throws!
     const userMsg = createUserMessage({
       content: [{ type: 'text', text: 'hello' }],
       source: { kind: 'user' } as unknown as UserMessage['source'],
@@ -369,14 +502,13 @@ describe('subagents: single-main-loop guard & non-user Reactive Wakeup queue', (
     assert.throws(() => agent.send(userMsg, 'next-turn', true), /cannot wake the native DSH engine/)
     assert.equal(baseSendCalls, 0)
 
-    // 3. Non-waking inject (wakeup: false) -> passes through to base.send
     agent.send(userMsg, 'next-turn', false)
     assert.equal(baseSendCalls, 1)
 
     activity.dispose()
   })
 
-  it('coalesces multiple busy wakeups into one batch and stays completely isolated from agent.inbox', () => {
+  it('F3 regression: coalesces busy wakeups non-destructively and preserves FIFO order on requeue', () => {
     const queue = new AcpWakeupQueue()
     const m1 = buildSubagentWakeupMessage({
       parentSessionId: 's1',
@@ -392,38 +524,54 @@ describe('subagents: single-main-loop guard & non-user Reactive Wakeup queue', (
       kind: 'subagent-settled',
       text: 'Result 2',
     })
+    const m3 = buildSubagentWakeupMessage({
+      parentSessionId: 's1',
+      childId: 'c3',
+      childName: 'agent-3',
+      kind: 'subagent-settled',
+      text: 'Result 3',
+    })
     assert.equal(isSubagentWakeupMessage(m1), true)
     queue.enqueue('s1', m1)
     queue.enqueue('s1', m2)
     assert.equal(queue.hasPending('s1'), true)
 
-    const batch = queue.takeBatch('s1')
-    assert.ok(batch)
-    assert.equal(batch.content[0]?.type, 'text')
-    assert.match((batch.content[0] as { text: string }).text, /Result 1/)
-    assert.match((batch.content[0] as { text: string }).text, /Result 2/)
+    const claimed = queue.claimBatch('s1')
+    assert.ok(claimed)
+    assert.equal(claimed.message.content[0]?.type, 'text')
+    assert.match((claimed.message.content[0] as { text: string }).text, /Result 1/)
+    assert.match((claimed.message.content[0] as { text: string }).text, /Result 2/)
     assert.equal(queue.hasPending('s1'), false)
     assert.equal(queue.isClaiming('s1'), true)
 
-    // Second takeBatch while claiming returns undefined (single-flight)
-    queue.enqueue('s1', m1)
-    assert.equal(queue.takeBatch('s1'), undefined)
-    queue.clearClaiming('s1')
-    assert.ok(queue.takeBatch('s1'))
+    // Newer arrival while claiming + requeue puts m1, m2 ahead of m3
+    queue.enqueue('s1', m3)
+    assert.equal(queue.claimBatch('s1'), undefined)
+    assert.equal(queue.requeueClaimed('s1', claimed), true)
+    const reclaimed = queue.claimBatch('s1')
+    assert.ok(reclaimed)
+    const text = (reclaimed.message.content[0] as { text: string }).text
+    assert.ok(text.indexOf('Result 1') < text.indexOf('Result 2'))
+    assert.ok(text.indexOf('Result 2') < text.indexOf('Result 3'))
 
+    queue.commitClaimed('s1')
     queue.releaseSession('s1')
     assert.equal(queue.hasPending('s1'), false)
   })
 })
 
 describe('subagents: config parser & owner-only HTTP routes', () => {
-  it('validates defaultModel input and enforces owner-only access on /api/agy-acp-subagents/*', async () => {
+  it('validates defaultModel input (rejecting agy-acp and control chars) and enforces owner-only access on /api/agy-acp-subagents/*', async () => {
     assert.equal(parseDefaultSubagentModelInput(null), null)
     assert.deepEqual(parseDefaultSubagentModelInput({ provider: ' deepseek ', model: ' deepseek-chat ' }), {
       provider: 'deepseek',
       model: 'deepseek-chat',
     })
     assert.equal(parseDefaultSubagentModelInput({ provider: '', model: 'x' }), undefined)
+    assert.equal(parseDefaultSubagentModelInput({ provider: 'agy-acp', model: 'gemini-4' }), undefined)
+    assert.equal(parseDefaultSubagentModelInput({ provider: 'AGY-ACP', model: 'gemini-4' }), undefined)
+    assert.equal(parseDefaultSubagentModelInput({ provider: 'openai\n', model: 'gpt-5.2' }), undefined)
+    assert.equal(parseDefaultSubagentModelInput({ provider: 'openai', model: 'gpt-5.2', reasoningEffort: 'high\x00' }), undefined)
     assert.equal(parseDefaultSubagentModelInput('invalid'), undefined)
 
     let registeredHandler: ((req: IncomingMessage, res: ServerResponse, peer?: unknown) => Promise<void>) | undefined
@@ -462,11 +610,9 @@ describe('subagents: config parser & owner-only HTTP routes', () => {
     }
 
     try {
-      // Non-owner -> 403
       const forbidden = await invoke('GET', '/api/agy-acp-subagents/status', undefined, { principal: { kind: 'guest' } })
       assert.equal(forbidden.status, 403)
 
-      // Owner GET
       const ownerPeer = { principal: { kind: 'owner' } }
       const getRes = await invoke('GET', '/api/agy-acp-subagents/status', undefined, ownerPeer)
       assert.equal(getRes.status, 200)
@@ -474,7 +620,6 @@ describe('subagents: config parser & owner-only HTTP routes', () => {
       assert.equal(getRes.json.defaultModel, null)
       assert.equal(getRes.json.selectableModels.length, 2)
 
-      // Owner POST valid
       const postRes = await invoke(
         'POST',
         '/api/agy-acp-subagents/config',
@@ -484,11 +629,10 @@ describe('subagents: config parser & owner-only HTTP routes', () => {
       assert.equal(postRes.status, 200)
       assert.deepEqual(postRes.json.defaultModel, { provider: 'openai', model: 'gpt-5.2' })
 
-      // Owner POST malformed -> 400
       const badRes = await invoke(
         'POST',
         '/api/agy-acp-subagents/config',
-        JSON.stringify({ defaultModel: { provider: '' } }),
+        JSON.stringify({ defaultModel: { provider: 'agy-acp', model: 'gemini-4' } }),
         ownerPeer,
       )
       assert.equal(badRes.status, 400)

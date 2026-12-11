@@ -6,6 +6,9 @@
  * subagent MCP tools to AGY ACP and `AcpAgentDriver` receives async Reactive
  * Wakeup notifications without waking DSH's native `ReactLoopAgent`.
  *
+ * Supports overlapping hot-reload registrations without severing wakeups or
+ * session cleanup for in-flight children owned by a draining runtime.
+ *
  * @module host/subagents-host
  */
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -38,10 +41,14 @@ export interface SubagentsHostContract {
 
 type SubagentsRuntimeListener = (active: boolean) => void
 
-let activeSubagents: SubagentsHostContract | null = null
+interface RegisteredSubagentsRuntime {
+  readonly runtime: SubagentsHostContract
+  readonly unsubWakeup: () => void
+}
+
+const registrations = new Map<symbol, RegisteredSubagentsRuntime>()
 const runtimeListeners = new Set<SubagentsRuntimeListener>()
 const wakeupListeners = new Set<SubagentWakeupListener>()
-let activeWakeupForwardUnsub: (() => void) | undefined
 
 function notifyRuntime(active: boolean): void {
   for (const listener of [...runtimeListeners]) {
@@ -59,27 +66,40 @@ function forwardWakeup(event: SubagentWakeupEvent): void {
 
 export function registerSubagentsRuntime(runtime: SubagentsHostContract): () => void {
   const releaseSubmodule = registerSubmoduleActivation('subagents')
-  activeWakeupForwardUnsub?.()
-  activeSubagents = runtime
-  activeWakeupForwardUnsub = runtime.subscribeWakeup(forwardWakeup)
+  const token = Symbol('subagents-runtime')
+  const unsubWakeup = runtime.subscribeWakeup(forwardWakeup)
+  registrations.set(token, { runtime, unsubWakeup })
   notifyRuntime(true)
 
   let released = false
   return () => {
     if (released) return
     released = true
-    if (activeSubagents === runtime) {
-      activeWakeupForwardUnsub?.()
-      activeWakeupForwardUnsub = undefined
-      activeSubagents = null
-      notifyRuntime(false)
+    const entry = registrations.get(token)
+    if (entry) {
+      registrations.delete(token)
+      try { entry.unsubWakeup() } catch { /* ignore */ }
+      if (registrations.size === 0) {
+        notifyRuntime(false)
+      }
     }
     releaseSubmodule()
   }
 }
 
 export function getActiveSubagentsRuntime(): SubagentsHostContract | null {
-  return activeSubagents
+  let latest: SubagentsHostContract | null = null
+  for (const entry of registrations.values()) {
+    latest = entry.runtime
+  }
+  return latest
+}
+
+/** Fan out session cleanup across all registered runtimes (including overlapping hot-reload instances). */
+export function clearSubagentsSession(sessionOrAgentId: string): void {
+  for (const entry of [...registrations.values()]) {
+    try { entry.runtime.clearSession(sessionOrAgentId) } catch { /* isolate errors */ }
+  }
 }
 
 export function subscribeSubagentsRuntime(listener: SubagentsRuntimeListener): () => void {
