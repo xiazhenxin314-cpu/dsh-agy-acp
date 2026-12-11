@@ -7,6 +7,7 @@ import type { EngineStore } from '../../features/engine-toggle/store.js'
 import { AgySettingsPage } from '../../features/settings-panel/AgySettingsPage.js'
 import type { AuthStore } from '../../features/settings-panel/auth-store.js'
 import type { ProviderController } from '../../features/dsh-provider/controller.js'
+import type { SubagentsController } from '../../features/dsh-subagents/controller.js'
 import type { ThemeController } from '../../features/theme-engine/controller.js'
 import { LOCALE_NS } from '../../messages.js'
 
@@ -21,6 +22,7 @@ export function registerSettingsSlot(
   themes: ThemeController,
   auth: AuthStore,
   provider?: ProviderController,
+  subagents?: SubagentsController,
 ) {
   const translate = typeof ctx.locale.bind === 'function'
     ? ctx.locale.bind(LOCALE_NS)
@@ -34,7 +36,7 @@ export function registerSettingsSlot(
     label: () => translate('settings.tabLabel'),
     locale: LOCALE_NS,
   }, ({ t }: PropsRuntime<'settings.section'> & PropsLocale<typeof LOCALE_NS>) => (
-    <AgySettingsPage engine={engine} auth={auth} themes={themes} provider={provider} t={t} />
+    <AgySettingsPage engine={engine} auth={auth} themes={themes} provider={provider} subagents={subagents} t={t} />
   )))
 
   ctx.slots.inject('settings.section.icon', () => ctx.slots.register({

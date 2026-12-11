@@ -32,6 +32,10 @@
       "types": "./lib/host/swarm.d.ts",
       "default": "./lib/host/swarm.js"
     },
+    "./subagents": {
+      "types": "./lib/host/subagents.d.ts",
+      "default": "./lib/host/subagents.js"
+    },
     "./client": "./lib/client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
@@ -45,6 +49,8 @@
     "./telemetry/icon": "./assets/telemetry-icon.svg",
     "./swarm/locale/*.json": "./locale/swarm/*.json",
     "./swarm/icon": "./assets/swarm-icon.svg",
+    "./subagents/locale/*.json": "./locale/subagents/*.json",
+    "./subagents/icon": "./assets/subagents-icon.svg",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -59,6 +65,7 @@
     "assets/bridge-icon.svg",
     "assets/telemetry-icon.svg",
     "assets/swarm-icon.svg",
+    "assets/subagents-icon.svg",
     "README.md",
     "CHANGELOG.md"
   ],

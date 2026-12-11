@@ -14,6 +14,7 @@ export interface ActiveProviderRuntime {
     signal?: AbortSignal,
   ): Promise<AcpAgentLink>
   isModelAllowlisted(target: AgyBridgedModelRef): boolean
+  listAllowlistedModels?(): readonly AgyBridgedModelRef[]
 }
 
 const activeRegistrations = new Map<symbol, ActiveProviderRuntime>()

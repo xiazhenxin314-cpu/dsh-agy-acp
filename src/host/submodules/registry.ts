@@ -6,7 +6,7 @@
  */
 import type { AgySubmodulesStatus } from '../../shared/contracts.js'
 
-export type SubmoduleKind = 'bridge' | 'telemetry' | 'swarm'
+export type SubmoduleKind = 'bridge' | 'telemetry' | 'swarm' | 'subagents'
 
 export type SubmoduleChangeEvent =
   | { readonly type: 'plugin'; readonly submodule: SubmoduleKind; readonly enabled: boolean }
@@ -19,6 +19,7 @@ export class SubmoduleRegistry {
     bridge: 0,
     telemetry: 0,
     swarm: 0,
+    subagents: 0,
   }
   private readonly listeners = new Set<SubmoduleRegistryListener>()
 
@@ -49,6 +50,7 @@ export class SubmoduleRegistry {
       bridgePluginEnabled: this.pluginCounts.bridge > 0,
       telemetryPluginEnabled: this.pluginCounts.telemetry > 0,
       swarmPluginEnabled: this.pluginCounts.swarm > 0,
+      subagentsPluginEnabled: this.pluginCounts.subagents > 0,
     }
   }
 
@@ -81,6 +83,7 @@ export const registerSubmoduleActivation = (kind: SubmoduleKind) => submoduleReg
 export const isBridgePluginEnabled = () => submoduleRegistry.isPluginEnabled('bridge')
 export const isTelemetryPluginEnabled = () => submoduleRegistry.isPluginEnabled('telemetry')
 export const isSwarmPluginEnabled = () => submoduleRegistry.isPluginEnabled('swarm')
+export const isSubagentsPluginEnabled = () => submoduleRegistry.isPluginEnabled('subagents')
 export const getSubmodulesStatus = () => submoduleRegistry.getSubmodulesStatus()
 export const subscribeSubmoduleRegistry = (listener: SubmoduleRegistryListener) => submoduleRegistry.subscribe(listener)
 export const emitSessionCordisChange = (sessionId: string, cordisEnabled: boolean | undefined) =>

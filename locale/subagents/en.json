@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP DSH Subagents",
+    "description": "Lets Antigravity ACP spawn DeepSeek Harness multi-provider subagents via native ctx.subagents with async Reactive Wakeup, inheriting DSH concurrency limits, delegation depth, grandchildren support, and sidebar tree controls."
+  }
+}

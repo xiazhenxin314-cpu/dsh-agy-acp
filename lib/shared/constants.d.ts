@@ -5,9 +5,11 @@ export declare const PROVIDER_PLUGIN_ID = "@xiaoxia/dsh-agy-acp/provider";
 export declare const BRIDGE_PLUGIN_ID = "@xiaoxia/dsh-agy-acp/bridge";
 export declare const TELEMETRY_PLUGIN_ID = "@xiaoxia/dsh-agy-acp/telemetry";
 export declare const SWARM_PLUGIN_ID = "@xiaoxia/dsh-agy-acp/swarm";
+export declare const SUBAGENTS_PLUGIN_ID = "@xiaoxia/dsh-agy-acp/subagents";
 export declare const BRIDGE_SUBMODULE_NAME = "agy-acp-bridge";
 export declare const TELEMETRY_SUBMODULE_NAME = "agy-acp-telemetry";
 export declare const SWARM_SUBMODULE_NAME = "agy-acp-swarm";
+export declare const SUBAGENTS_SUBMODULE_NAME = "agy-acp-subagents";
 export declare const AGY_PROVIDER_ID = "agy-acp";
 export declare const AGY_PROJECTION_KEY: "agyAcpRuntime";
 export declare const AGY_TELEMETRY_PROJECTION_NAME: "agyAcpTelemetry";
@@ -42,6 +44,10 @@ export declare const PROVIDER_ENTRY_ID = "agy-acp-provider";
 export declare const API_PROVIDER_PREFIX = "/api/agy-acp-provider";
 export declare const API_PROVIDER_STATUS_PATH = "/api/agy-acp-provider/status";
 export declare const API_PROVIDER_CONFIG_PATH = "/api/agy-acp-provider/config";
+/** `./subagents` subpath plugin: spawns native DSH `ctx.subagents` workers from AGY ACP. */
+export declare const API_SUBAGENTS_PREFIX = "/api/agy-acp-subagents";
+export declare const API_SUBAGENTS_STATUS_PATH = "/api/agy-acp-subagents/status";
+export declare const API_SUBAGENTS_CONFIG_PATH = "/api/agy-acp-subagents/config";
 export declare const DSH_BRIDGE_MODEL_PREFIX = "dsh-bridge:";
 export declare function encodeBridgedModelId(provider: string, model: string): string;
 export declare function parseBridgedModelId(modelId: string | undefined | null): {

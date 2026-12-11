@@ -51,6 +51,7 @@ export interface AgySubmodulesStatus {
   readonly bridgePluginEnabled: boolean
   readonly telemetryPluginEnabled: boolean
   readonly swarmPluginEnabled: boolean
+  readonly subagentsPluginEnabled?: boolean
 }
 
 /** Host -> Client status payload served by GET /api/agy-acp/status. */
@@ -139,6 +140,26 @@ export interface AgyProviderStatusResponse {
   readonly availableDshModels: readonly AgyDshCatalogModel[]
   readonly enabledModels: readonly AgyBridgedModelRef[]
   readonly advertisedBridgedModels: readonly AgyAdvertisedModel[]
+}
+
+/** Persisted default DSH model used when AGY spawns a DSH subagent without explicit provider/model. */
+export interface AgySubagentDefaultModelRef {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+}
+
+/** Reply of `GET /api/agy-acp-subagents/status`; reachable only while `./subagents` is active. */
+export interface AgySubagentsStatusResponse {
+  readonly enabled: true
+  readonly defaultModel: AgySubagentDefaultModelRef | null
+  readonly selectableModels: readonly AgyDshCatalogModel[]
+  readonly allowlistSource: 'provider-allowlist' | 'dsh-subagent-policy' | 'all-dsh-llm'
+}
+
+/** Body of `POST /api/agy-acp-subagents/config`. */
+export interface UpdateAgySubagentsConfigRequest {
+  readonly defaultModel: AgySubagentDefaultModelRef | null
 }
 
 export interface AgyThemeConfigSnapshot {

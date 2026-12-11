@@ -5,7 +5,7 @@
  * @module host/submodules/registry
  */
 import type { AgySubmodulesStatus } from '../../shared/contracts.js';
-export type SubmoduleKind = 'bridge' | 'telemetry' | 'swarm';
+export type SubmoduleKind = 'bridge' | 'telemetry' | 'swarm' | 'subagents';
 export type SubmoduleChangeEvent = {
     readonly type: 'plugin';
     readonly submodule: SubmoduleKind;
@@ -31,6 +31,7 @@ export declare const registerSubmoduleActivation: (kind: SubmoduleKind) => () =>
 export declare const isBridgePluginEnabled: () => boolean;
 export declare const isTelemetryPluginEnabled: () => boolean;
 export declare const isSwarmPluginEnabled: () => boolean;
+export declare const isSubagentsPluginEnabled: () => boolean;
 export declare const getSubmodulesStatus: () => AgySubmodulesStatus;
 export declare const subscribeSubmoduleRegistry: (listener: SubmoduleRegistryListener) => () => void;
 export declare const emitSessionCordisChange: (sessionId: string, cordisEnabled: boolean | undefined) => void;

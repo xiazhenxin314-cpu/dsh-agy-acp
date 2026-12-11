@@ -7,6 +7,7 @@ import type { ThemeController } from '../theme-engine/controller.js'
 import { ThemeGlyph } from '../theme-engine/ThemeGlyph.js'
 import { ThemeSettingsPanel } from '../theme-engine/ThemeSettingsPage.js'
 import type { ProviderController } from '../dsh-provider/controller.js'
+import type { SubagentsController, SubagentsState } from '../dsh-subagents/controller.js'
 import { BridgeGlyph, BridgeSettingsPanel } from '../bridge-settings/BridgeSettingsPanel.js'
 import { ModelsGlyph, ProviderSettingsPanel } from '../dsh-provider/ProviderSettingsPanel.js'
 import type { AuthStore } from './auth-store.js'
@@ -14,7 +15,7 @@ import { quotaLevelForPct } from './extra-messages.js'
 
 type SettingsTabId = 'main' | 'tools-context' | 'models' | 'theme'
 
-interface SettingsPageProps { engine: EngineStore; auth: AuthStore; themes: ThemeController; provider?: ProviderController; t: AgyTranslate }
+interface SettingsPageProps { engine: EngineStore; auth: AuthStore; themes: ThemeController; provider?: ProviderController; subagents?: SubagentsController; t: AgyTranslate }
 
 const SKELETON_DELAY_MS = 160
 
@@ -221,9 +222,25 @@ function AccountCard({ status, auth, t }: {
   )
 }
 
-function RuntimeCard({ engine, status, t }: {
-  status: AgyStatusResponse; engine: EngineStore; t: AgyTranslate
+function encodeSubagentModelValue(ref: { readonly provider: string; readonly model: string } | null): string {
+  return ref ? `${ref.provider}\0${ref.model}` : ''
+}
+
+function RuntimeCard({ engine, status, subagents, subagentsSnap, t }: {
+  status: AgyStatusResponse
+  engine: EngineStore
+  subagents?: SubagentsController
+  subagentsSnap: SubagentsState
+  t: AgyTranslate
 }) {
+  const showSubagentDefault = Boolean(subagents && subagentsSnap.enabled)
+  const selectedVal = encodeSubagentModelValue(subagentsSnap.defaultModel)
+  const options = subagentsSnap.selectableModels
+  const hasSavedOutsideList = Boolean(
+    subagentsSnap.defaultModel
+    && !options.some((m) => m.provider === subagentsSnap.defaultModel!.provider && m.model === subagentsSnap.defaultModel!.model),
+  )
+
   return (
     <section className="agy-acp-settings-card" data-agy-card="runtime">
       <div className="agy-acp-settings-card-head"><h3 className="agy-acp-settings-card-title">{t('settings.runtime.title')}</h3></div>
@@ -232,6 +249,42 @@ function RuntimeCard({ engine, status, t }: {
           <SwitchControl checked={Boolean(status.filterSidebarByEngine)}
             label={t('settings.runtime.filterSidebar')} onChange={next => { void engine.updateConfig({ filterSidebarByEngine: next }) }} />
         </SettingRow>
+        {showSubagentDefault && (
+          <SettingRow title={t('settings.runtime.defaultSubagentModel')} description={t('settings.runtime.defaultSubagentModelDesc')}>
+            <select
+              className="agy-acp-settings-input"
+              aria-label={t('settings.runtime.defaultSubagentModel')}
+              data-agy-subagent-default-model=""
+              value={selectedVal}
+              disabled={subagentsSnap.saving}
+              onChange={(e) => {
+                const raw = e.currentTarget.value
+                if (!raw) {
+                  void subagents?.setDefaultModel(null)
+                  return
+                }
+                const sep = raw.indexOf('\0')
+                if (sep > 0) {
+                  void subagents?.setDefaultModel({ provider: raw.slice(0, sep), model: raw.slice(sep + 1) })
+                }
+              }}
+            >
+              <option value="">{t('settings.runtime.defaultSubagentModelAuto')}</option>
+              {hasSavedOutsideList && subagentsSnap.defaultModel && (
+                <option value={selectedVal}>{`${subagentsSnap.defaultModel.provider} / ${subagentsSnap.defaultModel.model}`}</option>
+              )}
+              {options.length === 0 ? (
+                <option value="" disabled>{t('settings.runtime.defaultSubagentModelEmpty')}</option>
+              ) : (
+                options.map((m) => (
+                  <option key={`${m.provider}\0${m.model}`} value={`${m.provider}\0${m.model}`}>
+                    {`${m.providerName || m.provider} · ${m.name || m.model}`}
+                  </option>
+                ))
+              )}
+            </select>
+          </SettingRow>
+        )}
       </div>
     </section>
   )
@@ -239,12 +292,14 @@ function RuntimeCard({ engine, status, t }: {
 
 const EMPTY_SUB = () => () => {}
 const EMPTY_PROVIDER_SNAP = { enabled: false, loading: false, saving: false, saveFailed: false, availableDshModels: [], enabledModels: [], advertisedBridgedModels: [] } as const
+const EMPTY_SUBAGENTS_SNAP: SubagentsState = { enabled: false, loading: false, saving: false, saveFailed: false, defaultModel: null, selectableModels: [], allowlistSource: 'all-dsh-llm' }
 
-export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsPageProps) {
+export function AgySettingsPage({ engine, auth, themes, provider, subagents, t }: SettingsPageProps) {
   const engineSnap = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const authSnap = useSyncExternalStore(auth.subscribe, auth.getSnapshot)
   const themeSnap = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
   const providerSnap = useSyncExternalStore(provider ? provider.subscribe : EMPTY_SUB, provider ? provider.getSnapshot : () => EMPTY_PROVIDER_SNAP)
+  const subagentsSnap = useSyncExternalStore(subagents ? subagents.subscribe : EMPTY_SUB, subagents ? subagents.getSnapshot : () => EMPTY_SUBAGENTS_SNAP)
   const [tab, setTab] = useState<SettingsTabId>('main')
   const [showSkeleton, setShowSkeleton] = useState(false)
   const status = engineSnap.status
@@ -285,6 +340,7 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
   useEffect(() => { void engine.refreshStatus() }, [engine])
   useEffect(() => { void themes.refresh() }, [themes])
   useEffect(() => { if (provider) void provider.refresh() }, [provider])
+  useEffect(() => { if (subagents) void subagents.refresh() }, [subagents])
   useEffect(() => {
     auth.setPollingActive(loginState === 'pending')
     return () => auth.setPollingActive(false)
@@ -362,7 +418,7 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
               <div className="agy-acp-banner-error" role="alert">{t('settings.saveFailed')}</div>
             )}
             <AccountCard status={status} auth={auth} t={t} />
-            <RuntimeCard status={status} engine={engine} t={t} />
+            <RuntimeCard status={status} engine={engine} subagents={subagents} subagentsSnap={subagentsSnap} t={t} />
           </div>
         ) : activeTab === 'tools-context' ? (
           <div className="agy-acp-settings-tabpanel" role="tabpanel" id="agy-acp-tools-context-panel" aria-labelledby="agy-acp-tab-tools-context">

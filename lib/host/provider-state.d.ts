@@ -9,6 +9,7 @@ import type { AgyBridgedModelRef } from '../shared/contracts.js';
 export interface ActiveProviderRuntime {
     ensureBridgedLink(target: AgyBridgedModelRef, reasoningEffort: string | undefined, signal?: AbortSignal): Promise<AcpAgentLink>;
     isModelAllowlisted(target: AgyBridgedModelRef): boolean;
+    listAllowlistedModels?(): readonly AgyBridgedModelRef[];
 }
 export declare function registerProviderActivation(runtime: ActiveProviderRuntime): () => void;
 export declare function isProviderPluginEnabled(): boolean;

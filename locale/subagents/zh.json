@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP DSH 多模型子代理",
+    "description": "让 Antigravity ACP 通过 DSH 原生 ctx.subagents 异步派发多 Provider 子代理并支持真·反应式唤醒，完整继承 DSH 并发数、嵌套深度、孙代理与侧边栏树状管控。"
+  }
+}

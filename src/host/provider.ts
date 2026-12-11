@@ -66,6 +66,7 @@ export function apply(ctx: Context, config: AgyProviderPluginConfig): void {
         return bridgedPool.ensureLink(target, reasoningEffort, signal)
       },
       isModelAllowlisted,
+      listAllowlistedModels: () => writer.snapshot(),
     }),
     'dsh-agy-acp-provider: bridge runtime activation',
   )

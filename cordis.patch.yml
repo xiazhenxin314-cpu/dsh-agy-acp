@@ -17,3 +17,6 @@
     - id: agy-acp-swarm
       name: '@xiaoxia/dsh-agy-acp/swarm'
       config: {}
+    - id: agy-acp-subagents
+      name: '@xiaoxia/dsh-agy-acp/subagents'
+      config: {}

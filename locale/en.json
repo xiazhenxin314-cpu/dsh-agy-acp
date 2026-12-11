@@ -99,5 +99,9 @@
   "settings.ascii.density.12": "Airy",
   "settings.ascii.density.10": "Classic",
   "settings.ascii.density.8": "Fine",
-  "skill.groupTitle": "Antigravity Skills"
+  "skill.groupTitle": "Antigravity Skills",
+  "settings.runtime.defaultSubagentModel": "Default DSH subagent model",
+  "settings.runtime.defaultSubagentModelDesc": "Used when Antigravity spawns a DSH multi-provider subagent without specifying provider/model. Never inherits the AGY root engine.",
+  "settings.runtime.defaultSubagentModelAuto": "Auto (DSH default or first available)",
+  "settings.runtime.defaultSubagentModelEmpty": "No available DSH models"
 }
