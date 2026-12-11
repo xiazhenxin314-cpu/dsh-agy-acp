@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import type { BridgeStateResponse, UpdateBridgeConfigRequest } from '../../../shared/bridge-contracts.js'
+import type { AgyTranslate } from '../../messages.js'
 import { fetchBridgeState, updateBridgeConfig } from './bridge-api.js'
 import { ContextSection } from './ContextSection.js'
 import { ToolsSection } from './ToolsSection.js'
@@ -22,8 +23,10 @@ export function BridgeGlyph({ size = 15 }: { readonly size?: number }) {
 
 export function BridgeSettingsPanel({
   onBridgeUpdated,
+  t,
 }: {
   readonly onBridgeUpdated?: () => void
+  readonly t: AgyTranslate
 }) {
   const [state, setState] = useState<BridgeStateResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -61,7 +64,7 @@ export function BridgeSettingsPanel({
   if (loading && !state) {
     return (
       <section className="agy-acp-settings-card" data-agy-card="bridge-loading">
-        <div className="agy-acp-settings-desc">正在加载工具与上下文桥接状态...</div>
+        <div className="agy-acp-settings-desc">{t('bridge.loading')}</div>
       </section>
     )
   }
@@ -70,9 +73,9 @@ export function BridgeSettingsPanel({
     return (
       <section className="agy-acp-settings-card" data-agy-card="bridge-unavailable">
         <div className="agy-acp-settings-card-head">
-          <span className="agy-acp-settings-desc">未连接到 @xiaoxia/dsh-agy-acp/bridge，请确认子模块已启用。</span>
+          <span className="agy-acp-settings-desc">{t('bridge.unavailable')}</span>
           <button type="button" className="agy-acp-btn agy-acp-btn-sm" data-variant="secondary" onClick={() => void refresh()}>
-            重试
+            {t('bridge.retry')}
           </button>
         </div>
       </section>
@@ -81,9 +84,9 @@ export function BridgeSettingsPanel({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {error && <div className="agy-acp-banner-error" role="alert">{error}</div>}
-      <ToolsSection state={state} saving={saving} onUpdate={handleUpdate} />
-      <ContextSection state={state} saving={saving} onUpdate={handleUpdate} />
+      {error && <div className="agy-acp-banner-error" role="alert">{t('bridge.saveFailed', { error })}</div>}
+      <ToolsSection state={state} saving={saving} onUpdate={handleUpdate} t={t} />
+      <ContextSection state={state} saving={saving} onUpdate={handleUpdate} t={t} />
     </div>
   )
 }

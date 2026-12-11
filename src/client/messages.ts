@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
+import { BRIDGE_MESSAGES_EN, BRIDGE_MESSAGES_ZH } from './features/bridge-settings/messages.js'
 import { WORKBENCH_MESSAGES_EN, WORKBENCH_MESSAGES_ZH } from './features/workbench/messages.js'
 
 export const LOCALE_NS = 'agy-acp'
@@ -7,6 +8,7 @@ export const LOCALE_NS = 'agy-acp'
 import { ACTIVITY_EN, ACTIVITY_ZH } from './features/agy-activity/messages.js'
 const baseEn = {
   ...ACTIVITY_EN,
+  ...BRIDGE_MESSAGES_EN,
   'engine.useAgy': 'Use Antigravity for this session',
   'engine.locked': 'Locked to {current} · Start a new {target} session',
   'engine.currentLocked': 'Engine locked to {current}',
@@ -229,6 +231,7 @@ const baseEn = {
 
 const baseZh = {
   ...ACTIVITY_ZH,
+  ...BRIDGE_MESSAGES_ZH,
   'engine.useAgy': '此会话使用 Antigravity',
   'engine.locked': '已锁定为 {current} · 新建 {target} 会话',
   'engine.currentLocked': '引擎已锁定为 {current}',

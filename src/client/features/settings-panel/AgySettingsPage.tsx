@@ -393,7 +393,7 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
           </div>
         ) : activeTab === 'tools-context' ? (
           <div className="agy-acp-settings-tabpanel" role="tabpanel" id="agy-acp-tools-context-panel" aria-labelledby="agy-acp-tab-tools-context">
-            <BridgeSettingsPanel onBridgeUpdated={() => { void engine.refreshStatus() }} />
+            <BridgeSettingsPanel t={t} onBridgeUpdated={() => { void engine.refreshStatus() }} />
           </div>
         ) : activeTab === 'models' && provider ? (
           <div className="agy-acp-settings-tabpanel" role="tabpanel" id="agy-acp-models-panel" aria-labelledby="agy-acp-tab-models">

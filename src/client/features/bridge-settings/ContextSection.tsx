@@ -16,12 +16,14 @@ import type {
   BridgeStateResponse,
   UpdateBridgeConfigRequest,
 } from '../../../shared/bridge-contracts.js'
+import type { AgyTranslate } from '../../messages.js'
 import { fetchBridgeFiles } from './bridge-api.js'
 
 interface ContextSectionProps {
   readonly state: BridgeStateResponse
   readonly saving: boolean
   readonly onUpdate: (patch: UpdateBridgeConfigRequest) => Promise<boolean>
+  readonly t: AgyTranslate
 }
 
 function DragGripIcon() {
@@ -32,10 +34,40 @@ function DragGripIcon() {
   )
 }
 
+/**
+ * Built-in DSH / third-party context cards are identified by `sectionId` (their host-side
+ * `title` is a frozen string), so only those sections translate; anything else keeps its title.
+ */
+const PLUGIN_CONTEXT_TITLE_KEYS = {
+  'dsh:soul': 'bridge.context.section.soul',
+  'dsh:memory': 'bridge.context.section.memory',
+  'dsh:mcp-tools': 'bridge.context.section.mcpTools',
+  'dsh:present-guidance': 'bridge.context.section.present',
+  'dsh:image-gen': 'bridge.context.section.imageGen',
+} as const
+
 function formatBytes(bytes: number): string {
-  if (bytes <= 0) return '动态'
+  if (bytes <= 0) return '0 B'
   if (bytes < 1024) return `${bytes} B`
   return `${(bytes / 1024).toFixed(1)} KB`
+}
+
+function contextItemTitle(item: BridgeContextItemView, t: AgyTranslate): string {
+  if (item.kind === 'file') return item.title
+  const sectionId = item.sectionId ?? item.id
+  if (!Object.hasOwn(PLUGIN_CONTEXT_TITLE_KEYS, sectionId)) return item.title
+  return t(PLUGIN_CONTEXT_TITLE_KEYS[sectionId as keyof typeof PLUGIN_CONTEXT_TITLE_KEYS])
+}
+
+/** Local `.md` files share one source label; a plugin's source id stays raw because it persists. */
+function contextItemSourceLabel(item: BridgeContextItemView, t: AgyTranslate): string {
+  return item.kind === 'file' ? t('bridge.context.file.source') : item.sourceLabel
+}
+
+/** Static files report a byte count (0 B when empty); plugin contexts compute size at runtime. */
+function contextItemSizeLabel(item: BridgeContextItemView, t: AgyTranslate): string {
+  if (item.byteSize > 0) return formatBytes(item.byteSize)
+  return item.kind === 'plugin' ? t('bridge.context.dynamic') : '0 B'
 }
 
 function toConfigItems(views: readonly BridgeContextItemView[]): BridgeContextItem[] {
@@ -63,11 +95,11 @@ function toConfigItems(views: readonly BridgeContextItemView[]): BridgeContextIt
   })
 }
 
-export function ContextSection({ state, saving, onUpdate }: ContextSectionProps) {
+export function ContextSection({ state, saving, onUpdate, t }: ContextSectionProps) {
   const [filePathInput, setFilePathInput] = useState('')
   const [dirEntries, setDirEntries] = useState<readonly BridgeFileEntry[]>([])
   const [dragId, setDragId] = useState<string | null>(null)
-  const [inputError, setInputError] = useState<string | null>(null)
+  const [inputInvalid, setInputInvalid] = useState(false)
 
   useEffect(() => {
     void fetchBridgeFiles(state.defaultContextDir)
@@ -83,10 +115,10 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
     const trimmed = rawPath.trim()
     if (!trimmed) return
     if (!/\.md$/i.test(trimmed)) {
-      setInputError('单个条目仅支持选择单个 .md 文件')
+      setInputInvalid(true)
       return
     }
-    setInputError(null)
+    setInputInvalid(false)
     const id = `file:${Date.now().toString(36)}`
     const nextOrder = state.contextItems.length * 10
     const existing = toConfigItems(state.contextItems)
@@ -111,16 +143,20 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
     <section className="agy-acp-settings-card" data-agy-card="bridge-context">
       <div className="agy-acp-settings-card-head">
         <div className="agy-acp-settings-card-title-group">
-          <h3 className="agy-acp-settings-card-title">上下文</h3>
-          <span className="agy-acp-pill" data-tone="info">per-$DSH_HOME 强隔离</span>
-          <span className="agy-acp-pill" data-tone="muted">默认不早于 AGY 系统提示词</span>
+          <h3 className="agy-acp-settings-card-title">{t('bridge.context.title')}</h3>
+          <span className="agy-acp-pill" data-tone="info">{t('bridge.context.isolation')}</span>
+          <span className="agy-acp-pill" data-tone="muted">{t('bridge.context.appendTiming')}</span>
         </div>
-        <span className="agy-acp-settings-desc">静态文件占用：{formatBytes(state.totalContextBytes)}</span>
+        <span className="agy-acp-settings-desc">
+          {t('bridge.context.totalBytes', { size: formatBytes(state.totalContextBytes) })}
+        </span>
       </div>
 
       {/* 1. per-$DSH_HOME 硬隔离只读锚点（非开关） */}
       <div className="agy-acp-settings-desc" style={{ marginBottom: 10 }}>
-        当前实例隔离根：<code>{state.dshHome}</code> · 默认目录：<code>{state.defaultContextDir}</code>
+        {t('bridge.context.home')} <code>{state.dshHome}</code>
+        {' · '}
+        {t('bridge.context.defaultDir')} <code>{state.defaultContextDir}</code>
       </div>
 
       {/* 2. 单 .md 文件添加栏 */}
@@ -129,10 +165,10 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
           type="text"
           className="agy-acp-settings-input"
           style={{ flex: 1, minWidth: 220 }}
-          placeholder="输入单个 .md 文件路径（相对路径默认锚定 $DSH_HOME/dsh-agy-acp/）"
+          placeholder={t('bridge.context.file.placeholder')}
           value={filePathInput}
           disabled={saving}
-          onChange={(e) => { setFilePathInput(e.target.value); setInputError(null) }}
+          onChange={(e) => { setFilePathInput(e.target.value); setInputInvalid(false) }}
           onKeyDown={(e) => { if (e.key === 'Enter') void addMarkdownFile(filePathInput) }}
         />
         <button
@@ -142,24 +178,28 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
           disabled={saving || !filePathInput.trim()}
           onClick={() => { void addMarkdownFile(filePathInput) }}
         >
-          添加 .md
+          {t('bridge.context.file.add')}
         </button>
         {dirEntries.length > 0 && (
           <select
             className="agy-acp-settings-select"
-            aria-label="从默认目录选择 .md 文件"
+            aria-label={t('bridge.context.file.select')}
             disabled={saving}
             value=""
             onChange={(e) => { if (e.target.value) void addMarkdownFile(e.target.value) }}
           >
-            <option value="">从 dsh-agy-acp/ 快选...</option>
+            <option value="">{t('bridge.context.file.quickPick')}</option>
             {dirEntries.map((entry) => (
               <option key={entry.path} value={entry.path}>{entry.name}</option>
             ))}
           </select>
         )}
       </div>
-      {inputError && <div className="agy-acp-banner-error" role="alert" style={{ marginBottom: 8 }}>{inputError}</div>}
+      {inputInvalid && (
+        <div className="agy-acp-banner-error" role="alert" style={{ marginBottom: 8 }}>
+          {t('bridge.context.file.invalid')}
+        </div>
+      )}
 
       {/* 3. 纵列可拖拽卡片：融合本地 .md 与 DSH/第三方插件上下文 */}
       <div className="agy-acp-bridge-context-list" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -190,7 +230,7 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
           >
             <span
               className="agy-acp-drag-grip"
-              title="拖拽调整 order 顺序"
+              title={t('bridge.context.drag')}
               style={{ cursor: 'grab', display: 'inline-flex', opacity: 0.7 }}
             >
               <DragGripIcon />
@@ -198,18 +238,28 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
 
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="agy-acp-settings-label-row">
-                <span className="agy-acp-settings-label">{item.title}</span>
+                <span className="agy-acp-settings-label">{contextItemTitle(item, t)}</span>
                 <span className="agy-acp-pill" data-tone={item.kind === 'file' ? 'info' : 'muted'}>
-                  {item.sourceLabel}
+                  {contextItemSourceLabel(item, t)}
                 </span>
-                {item.status === 'missing' && <span className="agy-acp-pill" data-tone="danger">文件缺失</span>}
-                {item.status === 'error' && <span className="agy-acp-pill" data-tone="danger">{item.error || '异常'}</span>}
-                {item.status === 'inactive' && <span className="agy-acp-pill" data-tone="muted">未激活</span>}
+                {item.status === 'missing' && (
+                  <span className="agy-acp-pill" data-tone="danger">{t('bridge.context.status.missing')}</span>
+                )}
+                {item.status === 'error' && (
+                  <span className="agy-acp-pill" data-tone="danger" title={item.error}>
+                    {t('bridge.context.status.error')}
+                  </span>
+                )}
+                {item.status === 'inactive' && (
+                  <span className="agy-acp-pill" data-tone="muted">{t('bridge.context.status.inactive')}</span>
+                )}
               </div>
               <div className="agy-acp-settings-desc" style={{ marginTop: 2 }}>
-                {item.filePath ? <code>{item.filePath}</code> : `段落标识：${item.sectionId}`}
+                {item.filePath
+                  ? <code>{item.filePath}</code>
+                  : t('bridge.context.sectionId', { id: item.sectionId ?? item.id })}
                 {' · '}
-                {formatBytes(item.byteSize)}
+                {contextItemSizeLabel(item, t)}
               </div>
             </div>
 
@@ -219,7 +269,7 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
                 className="agy-acp-btn agy-acp-btn-sm"
                 data-variant="secondary"
                 disabled={saving || idx === 0}
-                aria-label="上移"
+                aria-label={t('bridge.context.moveUp')}
                 onClick={() => moveItem(idx, idx - 1)}
               >↑</button>
               <button
@@ -227,7 +277,7 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
                 className="agy-acp-btn agy-acp-btn-sm"
                 data-variant="secondary"
                 disabled={saving || idx === state.contextItems.length - 1}
-                aria-label="下移"
+                aria-label={t('bridge.context.moveDown')}
                 onClick={() => moveItem(idx, idx + 1)}
               >↓</button>
               {item.kind === 'file' && (
@@ -237,7 +287,7 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
                   data-variant="secondary"
                   disabled={saving}
                   onClick={() => commitItems(state.contextItems.filter((x) => x.id !== item.id))}
-                >移除</button>
+                >{t('bridge.context.remove')}</button>
               )}
               <label className="agy-acp-switch">
                 <input
@@ -246,7 +296,7 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
                   className="agy-acp-switch-input"
                   checked={Boolean(item.enabled)}
                   disabled={saving}
-                  aria-label={item.title}
+                  aria-label={contextItemTitle(item, t)}
                   onChange={() => {
                     const next = state.contextItems.map((x) => (x.id === item.id ? { ...x, enabled: !x.enabled } : x))
                     commitItems(next)
@@ -269,7 +319,7 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
                 fontFamily: 'monospace',
               }}
             >
-              order: {item.order}
+              {t('bridge.context.order', { order: item.order })}
             </span>
           </div>
         ))}
