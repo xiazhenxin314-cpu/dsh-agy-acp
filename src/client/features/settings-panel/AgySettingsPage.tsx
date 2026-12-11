@@ -7,6 +7,7 @@ import type { ThemeController } from '../theme-engine/controller.js'
 import { ThemeGlyph } from '../theme-engine/ThemeGlyph.js'
 import { ThemeSettingsPanel } from '../theme-engine/ThemeSettingsPage.js'
 import type { ProviderController } from '../dsh-provider/controller.js'
+import { BridgeGlyph, BridgeSettingsPanel } from '../bridge-settings/BridgeSettingsPanel.js'
 import { ModelsGlyph, ProviderSettingsPanel } from '../dsh-provider/ProviderSettingsPanel.js'
 import type { AuthStore } from './auth-store.js'
 
@@ -256,16 +257,22 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
   const authSnap = useSyncExternalStore(auth.subscribe, auth.getSnapshot)
   const themeSnap = useSyncExternalStore(themes.subscribe, themes.getSnapshot)
   const providerSnap = useSyncExternalStore(provider ? provider.subscribe : EMPTY_SUB, provider ? provider.getSnapshot : () => EMPTY_PROVIDER_SNAP)
-  const [tab, setTab] = useState<'main' | 'models' | 'theme'>('main')
+  const [tab, setTab] = useState<'main' | 'tools-context' | 'models' | 'theme'>('main')
   const status = engineSnap.status
   const loginState = (authSnap.authStatus ?? status?.authStatus)?.loginState
+  const bridgeTabVisible = Boolean(status?.submodules?.bridgePluginEnabled)
   const modelsTabVisible = Boolean(provider && providerSnap.enabled)
   const themeTabVisible = themeSnap.enabled
-  const visibleTabs: Array<'main' | 'models' | 'theme'> = ['main', ...(modelsTabVisible ? ['models' as const] : []), ...(themeTabVisible ? ['theme' as const] : [])]
+  const visibleTabs: Array<'main' | 'tools-context' | 'models' | 'theme'> = [
+    'main',
+    ...(bridgeTabVisible ? ['tools-context' as const] : []),
+    ...(modelsTabVisible ? ['models' as const] : []),
+    ...(themeTabVisible ? ['theme' as const] : []),
+  ]
   const activeTab = visibleTabs.includes(tab) ? tab : 'main'
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     const idx = visibleTabs.indexOf(activeTab)
-    let nextTab: 'main' | 'models' | 'theme'
+    let nextTab: 'main' | 'tools-context' | 'models' | 'theme'
     if (event.key === 'ArrowRight') nextTab = visibleTabs[(idx + 1) % visibleTabs.length]!
     else if (event.key === 'ArrowLeft') nextTab = visibleTabs[(idx - 1 + visibleTabs.length) % visibleTabs.length]!
     else if (event.key === 'Home') nextTab = visibleTabs[0]!
@@ -286,20 +293,12 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
   }, [auth, loginState])
 
   const submodules = status?.submodules ?? {
-    memoryPluginEnabled: false,
-    cordisPluginEnabled: false,
-    presentPluginEnabled: false,
-    imageGenPluginEnabled: false,
+    bridgePluginEnabled: false,
     telemetryPluginEnabled: false,
     swarmPluginEnabled: false,
   }
-  const moduleRows = status ? [
-    { key: 'memory', title: t('settings.modules.memoryTitle'), desc: t('settings.modules.memoryDesc'), enabled: submodules.memoryPluginEnabled, checked: status.soulMemoryEnabled, onChange: (next: boolean) => void engine.updateConfig({ soulMemoryEnabled: next }) },
-    { key: 'cordis', title: t('settings.modules.cordisTitle'), desc: t('settings.modules.cordisDesc'), enabled: submodules.cordisPluginEnabled, checked: status.cordisDefaultEnabled, onChange: (next: boolean) => void engine.updateConfig({ cordisDefaultEnabled: next }) },
-    { key: 'present', title: t('settings.modules.presentTitle'), desc: t('settings.modules.presentDesc'), enabled: submodules.presentPluginEnabled, checked: status.presentEnabled, onChange: (next: boolean) => void engine.updateConfig({ presentEnabled: next }) },
-  ] as const : []
   const optionalSubmodules = status ? [
-    { key: 'image-gen', title: t('settings.modules.imageGenTitle'), desc: t('settings.modules.imageGenDesc'), enabled: Boolean(submodules.imageGenPluginEnabled) },
+    { key: 'bridge', title: t('settings.modules.bridgeTitle'), desc: t('settings.modules.bridgeDesc'), enabled: Boolean(submodules.bridgePluginEnabled) },
     { key: 'telemetry', title: t('settings.modules.telemetryTitle'), desc: t('settings.modules.telemetryDesc'), enabled: Boolean(submodules.telemetryPluginEnabled) },
     { key: 'swarm', title: t('settings.modules.swarmTitle'), desc: t('settings.modules.swarmDesc'), enabled: Boolean(submodules.swarmPluginEnabled) },
   ] as const : []
@@ -328,6 +327,15 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
             <GeminiAuroraIcon size={15} />
             <span>{t('settings.subTab.main')}</span>
           </button>
+          {bridgeTabVisible && (
+            <button type="button" role="tab" id="agy-acp-tab-tools-context" className="agy-acp-settings-tab"
+              aria-selected={activeTab === 'tools-context'} aria-controls="agy-acp-tools-context-panel"
+              tabIndex={activeTab === 'tools-context' ? 0 : -1} data-active={activeTab === 'tools-context' ? 'true' : undefined}
+              onClick={() => setTab('tools-context')} onKeyDown={onTabKeyDown}>
+              <BridgeGlyph size={15} />
+              <span>{t('settings.subTab.toolsContext')}</span>
+            </button>
+          )}
           {modelsTabVisible && (
             <button type="button" role="tab" id="agy-acp-tab-models" className="agy-acp-settings-tab"
               aria-selected={activeTab === 'models'} aria-controls="agy-acp-models-panel"
@@ -356,21 +364,6 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
         <section className="agy-acp-settings-card" data-agy-card="modules">
           <div className="agy-acp-settings-card-head"><h3 className="agy-acp-settings-card-title">{t('settings.modules.title')}</h3></div>
           <div className="agy-acp-settings-rows">
-            {moduleRows.map(row => (
-              <SettingRow
-                key={row.key}
-                title={row.title}
-                description={row.enabled ? row.desc : `${row.desc} (${t('settings.pluginDisabled')})`}
-                disabled={!row.enabled}
-              >
-                <SwitchControl
-                  checked={row.enabled ? row.checked : false}
-                  disabled={!row.enabled}
-                  label={row.title}
-                  onChange={row.onChange}
-                />
-              </SettingRow>
-            ))}
             {optionalSubmodules.map(mod => (
               <SettingRow
                 key={mod.key}
@@ -397,6 +390,10 @@ export function AgySettingsPage({ engine, auth, themes, provider, t }: SettingsP
           </div>
         </section>
             <RuntimeCard status={status} engine={engine} t={t} />
+          </div>
+        ) : activeTab === 'tools-context' ? (
+          <div className="agy-acp-settings-tabpanel" role="tabpanel" id="agy-acp-tools-context-panel" aria-labelledby="agy-acp-tab-tools-context">
+            <BridgeSettingsPanel onBridgeUpdated={() => { void engine.refreshStatus() }} />
           </div>
         ) : activeTab === 'models' && provider ? (
           <div className="agy-acp-settings-tabpanel" role="tabpanel" id="agy-acp-models-panel" aria-labelledby="agy-acp-tab-models">

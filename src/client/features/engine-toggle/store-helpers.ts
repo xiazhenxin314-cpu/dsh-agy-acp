@@ -40,7 +40,7 @@ export interface EngineSnapshot {
   configError: boolean
   agySessionIds: ReadonlySet<string>
   sessionList?: Pick<SessionListState, 'byId' | 'projectionsBySession'>
-  imageGenPluginEnabled: boolean
+  bridgePluginEnabled: boolean
   telemetryPluginEnabled: boolean
   swarmPluginEnabled: boolean
   forwardWorkspaceInstructions: boolean
@@ -56,7 +56,7 @@ export function createInitialEngineSnapshot(): EngineSnapshot {
     configSaving: false,
     configError: false,
     agySessionIds: new Set<string>(),
-    imageGenPluginEnabled: false,
+    bridgePluginEnabled: false,
     telemetryPluginEnabled: false,
     swarmPluginEnabled: false,
     forwardWorkspaceInstructions: false,
@@ -89,7 +89,7 @@ export interface OverlaySnapshot {
 
 export function statusFlags(status?: AgyStatusResponse) {
   return {
-    imageGenPluginEnabled: Boolean(status?.submodules?.imageGenPluginEnabled),
+    bridgePluginEnabled: Boolean(status?.submodules?.bridgePluginEnabled),
     telemetryPluginEnabled: Boolean(status?.submodules?.telemetryPluginEnabled),
     swarmPluginEnabled: Boolean(status?.submodules?.swarmPluginEnabled),
     forwardWorkspaceInstructions: Boolean(status?.forwardWorkspaceInstructions),
@@ -103,9 +103,7 @@ export function mergeConfigIntoStatus(
   const accountRemark = patch.accountRemark ?? status.accountRemark
   const merged: AgyStatusResponse = {
     ...status,
-    soulMemoryEnabled: patch.soulMemoryEnabled ?? status.soulMemoryEnabled,
-    cordisDefaultEnabled: patch.cordisDefaultEnabled ?? status.cordisDefaultEnabled,
-    presentEnabled: patch.presentEnabled ?? status.presentEnabled,
+    cordisDefaultEnabled: status.cordisDefaultEnabled,
     forwardWorkspaceInstructions: patch.forwardWorkspaceInstructions ?? status.forwardWorkspaceInstructions ?? false,
     ...(patch.acpPermissionMode !== undefined || status.acpPermissionMode !== undefined
       ? { acpPermissionMode: patch.acpPermissionMode ?? status.acpPermissionMode }

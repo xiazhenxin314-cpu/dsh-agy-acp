@@ -1,31 +1,14 @@
-/** Image-gen/present submodule bridging, prompt truthfulness, and family defaults (v3 surfaces). */
+/** Image-gen/present bridging via ./bridge, prompt truthfulness, and family defaults (v3 surfaces). */
 import assert from 'node:assert/strict'
-import { afterEach, describe, it } from 'node:test'
+import { describe, it } from 'node:test'
 import { buildAcpPromptForTurn } from '../../lib/host/adapter/compaction-guard.js'
-import {
-  buildForwardedSystemPromptParts,
-  formatForwardedSystemPromptAppend,
-} from '../../lib/host/adapter/prompt-parts.js'
-import { filterAntigravityTrajectorySections } from '../../lib/host/adapter/trajectory-prompt.js'
+import { assembleAcpSystemPrompt } from '../../lib/host/adapter/trajectory-prompt.js'
+import { apply as applyBridge, name as bridgeName } from '../../lib/host/bridge.js'
+import { getActiveBridgeRuntime } from '../../lib/host/bridge-host.js'
 import { FamilyDefaultTracker } from '../../lib/host/gate/family-defaults.js'
-import { apply as applyImageGen, name as imageGenName } from '../../lib/host/image-gen.js'
-import { apply as applyPresent } from '../../lib/host/present.js'
-import {
-  clearSubmoduleSessionState,
-  isImageGenPluginEnabled,
-} from '../../lib/host/submodules/registry.js'
-import { McpToolCatalog } from '../../lib/host/tools/mcp-catalog.js'
-import { IMAGE_GEN_TOOL_NAMES } from '../../lib/shared/constants.js'
+import { isBridgePluginEnabled } from '../../lib/host/submodules/registry.js'
 
-function createVolatile<T>(initial: T) {
-  let value = initial
-  return {
-    get: () => value,
-    set: (next: T) => {
-      value = next
-    },
-  }
-}
+import { IMAGE_GEN_TOOL_NAMES as IMAGE_GEN_TOOLS } from '../../lib/host/bridge/adapters/image-gen.js'
 
 function makeFakeTool(name: string, description = `Mock ${name}`) {
   return {
@@ -42,10 +25,7 @@ function makeFakeTool(name: string, description = `Mock ${name}`) {
   }
 }
 
-describe('Prompt truthfulness, ./image-gen and ./present submodules, and family defaults', () => {
-  afterEach(() => {
-    clearSubmoduleSessionState('img-sess-1')
-  })
+describe('Prompt truthfulness, ./bridge image-gen/present adapters, and family defaults', () => {
   it('buildAcpPromptForTurn preserves time-context, AGENTS.md, and co-located user reminders while stripping only polluting runtime-context paragraphs', () => {
     const messages: any[] = [
       { role: 'system', content: [{ type: 'text', text: 'DSH system' }] },
@@ -73,7 +53,6 @@ describe('Prompt truthfulness, ./image-gen and ./present submodules, and family 
     const defaultText = defaultPrompt.blocks.map((b: any) => b.text).join('\n')
     assert.equal(defaultText.includes('Skills'), false)
     assert.equal(defaultText.includes('Current time: 2026-12-05'), true)
-    // The real DSH policy paragraphs state host enforcement the AGY turn never had.
     assert.equal(defaultText.includes('chatgpt-sub'), false)
     assert.equal(defaultText.includes('sandbox:policy'), false)
     assert.equal(defaultText.includes('Current DSH file policy'), false)
@@ -89,13 +68,14 @@ describe('Prompt truthfulness, ./image-gen and ./present submodules, and family 
     assert.equal(withoutWsText.includes('Current time: 2026-12-05'), true)
     assert.equal(withoutWsText.includes('User post-prompt reminder: stay concise.'), true)
   })
-  it('exposes ./image-gen tools only when enabled, transcodes image attachments via readImage, and gates chatgpt-sub guidance', async (t) => {
-    assert.equal(imageGenName, 'agy-acp-image-gen')
-    assert.equal(isImageGenPluginEnabled(), false)
+
+  it('exposes image-gen and present via ./bridge, transcodes image attachments via readImage, and maintains append/section symmetry', async (t) => {
+    assert.equal(bridgeName, 'agy-acp-bridge')
+    assert.equal(isBridgePluginEnabled(), false)
 
     const bytes = Buffer.from('fake-png-bytes', 'utf8')
     const allTools = [
-      ...IMAGE_GEN_TOOL_NAMES.map((n) => makeFakeTool(n)),
+      ...IMAGE_GEN_TOOLS.map((n) => makeFakeTool(n)),
       makeFakeTool('present'),
       makeFakeTool('run_code'),
     ]
@@ -114,9 +94,17 @@ describe('Prompt truthfulness, ./image-gen and ./present submodules, and family 
         }],
       }),
     }
-    const agent: any = { id: 'img-agent-1', ctx: { tools: agentTools } }
+    const agent: any = { id: 'img-agent-1', session: { id: 'img-sess-1', header: { cwd: '/tmp' } }, ctx: { tools: agentTools } }
 
-    const hostCtx = {
+    const cleanups: Array<() => void> = []
+    const hostCtx: any = {
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      effect(fn: () => (() => void) | void) {
+        const td = fn()
+        if (typeof td === 'function') cleanups.push(td)
+        return () => td?.()
+      },
+      on: () => () => {},
       tools: agentTools,
       attachments: {
         async readImage(ref: { attachmentId: string }) {
@@ -124,79 +112,59 @@ describe('Prompt truthfulness, ./image-gen and ./present submodules, and family 
           return { ref: { mediaType: 'image/webp' }, data: bytes }
         },
       },
-    }
-    const catalog = new McpToolCatalog(hostCtx as any, { presentEnabled: createVolatile(true) } as any)
-
-    // Before ./image-gen enabled: the Agent scope is asked, and nothing image-gen is bridged.
-    assert.deepEqual(catalog.describeForAgent(agent, 'img-sess-1'), [])
-    assert.equal(catalog.getImageGenGuidance('img-sess-1'), null)
-
-    // Enable ./image-gen + ./present
-    const cleanups: Array<() => void> = []
-    const subCtx = {
-      effect(fn: () => (() => void) | void) {
-        const td = fn()
-        if (typeof td === 'function') cleanups.push(td)
-        return () => td?.()
+      systemPrompt: {
+        assemble: async () => ({
+          sections: [
+            { name: 'deployment:soul', order: 0, text: 'Soul prompt' },
+            { name: 'deployment:memory', order: 10, text: 'Memory entries' },
+          ],
+          contexts: [
+            { name: 'dsh-image-gen:default-provider', order: 20, text: 'Image tools current default provider: chatgpt-sub' },
+          ],
+          variables: {},
+          tools: [],
+          systemUpdates: () => [],
+        }),
       },
     }
-    applyImageGen(subCtx as any)
-    applyPresent(subCtx as any)
+
+    assert.equal(getActiveBridgeRuntime(), null)
+    applyBridge(hostCtx)
     t.after(() => cleanups.splice(0).reverse().forEach((c) => c()))
 
-    assert.equal(isImageGenPluginEnabled(), true)
-    const descriptors = catalog.describeForAgent(agent, 'img-sess-1')
+    assert.equal(isBridgePluginEnabled(), true)
+    const bridge = getActiveBridgeRuntime()
+    assert.ok(bridge)
+
+    const descriptors = bridge.describeTools(agent, 'img-sess-1')
     assert.equal(descriptors.some((d) => d.name === 'run_code'), false)
-    for (const toolName of IMAGE_GEN_TOOL_NAMES) {
+    for (const toolName of IMAGE_GEN_TOOLS) {
       assert.equal(descriptors.some((d) => d.name === toolName), true)
     }
     assert.equal(descriptors.some((d) => d.name === 'present'), true)
 
-    const guidance = catalog.getImageGenGuidance('img-sess-1')
-    assert.ok(guidance)
-    assert.match(guidance, /chatgpt-sub.*FORBID.*image_size/)
-    assert.match(guidance, /mcp_dsh_present/)
+    // System prompt assembly produces verbatim symmetry between sections and append
+    const assembled = await assembleAcpSystemPrompt(hostCtx, agent)
+    assert.equal(assembled.append, assembled.sections.map((s) => s.text).join('\n\n'))
+    assert.match(assembled.append ?? '', /chatgpt-sub.*FORBID.*image_size/)
+    assert.match(assembled.append ?? '', /mcp_dsh_present/)
+    assert.ok(assembled.forwardedContexts.includes('dsh-image-gen:default-provider'))
 
     // Transcode { type: 'image', attachment } -> MCP ImageContent base64
-    const callRes = await catalog.callTool(
+    const callRes = await bridge.callTool(
       'img-sess-1',
       agent,
       'generate_image',
       { prompt: 'cat' },
       new AbortController().signal,
     )
-    assert.equal(callRes.isError, undefined)
+    assert.equal(callRes.isError, false)
     assert.equal(callRes.content[0]?.type, 'text')
     assert.deepEqual(callRes.content[1], {
       type: 'image',
       data: bytes.toString('base64'),
       mimeType: 'image/webp',
     })
-  })
-  it('maintains verbatim symmetry between prompt-parts append and trajectory-prompt sections', () => {
-    const input = {
-      soul: 'Soul prompt',
-      memory: 'Memory entries',
-      mcpDescriptors: [{ name: 'generate_image', description: 'Gen image' }],
-      imageGenDefaultHint: 'For `chatgpt-sub`, strictly FORBID passing `image_size`.',
-    }
-    const parts = buildForwardedSystemPromptParts(input)
-    const appendStr = formatForwardedSystemPromptAppend(parts)
-    const trajSections = filterAntigravityTrajectorySections(
-      [
-        { name: 'deployment:soul', order: 0, text: input.soul },
-        { name: 'deployment:memory', order: 10, text: input.memory },
-      ],
-      input.mcpDescriptors,
-      true,
-      input.imageGenDefaultHint,
-    )
-
-    assert.equal(parts.length, 4)
-    assert.deepEqual(trajSections.map((s) => s.name), parts.map((p) => p.id))
-    assert.deepEqual(trajSections.map((s) => s.text), parts.map((p) => p.content))
-    assert.equal(appendStr, trajSections.map((s) => s.text).join('\n\n'))
-    assert.equal(formatForwardedSystemPromptAppend([]), undefined)
   })
 
   it('FamilyDefaultTracker hydrates initial selections, preserves reasoningEffort, and persists only on changes', () => {
@@ -219,11 +187,9 @@ describe('Prompt truthfulness, ./image-gen and ./present submodules, and family 
     })
     assert.equal(persisted.length, 0)
 
-    // Recording an identical selection does NOT persist.
     tracker.record({ provider: 'agy-acp', model: 'gemini-4-hydrogen-high', reasoningEffort: 'medium' })
     assert.equal(persisted.length, 0)
 
-    // A changed reasoningEffort persists with the effort preserved.
     tracker.record({ provider: 'agy-acp', model: 'gemini-4-hydrogen-high', reasoningEffort: 'high' })
     assert.equal(persisted.length, 1)
     assert.deepEqual(persisted[0], {

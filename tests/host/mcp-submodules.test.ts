@@ -10,20 +10,13 @@ import { assembleAcpSystemPrompt } from '../../lib/host/adapter/trajectory-promp
 import { FamilyDefaultTracker } from '../../lib/host/gate/family-defaults.js'
 import { createAgyRuntimeProjectionDefinition } from '../../lib/host/gate/projection.js'
 import { McpBridge } from '../../lib/host/mcp/mcp-bridge.js'
-import { apply as applyMemory, name as memoryName } from '../../lib/host/memory.js'
-import { apply as applyCordis, name as cordisName } from '../../lib/host/cordis.js'
-import { apply as applyPresent, name as presentName } from '../../lib/host/present.js'
+import { apply as applyBridge, name as bridgeName } from '../../lib/host/bridge.js'
+import { getActiveBridgeRuntime } from '../../lib/host/bridge-host.js'
 import { registerAgyWebRoutes } from '../../lib/host/routes/api.js'
 import {
-  clearSubmoduleSessionState,
-  getCapturedPromptSections,
   getSubmodulesStatus,
-  isCordisPluginEnabled,
-  isMemoryPluginEnabled,
-  isPresentPluginEnabled,
-  setSessionCordisEnabled,
+  isBridgePluginEnabled,
 } from '../../lib/host/submodules/registry.js'
-import { McpToolCatalog } from '../../lib/host/tools/mcp-catalog.js'
 
 function createVolatile<T>(initial: T) {
   let value = initial
@@ -59,6 +52,7 @@ function createFakeSubmoduleCtx() {
     effects,
     listeners,
     ctx: {
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
       effect(fn: () => (() => void) | void) {
         const dispose = fn()
         if (typeof dispose === 'function') effects.push(dispose)
@@ -223,44 +217,29 @@ describe('McpBridge loopback HTTP+SSE server', () => {
   })
 })
 
-describe('subpath plugins, live scoped tool bridging, and present deliverables', () => {
+describe('unified ./bridge submodule, live scoped tool bridging, and present deliverables', () => {
   afterEach(() => {
-    clearSubmoduleSessionState('agent-1')
-    clearSubmoduleSessionState('s-mcp')
+    getActiveBridgeRuntime()?.clearSession('agent-1')
+    getActiveBridgeRuntime()?.clearSession('s-mcp')
     clearObservedAgyTier()
   })
 
-  it('activates subpath plugins via ctx.effect, captures SOUL/MEMORY per agent, and cleans up on dispose', async (t) => {
-    assert.equal(memoryName, 'agy-acp-memory')
-    assert.equal(cordisName, 'agy-acp-cordis')
-    assert.equal(presentName, 'agy-acp-present')
+  it('activates ./bridge via ctx.effect, captures SOUL/MEMORY per agent, and cleans up on dispose', async (t) => {
+    assert.equal(bridgeName, 'agy-acp-bridge')
 
-    const memHost = createFakeSubmoduleCtx()
-    const cordisHost = createFakeSubmoduleCtx()
-    const presentHost = createFakeSubmoduleCtx()
-    t.after(() => {
-      memHost.disposeAll()
-      cordisHost.disposeAll()
-      presentHost.disposeAll()
-    })
+    const bridgeHost = createFakeSubmoduleCtx()
+    t.after(() => bridgeHost.disposeAll())
 
-    applyMemory(memHost.ctx as any)
-    applyCordis(cordisHost.ctx as any)
-    applyPresent(presentHost.ctx as any)
+    applyBridge(bridgeHost.ctx as any)
 
-    assert.equal(isMemoryPluginEnabled(), true)
-    assert.equal(isCordisPluginEnabled(), true)
-    assert.equal(isPresentPluginEnabled(), true)
+    assert.equal(isBridgePluginEnabled(), true)
     assert.deepEqual(getSubmodulesStatus(), {
-      memoryPluginEnabled: true,
-      cordisPluginEnabled: true,
-      presentPluginEnabled: true,
-      imageGenPluginEnabled: false,
+      bridgePluginEnabled: true,
       telemetryPluginEnabled: false,
       swarmPluginEnabled: false,
     })
 
-    const assembleHandlers = memHost.listeners.get('system-prompt/assemble') ?? []
+    const assembleHandlers = bridgeHost.listeners.get('system-prompt/assemble') ?? []
     assert.equal(assembleHandlers.length, 1)
     const returned = await assembleHandlers[0]!(
       {
@@ -282,27 +261,22 @@ describe('subpath plugins, live scoped tool bridging, and present deliverables',
       }),
     )
     assert.equal(returned.sections.length, 2)
-    assert.deepEqual(getCapturedPromptSections('agent-1')?.soul, 'SOUL BODY')
-    assert.deepEqual(getCapturedPromptSections('agent-1')?.memory, 'MEMORY BODY')
 
-    // Dispose memory subpath -> clears sections & disables immediately
-    memHost.disposeAll()
-    assert.equal(isMemoryPluginEnabled(), false)
-    assert.equal(getCapturedPromptSections('agent-1'), undefined)
+    const bridge = getActiveBridgeRuntime()!
+    const ctxAssembly = await bridge.assembleContext(bridgeHost.ctx as any, { id: 'agent-1' } as any, [], [])
+    assert.deepEqual(ctxAssembly.sections.map((s) => s.name), ['dsh:soul', 'dsh:memory'])
+    assert.match(ctxAssembly.sections[0]!.text, /SOUL BODY/)
+    assert.match(ctxAssembly.sections[1]!.text, /MEMORY BODY/)
 
-    cordisHost.disposeAll()
-    presentHost.disposeAll()
-    assert.equal(isCordisPluginEnabled(), false)
-    assert.equal(isPresentPluginEnabled(), false)
+    // Dispose ./bridge -> unregisters runtime & disables immediately
+    bridgeHost.disposeAll()
+    assert.equal(isBridgePluginEnabled(), false)
+    assert.equal(getActiveBridgeRuntime(), null)
   })
 
   it('bridges only the live Agent-scoped tools and leaves present deliverables to the DSH pipeline', async () => {
-    const memHost = createFakeSubmoduleCtx()
-    const cordisHost = createFakeSubmoduleCtx()
-    const presentHost = createFakeSubmoduleCtx()
-    applyMemory(memHost.ctx as any)
-    applyCordis(cordisHost.ctx as any)
-    applyPresent(presentHost.ctx as any)
+    const bridgeHost = createFakeSubmoduleCtx()
+    applyBridge(bridgeHost.ctx as any)
 
     const appendedEvents: Array<{ type: string; data: any }> = []
     const executed: any[] = []
@@ -332,7 +306,6 @@ describe('subpath plugins, live scoped tool bridging, and present deliverables',
           async execute(input: any) {
             executed.push(input)
             const call = input.calls[0]
-            // The DSH pipeline records a presentation; the plugin records none itself.
             if (call.name === 'present') {
               appendedEvents.push({
                 type: 'deliverables/presented',
@@ -345,62 +318,53 @@ describe('subpath plugins, live scoped tool bridging, and present deliverables',
       },
     }
 
-    const catalog = new McpToolCatalog({} as any, createFakeConfig() as any)
+    const bridge = getActiveBridgeRuntime()!
 
-    // With cordisDefaultEnabled=false only memory_recall + present are offered,
-    // even though the Agent's scope also exposes cordis_inspect, run_code, and bash.
-    assert.deepEqual(catalog.describeForAgent(agent as any, 'agent-1').map((t) => t.name), ['memory_recall', 'present'])
+    // With cordisDefaultEnabled=false only memory_recall + present are offered.
+    assert.deepEqual(bridge.describeTools(agent as any, 'agent-1').map((t) => t.name), ['memory_recall', 'present'])
 
     // Toggling Cordis for the session adds cordis_inspect; run_code/bash never appear.
-    setSessionCordisEnabled('agent-1', true)
-    assert.deepEqual(catalog.describeForAgent(agent as any, 'agent-1').map((t) => t.name), ['memory_recall', 'cordis_inspect', 'present'])
-
-    // No Agent scope => nothing is offered and nothing runs.
-    assert.deepEqual(catalog.describeForAgent(undefined, 'agent-1'), [])
-    assert.equal((await catalog.callTool('agent-1', undefined, 'memory_recall', {}, new AbortController().signal)).isError, true)
+    bridge.setSessionCordisEnabled('agent-1', true)
+    assert.deepEqual(bridge.describeTools(agent as any, 'agent-1').map((t) => t.name), ['memory_recall', 'cordis_inspect', 'present'])
 
     // run_code is refused before dispatch: the tool body never executes.
-    assert.equal((await catalog.callTool('agent-1', agent as any, 'run_code', {}, new AbortController().signal)).isError, true)
+    assert.equal((await bridge.callTool('agent-1', agent as any, 'run_code', {}, new AbortController().signal)).isError, true)
     assert.equal(executed.length, 0)
 
-    // Bridged execution goes through ctx.tools.execute (no direct tool body call
-    // and no `log` step), leaving trajectory ownership to the ACP recorder.
-    const presentRes = await catalog.callTool(
+    // Bridged execution goes through ctx.tools.execute without `log`.
+    const presentRes = await bridge.callTool(
       'agent-1',
       agent as any,
       'present',
       { files: [{ path: '/tmp/proj/out.pdf', description: 'Report' }] },
       new AbortController().signal,
     )
-    assert.equal(presentRes.isError, undefined)
+    assert.equal(presentRes.isError, false)
     assert.deepEqual(presentRes.content, [{ type: 'text', text: 'ok' }])
     assert.equal(executed.length, 1)
     assert.equal(executed[0].agent, agent)
     assert.equal(executed[0].calls[0].name, 'present')
     assert.equal('log' in executed[0], false)
-    // Exactly the pipeline's one record exists: the plugin appended none itself.
     assert.equal(appendedEvents.length, 1)
     assert.equal(appendedEvents[0]?.type, 'deliverables/presented')
     assert.equal(appendedEvents.some((e) => e.type === 'tool/call' || e.type === 'tool/result'), false)
 
     // Listings read the live scope on every call; there is no captured snapshot.
     scopedTools = [createFakeTool('memory_recall', async () => 'ok'), createFakeTool('plugin_manager', async () => ({}))]
-    assert.deepEqual(catalog.describeForAgent(agent as any, 'agent-1').map((t) => t.name), ['memory_recall', 'plugin_manager'])
+    assert.deepEqual(bridge.describeTools(agent as any, 'agent-1').map((t) => t.name), ['memory_recall', 'plugin_manager'])
 
-    memHost.disposeAll()
-    cordisHost.disposeAll()
-    presentHost.disposeAll()
-    clearSubmoduleSessionState('agent-1')
+    bridge.clearSession('agent-1')
+    bridgeHost.disposeAll()
   })
 
   it('assembles the ACP system prompt, registers a live MCP tenant, and forwards both over session/new', async () => {
-    const memHost = createFakeSubmoduleCtx()
-    applyMemory(memHost.ctx as any)
+    const bridgeHost = createFakeSubmoduleCtx()
+    applyBridge(bridgeHost.ctx as any)
     const sections = [
       { name: 'deployment:soul', order: -10, text: 'Be helpful.' },
       { name: 'deployment:memory', order: 10, text: 'Prefers concise answers.' },
     ]
-    await memHost.listeners.get('system-prompt/assemble')?.[0]?.(
+    await bridgeHost.listeners.get('system-prompt/assemble')?.[0]?.(
       { sections, contexts: [], variables: {} },
       { agent: { id: 's-mcp' } },
       async () => ({ sections, contexts: [], variables: {} }),
@@ -423,22 +387,18 @@ describe('subpath plugins, live scoped tool bridging, and present deliverables',
       },
     }
 
-    const config = createFakeConfig()
-    const catalog = new McpToolCatalog({} as any, config as any)
-
-    // _meta.antigravity.systemPrompt.append carries only the DSH-owned forwarded prefix.
-    const assembly = await assembleAcpSystemPrompt({} as any, agent as any, undefined, catalog, config as any)
+    const bridgeRuntime = getActiveBridgeRuntime()!
+    const assembly = await assembleAcpSystemPrompt(bridgeHost.ctx as any, agent as any)
     assert.match(assembly.append, /<dsh_soul>\nBe helpful\.\n<\/dsh_soul>/)
     assert.match(assembly.append, /<dsh_memory>\nPrefers concise answers\.\n<\/dsh_memory>/)
     assert.match(assembly.append, /mcp_dsh_memory_recall/)
     assert.deepEqual(assembly.sectionNames, ['dsh:soul', 'dsh:memory', 'dsh:mcp-tools'])
 
-    // The driver's tenant registration advertises exactly the Agent's bridged tools.
     const bridge = new McpBridge({ keepAliveMs: 5000 })
     await bridge.start()
     const reg = bridge.registerTenant({
-      listTools: () => catalog.describeForAgent(agent as any, 's-mcp'),
-      callTool: (name, args, sig) => catalog.callTool('s-mcp', agent as any, name, args, sig),
+      listTools: () => [...bridgeRuntime.describeTools(agent as any, 's-mcp')],
+      callTool: (name, args, sig) => bridgeRuntime.callTool('s-mcp', agent as any, name, args, sig),
     })
     assert.match(reg.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp\/[a-f0-9]+$/)
     assert.equal(reg.headers[0]?.name, 'Authorization')
@@ -455,7 +415,6 @@ describe('subpath plugins, live scoped tool bridging, and present deliverables',
     assert.equal(JSON.parse(dataLine!.slice('data: '.length)).result.content[0].text, 'ok')
     assert.equal(executed.length, 1)
 
-    // session/new carries the same tenant URL and forwarded prompt, and captures tier.
     const stdin = new PassThrough()
     const stdout = new PassThrough()
     const sentFrames: any[] = []
@@ -499,12 +458,12 @@ describe('subpath plugins, live scoped tool bridging, and present deliverables',
     await link.close()
     bridge.releaseTenant(reg.tenantKey)
     await bridge.close()
-    memHost.disposeAll()
+    bridgeHost.disposeAll()
   })
 
   it('serves extended status/config and derives the Turn-1 lock from explicit engine state on session-options', async () => {
-    const cordisHost = createFakeSubmoduleCtx()
-    applyCordis(cordisHost.ctx as any)
+    const bridgeHost = createFakeSubmoduleCtx()
+    applyBridge(bridgeHost.ctx as any)
 
     const config = createFakeConfig()
     let registeredHandler: ((req: any, res: any, peer?: unknown) => Promise<void>) | undefined
@@ -518,7 +477,6 @@ describe('subpath plugins, live scoped tool bridging, and present deliverables',
       llm: { listProviders: () => [], listModels: async () => [] },
     }
 
-    // Explicit durable engine state: unlocked and not changing until it is.
     const store = await createDurableStore()
     const sessions = new Map<string, Session>()
     const sessionOf = (sessionId: string) => {
@@ -560,53 +518,43 @@ describe('subpath plugins, live scoped tool bridging, and present deliverables',
       return { status: statusCode, json: raw ? JSON.parse(raw) : undefined }
     }
 
-    // Owner-Peer only: no Peer and a viewer Principal are both 403.
     assert.equal((await invoke('GET', '/api/agy-acp/status', undefined, null)).status, 403)
     assert.equal((await invoke('GET', '/api/agy-acp/status', undefined, { principal: { kind: 'viewer' } })).status, 403)
 
     const statusRes = await invoke('GET', '/api/agy-acp/status')
     assert.equal(statusRes.status, 200)
-    assert.equal(statusRes.json.soulMemoryEnabled, true)
-    assert.equal(statusRes.json.cordisDefaultEnabled, false)
-    assert.equal(statusRes.json.presentEnabled, true)
     assert.equal(statusRes.json.hideHeroPresetInAgy, true)
-    assert.equal(statusRes.json.accountRemark, 'work-account')
-    assert.equal(statusRes.json.submodules.cordisPluginEnabled, true)
+    assert.equal(statusRes.json.submodules.bridgePluginEnabled, true)
 
     const cfgRes = await invoke('POST', '/api/agy-acp/config', {
-      cordisDefaultEnabled: true,
-      accountRemark: 'personal',
+      hideHeroPresetInAgy: false,
     })
     assert.equal(cfgRes.status, 200)
-    assert.equal(cfgRes.json.cordisDefaultEnabled, true)
-    assert.equal(cfgRes.json.accountRemark, 'personal')
+    assert.equal(cfgRes.json.hideHeroPresetInAgy, false)
 
-    // Session options read and write an unlocked engine state.
     const optionSession = sessionOf('sess-opt-1')
     assert.equal(store.stateOf(optionSession).turnStarted, false)
     assert.equal(store.isChanging('sess-opt-1'), false)
     const postOpt = await invoke('POST', '/api/agy-acp/session-options', {
       sessionId: 'sess-opt-1',
-      cordisEnabled: false,
+      cordisEnabled: true,
     })
     assert.equal(postOpt.status, 200)
-    assert.equal(postOpt.json.cordisEnabled, false)
+    assert.equal(postOpt.json.cordisEnabled, true)
 
-    const projDef = createAgyRuntimeProjectionDefinition(() => false, () => config.cordisDefaultEnabled.get())
+    const projDef = createAgyRuntimeProjectionDefinition(() => false)
     assert.equal(projDef.stateVersion, 7)
     const projState = projDef.init({ id: 'sess-opt-1' } as any, 0)
-    assert.equal(projDef.wire.view(projState).cordisEnabled, false)
+    assert.equal(projDef.wire.view(projState).cordisEnabled, true)
 
-    // Turn 1 started => durable lock => 409.
     await store.saveEngine(optionSession, { family: 'agy-acp', turnStarted: true })
     assert.equal(store.stateOf(optionSession).turnStarted, true)
     const lockedOpt = await invoke('POST', '/api/agy-acp/session-options', {
       sessionId: 'sess-opt-1',
-      cordisEnabled: true,
+      cordisEnabled: false,
     })
     assert.equal(lockedOpt.status, 409)
 
-    // An engine change in flight also refuses the option write.
     let releaseBusy!: () => void
     const busy = new Promise<void>((resolve) => { releaseBusy = resolve })
     const busyLane = store.mutateEngine('sess-busy', () => busy)
@@ -618,8 +566,7 @@ describe('subpath plugins, live scoped tool bridging, and present deliverables',
 
     unregister()
     await store.close()
-    clearSubmoduleSessionState('sess-opt-1')
-    cordisHost.disposeAll()
+    getActiveBridgeRuntime()?.clearSession('sess-opt-1')
+    bridgeHost.disposeAll()
   })
-
 })

@@ -308,7 +308,7 @@ test('Module 3 & 4: AcpOtherCard renders subagent/swarm/images/resources, Settin
   const { load, renderTree } = createStatefulHarness()
   const fixture = createFixture(
     {},
-    makeSubmoduleStatus({ imageGenPluginEnabled: true, telemetryPluginEnabled: false, swarmPluginEnabled: true }),
+    makeSubmoduleStatus({ bridgePluginEnabled: true, telemetryPluginEnabled: false, swarmPluginEnabled: true }),
   )
   t.after(fixture.stop)
   load(fixture.globals).apply(fixture.context)
@@ -327,7 +327,7 @@ test('Module 3 & 4: AcpOtherCard renders subagent/swarm/images/resources, Settin
   const settingsTree = renderTree(() => settingsTab.render({ t: (k: string) => k }))
   const modulesCard = findElement(settingsTree, el => el.props['data-agy-card'] === 'modules')!
   const modText = collectText(modulesCard)
-  assert.match(modText, /settings\.modules\.imageGenTitle/)
+  assert.match(modText, /settings\.modules\.bridgeTitle/)
   assert.match(modText, /settings\.modules\.telemetryTitle/)
   assert.match(modText, /settings\.modules\.swarmTitle/)
   assert.match(modText, /settings\.modules\.forwardWorkspaceTitle/)

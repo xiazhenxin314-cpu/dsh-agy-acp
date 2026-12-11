@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP 工具与上下文桥接",
+    "description": "统一管理 DSH Cordis 套件、非 PTC 预设工具、第三方插件适配器（memory / image-gen / present）及按 $DSH_HOME 隔离的有序上下文注入。"
+  }
+}

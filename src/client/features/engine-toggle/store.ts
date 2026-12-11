@@ -171,10 +171,7 @@ export function createEngineStore(ctx: Context) {
           const base = committedStatus ?? fallbackBase
           if (base) committedStatus = mergeConfigIntoStatus(base, saved)
           commitBatch(committedStatus, false)
-          const activeSession = state.getSnapshot().sessionId
-          if (batch.cordisDefaultEnabled !== undefined && activeSession && !state.getSnapshot().runtime?.locked) {
-            void fetchSessionCordis(activeSession)
-          }
+
         }
         for (const resolve of batchWaiters) resolve(true)
       } catch {

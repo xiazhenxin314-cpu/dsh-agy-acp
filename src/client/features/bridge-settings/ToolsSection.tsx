@@ -1,0 +1,170 @@
+/**
+ * Tools card inside「设置 - Antigravity - 工具&上下文」:
+ * 1. Top bar: DSH Cordis developer suite primary toggle.
+ * 2. Progressive disclosure: select a non-PTC DSH Preset -> pick tools inside it.
+ * 3. Third-party plugin tools pool with explicit provenance badges & adapter health.
+ *
+ * @module client/features/bridge-settings/ToolsSection
+ */
+import type { BridgeStateResponse, UpdateBridgeConfigRequest } from '../../../shared/bridge-contracts.js'
+
+interface ToolsSectionProps {
+  readonly state: BridgeStateResponse
+  readonly saving: boolean
+  readonly onUpdate: (patch: UpdateBridgeConfigRequest) => void
+}
+
+function ToggleSwitch({
+  checked,
+  disabled,
+  label,
+  onChange,
+}: {
+  readonly checked: boolean
+  readonly disabled?: boolean
+  readonly label: string
+  readonly onChange: (next: boolean) => void
+}) {
+  return (
+    <button
+      type="button"
+      className="agy-acp-switch"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      data-checked={checked ? 'true' : 'false'}
+      disabled={disabled}
+      onClick={() => { if (!disabled) onChange(!checked) }}
+    >
+      <span className="agy-acp-switch-thumb" />
+    </button>
+  )
+}
+
+export function ToolsSection({ state, saving, onUpdate }: ToolsSectionProps) {
+  const { config, cordisTools, presets, thirdPartyTools } = state
+  const selectedPreset = presets.find((p) => p.id === config.tools.selectedPresetId) ?? null
+
+  return (
+    <section className="agy-acp-settings-card" data-agy-card="bridge-tools">
+      <div className="agy-acp-settings-card-head">
+        <div className="agy-acp-settings-card-title-group">
+          <h3 className="agy-acp-settings-card-title">工具</h3>
+          <span className="agy-acp-pill" data-tone="muted">新会话生效 · 不含 PTC</span>
+        </div>
+      </div>
+
+      {/* 1. 顶栏：DSH Cordis 套件工具（首要可选开关） */}
+      <div className="agy-acp-settings-rows">
+        <div className="agy-acp-settings-row" data-bridge-section="cordis">
+          <div className="agy-acp-settings-row-info">
+            <div className="agy-acp-settings-row-title">DSH Cordis 套件工具</div>
+            <div className="agy-acp-settings-desc">
+              默认向新 AGY 会话暴露 {cordisTools.map((t) => t.name).join('、')}（不含 run_code，仍支持空白页单次覆盖）。
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={config.tools.cordisDefaultEnabled}
+            disabled={saving}
+            label="DSH Cordis 套件工具"
+            onChange={(next) => onUpdate({ tools: { cordisDefaultEnabled: next } })}
+          />
+        </div>
+
+        {/* 2. 渐进式披露：先选非 PTC Preset，再选对应 Preset 内工具 */}
+        <div className="agy-acp-settings-row" data-bridge-section="preset-picker">
+          <div className="agy-acp-settings-row-info">
+            <div className="agy-acp-settings-row-title">DSH 预设工具（渐进式选择）</div>
+            <div className="agy-acp-settings-desc">
+              先选择已有的非 PTC 预设，再按需勾选该预设中的工具（如 present）；已自动排除 PTC 预设与冲突原生工具。
+            </div>
+          </div>
+          <select
+            className="agy-acp-select"
+            aria-label="选择 DSH 预设"
+            disabled={saving}
+            value={config.tools.selectedPresetId ?? ''}
+            onChange={(e) => {
+              const val = e.target.value.trim()
+              onUpdate({ tools: { selectedPresetId: val || null } })
+            }}
+          >
+            <option value="">不展开预设工具（仅保留默认）</option>
+            {presets.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.name}（{preset.tools.length} 个工具）
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {selectedPreset && (
+          <div className="agy-acp-bridge-sublist" data-bridge-section="preset-tools">
+            {selectedPreset.tools.length === 0 ? (
+              <div className="agy-acp-settings-desc">该预设下暂无可桥接的非 PTC 工具。</div>
+            ) : selectedPreset.tools.map((tool) => (
+              <div key={tool.name} className="agy-acp-settings-row" data-bridge-tool={tool.name}>
+                <div className="agy-acp-settings-row-info">
+                  <div className="agy-acp-settings-row-title">
+                    <code>{tool.name}</code>
+                    <span className="agy-acp-pill" data-tone="muted" style={{ marginLeft: 8 }}>{tool.sourceLabel}</span>
+                  </div>
+                  {tool.description && <div className="agy-acp-settings-desc">{tool.description}</div>}
+                </div>
+                <ToggleSwitch
+                  checked={tool.enabled}
+                  disabled={saving}
+                  label={tool.name}
+                  onChange={(next) => onUpdate({ tools: { presetTools: { [tool.name]: next } } })}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* 3. 第三方插件工具池（显示工具来源与适配器健康态） */}
+        <div className="agy-acp-settings-row" data-bridge-section="third-party-header">
+          <div className="agy-acp-settings-row-info">
+            <div className="agy-acp-settings-row-title">第三方插件工具</div>
+            <div className="agy-acp-settings-desc">
+              自动探测当前运行中的第三方 DSH 插件工具（如 memory、image-gen），插件卸载后自动休眠，不影响主会话。
+            </div>
+          </div>
+          <span className="agy-acp-pill" data-tone={thirdPartyTools.length > 0 ? 'info' : 'muted'}>
+            {thirdPartyTools.length} 个已探测
+          </span>
+        </div>
+
+        {thirdPartyTools.length === 0 ? (
+          <div className="agy-acp-settings-desc" style={{ padding: '4px 0 8px' }}>
+            当前未探测到可桥接的第三方插件工具。
+          </div>
+        ) : thirdPartyTools.map((tool) => (
+          <div key={tool.name} className="agy-acp-settings-row" data-bridge-third-party-tool={tool.name}>
+            <div className="agy-acp-settings-row-info">
+              <div className="agy-acp-settings-row-title">
+                <code>{tool.name}</code>
+                <span
+                  className="agy-acp-pill"
+                  data-tone={tool.adapterStatus === 'error' ? 'danger' : 'info'}
+                  style={{ marginLeft: 8 }}
+                >
+                  {tool.sourceLabel}
+                </span>
+              </div>
+              <div className="agy-acp-settings-desc">
+                {tool.adapterError ? `适配器异常：${tool.adapterError}` : (tool.description || '第三方 DSH 工具')}
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={tool.enabled}
+              disabled={saving}
+              label={`${tool.name} (${tool.sourceLabel})`}
+              onChange={(next) => onUpdate({ tools: { thirdPartyTools: { [tool.name]: next } } })}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}

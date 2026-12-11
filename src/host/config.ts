@@ -14,12 +14,6 @@ export interface AgyAcpPluginConfig {
   agyBin: string
   /** Whether Turn-1 lock also freezes intra-family AGY model switching. */
   strictSingleModelLock: boolean
-  /** Volatile flag: inject DSH SOUL/MEMORY sections and expose memory_* MCP tools. */
-  soulMemoryEnabled: VolatileField<boolean>
-  /** Volatile flag: default Cordis Dev Toolbox toggle state for new AGY sessions. */
-  cordisDefaultEnabled: VolatileField<boolean>
-  /** Volatile flag: expose native present deliverable tool via MCP. */
-  presentEnabled: VolatileField<boolean>
   /** Volatile flag: forward DSH workspace instructions (AGENTS.md/CLAUDE.md) to AGY ACP. */
   forwardWorkspaceInstructions: VolatileField<boolean>
   /** Volatile default Antigravity ACP permission mode ('default' | 'accept-edits' | 'plan'). */
@@ -46,21 +40,6 @@ export const Config = z.object({
     .boolean()
     .default(false)
     .description('Lock even intra-family model switches after Turn 1 when true.'),
-  soulMemoryEnabled: z
-    .boolean()
-    .default(true)
-    .volatile()
-    .description('Inject active DSH SOUL/MEMORY context and expose memory_* MCP tools.'),
-  cordisDefaultEnabled: z
-    .boolean()
-    .default(false)
-    .volatile()
-    .description('Default Cordis Dev Toolbox toggle state for new AGY ACP sessions.'),
-  presentEnabled: z
-    .boolean()
-    .default(true)
-    .volatile()
-    .description('Expose the native DSH present deliverable tool over MCP.'),
   forwardWorkspaceInstructions: z
     .boolean()
     .default(true)

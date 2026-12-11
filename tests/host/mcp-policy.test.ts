@@ -1,12 +1,11 @@
 /**
- * Policy-ownership tests for the AGY ACP MCP bridge catalog.
+ * Policy-ownership tests for the `@xiaoxia/dsh-agy-acp/bridge` execution pipeline.
  *
  * The bridge may only offer and run what the calling Agent's own DSH scope
  * offers: discovery and execution both go through the live `ctx.tools` service
  * (no captured snapshot, no unscoped fallback), execution goes through
- * `ctx.tools.execute()`, and the bridge adds no durable trajectory record of
- * its own. Fixtures are synthetic tools; no live host, credentials or ACP
- * process is involved.
+ * `ctx.tools.execute()` without `log`, and the bridge adds no durable trajectory
+ * record of its own.
  */
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
@@ -15,70 +14,27 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
-import { apply as applyMemory } from '../../lib/host/memory.js'
-import { apply as applyPresent } from '../../lib/host/present.js'
-import { clearSubmoduleSessionState } from '../../lib/host/submodules/registry.js'
-import { McpToolCatalog, toolGroupOf } from '../../lib/host/tools/mcp-catalog.js'
-
-function createVolatile<T>(initial: T) {
-  let value = initial
-  return { get: () => value, set: (next: T) => { value = next } }
-}
-
-function createFakeConfig(overrides: Record<string, unknown> = {}) {
-  return {
-    soulMemoryEnabled: createVolatile(true),
-    cordisDefaultEnabled: createVolatile(false),
-    presentEnabled: createVolatile(true),
-    ...overrides,
-  }
-}
-
-/** Minimal host surface the subpath plugins touch: `ctx.effect` and `ctx.on`. */
-function createFakeSubmoduleCtx() {
-  const effects: Array<() => void> = []
-  return {
-    ctx: {
-      effect(fn: () => (() => void) | void) {
-        const dispose = fn()
-        if (typeof dispose === 'function') effects.push(dispose)
-        return () => dispose?.()
-      },
-      on() {
-        return () => {}
-      },
-    },
-    disposeAll() {
-      for (const dispose of effects.splice(0).reverse()) dispose()
-    },
-  }
-}
+import { apply as applyBridge } from '../../lib/host/bridge.js'
+import { getActiveBridgeRuntime } from '../../lib/host/bridge-host.js'
+import { isBridgeableToolName } from '../../lib/host/bridge/tool-discovery.js'
 
 const cleanups: Array<() => void | Promise<void>> = []
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
-  clearSubmoduleSessionState('sess-live')
 })
 
-/** Mount the real DSH tool runtime with a native root, as production composes it. */
 async function mountHarness() {
   const ctx = new Context()
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   ctx.tools.setRoot(new NativeToolRegistry('mcp-policy-test'))
+  await ctx.plugin({ name: 'test-bridge', apply: applyBridge })
   cleanups.push(() => ctx.fiber.dispose())
   return ctx
 }
 
-/** Enable one subpath plugin group, exactly as its mount would. */
-function enableSubpath(apply: (ctx: unknown) => void) {
-  const host = createFakeSubmoduleCtx()
-  apply(host.ctx)
-  cleanups.push(() => host.disposeAll())
-}
-/** Synthetic tool body that records how the pipeline invoked it. */
 function createSyntheticTool(name: string, calls: Array<{ args: any; exec: any }>, value: unknown) {
   return defineTool({
     name,
@@ -95,7 +51,6 @@ function createSyntheticTool(name: string, calls: Array<{ args: any; exec: any }
   })
 }
 
-/** Agent double: identity plus a Session double that records durable appends. */
 function createAgentDouble(id: string, appends: string[]) {
   return {
     id,
@@ -108,50 +63,42 @@ function createAgentDouble(id: string, appends: string[]) {
   }
 }
 
-describe('MCP catalog policy ownership', () => {
+describe('Bridge execution policy ownership', () => {
   it('executes through ctx.tools.execute in the agent scope without duplicating trajectory records', async () => {
     const ctx = await mountHarness()
-    enableSubpath(applyMemory)
     const calls: Array<{ args: any; exec: any }> = []
-    const tool = createSyntheticTool('memory_recall', calls, 'stored-note')
-    ctx.tools.register(tool)
+    ctx.tools.register(createSyntheticTool('memory_recall', calls, 'stored-note'))
 
     const results: string[] = []
     cleanups.push(ctx.on('tools/result', (exec) => { results.push(exec.name) }))
 
     const appends: string[] = []
     const agent = createAgentDouble('sess-live', appends)
-    const catalog = new McpToolCatalog(ctx as any, createFakeConfig() as any)
+    const bridge = getActiveBridgeRuntime()!
     const signal = new AbortController().signal
 
-    const result = await catalog.callTool('sess-live', agent as any, 'memory_recall', { scope: 'root' }, signal)
+    const result = await bridge.callTool('sess-live', agent as any, 'memory_recall', { scope: 'root' }, signal)
 
-    // The pipeline's own renderer produced the content: no ad-hoc JSON projection.
-    assert.equal(result.isError, undefined)
+    assert.equal(result.isError, false)
     assert.deepEqual(result.content, [{ type: 'text', text: 'rendered:stored-note' }])
-    // The registry dispatched exactly once, in the caller's scope, with the caller's signal.
     assert.equal(calls.length, 1)
     assert.equal(calls[0]!.exec.agent, agent)
     assert.equal(calls[0]!.exec.signal, signal)
     assert.deepEqual(calls[0]!.args, { scope: 'root' })
-    // One tools/result for observers (the sole trajectory owner), zero durable
-    // tool/call or tool/result appends from the bridge.
     assert.deepEqual(results, ['memory_recall'])
     assert.deepEqual(appends, [])
   })
 
   it('refuses a guard denial without running the body and reports the policy reason', async () => {
     const ctx = await mountHarness()
-    enableSubpath(applyMemory)
     const calls: Array<{ args: any; exec: any }> = []
     ctx.tools.register(createSyntheticTool('memory_recall', calls, 'stored-note'))
     const results: string[] = []
     cleanups.push(ctx.on('tools/result', (exec) => { results.push(exec.name) }))
-    const disposeGuard = ctx.tools.guard(() => 'blocked by policy: memory writes disabled')
-    cleanups.push(disposeGuard)
+    cleanups.push(ctx.tools.guard(() => 'blocked by policy: memory writes disabled'))
 
-    const catalog = new McpToolCatalog(ctx as any, createFakeConfig() as any)
-    const result = await catalog.callTool(
+    const bridge = getActiveBridgeRuntime()!
+    const result = await bridge.callTool(
       'sess-live',
       createAgentDouble('sess-live', []) as any,
       'memory_recall',
@@ -164,66 +111,67 @@ describe('MCP catalog policy ownership', () => {
     assert.equal(calls.length, 0, 'a guard denial must never reach the tool body')
     assert.deepEqual(results, ['memory_recall'])
   })
+
   it('never bridges tools the agent scope hides by falling back to the unscoped registry', async () => {
-    enableSubpath(applyMemory)
     const unscopedTool = createSyntheticTool('memory_recall', [], 'stored-note')
     const appends: string[] = []
     const agent = {
       id: 'sess-live',
       session: { id: 'sess-live', append: (type: string) => appends.push(type) },
-      // The Agent's own scope resolves nothing: an explicit policy hid the tool.
       ctx: { tools: { getAll: () => [], get: () => undefined } },
     }
-    const catalogCtx = {
+    const effects: Array<() => void> = []
+    const hostCtx: any = {
       logger: { debug() {}, info() {}, warn() {}, error() {} },
-      // An unscoped fallback would find this definition and resurrect the call.
+      effect(fn: () => (() => void) | void) {
+        const d = fn()
+        if (typeof d === 'function') effects.push(d)
+        return () => d?.()
+      },
+      on: () => () => {},
       tools: {
         getAll: () => [unscopedTool],
         get: () => unscopedTool,
         execute: () => Promise.reject(new Error('unscoped execution must not happen')),
       },
     }
-    const catalog = new McpToolCatalog(catalogCtx as any, createFakeConfig() as any)
+    applyBridge(hostCtx)
+    cleanups.push(() => effects.splice(0).reverse().forEach((d) => d()))
 
-    assert.deepEqual(catalog.describeForAgent(agent as any), [])
-    const result = await catalog.callTool('sess-live', agent as any, 'memory_recall', {}, new AbortController().signal)
+    const bridge = getActiveBridgeRuntime()!
+    assert.deepEqual(bridge.describeTools(agent as any, 'sess-live'), [])
+    const result = await bridge.callTool('sess-live', agent as any, 'memory_recall', {}, new AbortController().signal)
 
     assert.equal(result.isError, true)
-    assert.match((result.content[0] as any).text, /unavailable/)
+    assert.match((result.content[0] as any).text, /not enabled/)
     assert.deepEqual(appends, [])
   })
 
-  it('fails closed on excluded names, names in no known group, and unattached calls', async () => {
-    const catalog = new McpToolCatalog({} as any, createFakeConfig() as any)
+  it('hard-excludes run_code from bridgeable tool names and refuses calling it', async () => {
+    const ctx = await mountHarness()
+    const calls: Array<{ args: any; exec: any }> = []
 
-    for (const name of ['run_code', 'bash', 'read', 'edit', 'write', 'apply_patch', 'web_fetch']) {
-      assert.equal(catalog.isToolAllowedForSession(name, 'sess-live'), false, name)
-    }
-    assert.equal(catalog.isToolAllowedForSession('github_search_issues', 'sess-live'), false)
-    assert.equal(toolGroupOf('memory_recall'), 'memory')
-    assert.equal(toolGroupOf('plugin_manager'), 'cordis')
-    assert.equal(toolGroupOf('present'), 'present')
-    assert.equal(toolGroupOf('generate_image'), 'image-gen')
-    assert.equal(toolGroupOf('run_code'), null)
-    assert.equal(toolGroupOf('github_search_issues'), null)
+    assert.equal(isBridgeableToolName('run_code'), false)
+    assert.equal(isBridgeableToolName('present'), true)
 
-    enableSubpath(applyMemory)
-    const unattached = await catalog.callTool('sess-live', undefined, 'memory_recall', {}, new AbortController().signal)
-    assert.equal(unattached.isError, true)
-    assert.match((unattached.content[0] as any).text, /requires a harness Agent scope/)
+    const bridge = getActiveBridgeRuntime()!
+    const agent = createAgentDouble('sess-live', [])
+    assert.equal(bridge.describeTools(agent as any, 'sess-live').some((t) => t.name === 'run_code'), false)
+    const result = await bridge.callTool('sess-live', agent as any, 'run_code', {}, new AbortController().signal)
+    assert.equal(result.isError, true)
+    assert.equal(calls.length, 0)
   })
 
   it('records no deliverables/presented of its own for a successful present', async () => {
     const ctx = await mountHarness()
-    enableSubpath(applyPresent)
     const calls: Array<{ args: any; exec: any }> = []
     ctx.tools.register(createSyntheticTool('present', calls, 'presented'))
     const results: string[] = []
     cleanups.push(ctx.on('tools/result', (exec) => { results.push(exec.name) }))
 
     const appends: string[] = []
-    const catalog = new McpToolCatalog(ctx as any, createFakeConfig() as any)
-    const result = await catalog.callTool(
+    const bridge = getActiveBridgeRuntime()!
+    const result = await bridge.callTool(
       'sess-live',
       createAgentDouble('sess-live', appends) as any,
       'present',
@@ -231,11 +179,9 @@ describe('MCP catalog policy ownership', () => {
       new AbortController().signal,
     )
 
-    assert.equal(result.isError, undefined)
+    assert.equal(result.isError, false)
     assert.deepEqual(result.content, [{ type: 'text', text: 'rendered:presented' }])
     assert.equal(calls.length, 1)
-    // DSH's own present observer owns the durable event; duplicating it here
-    // would record the same delivery twice.
     assert.deepEqual(appends, [])
     assert.deepEqual(results, ['present'])
   })

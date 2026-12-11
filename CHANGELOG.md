@@ -2,6 +2,14 @@
 
 All notable changes to `@xiaoxia/dsh-agy-acp` are documented in this file.
 
+## [Unreleased] — Unified `@xiaoxia/dsh-agy-acp/bridge` (4-in-1 Tools & Context Bridge)
+
+- **4-in-1 Submodule Consolidation**: Replaced the 4 legacy bridge subpath plugins (`./memory`, `./cordis`, `./present`, `./image-gen`) with a single Cordis sub-plugin `@xiaoxia/dsh-agy-acp/bridge` (`agy-acp-bridge`). Core (`src/host/`) now holds only a thin IoC hook (`BridgeHostContract`) with zero hardcoded third-party plugin knowledge.
+- **Adapter Isolation & Stability**: Added `ThirdPartyBridgeAdapter` + `AdapterSupervisor` (`src/host/bridge/adapters/{present,soul-memory,image-gen}.ts`) so third-party tool hotplug or single-adapter failures degrade in isolation without crashing core or sibling adapters. All tool execution flows through `ctx.tools.execute()` without `log`.
+- **Unified Settings Tab (「工具&上下文」)**: Added the `tools-context` sub-tab under Settings → Antigravity with (1) DSH Cordis suite top bar (`run_code` hard-excluded), (2) progressive non-PTC DSH Preset tool disclosure (`@deepseek-ai/dsh-tool-registry-ptc` strictly filtered out), (3) third-party tool pool with provenance & adapter health, and (4) unified draggable vertical Context card list merging per-`$DSH_HOME` single-`.md` files (`$DSH_HOME/dsh-agy-acp/`) and plugin contexts by `order`, appended strictly via `_meta.antigravity.systemPrompt.append`.
+- **Durable Per-`$DSH_HOME` Storage**: Persists `BridgeConfigV1` via `ctx.storageDomain` (`defineDomain` table `agy_acp_bridge`) under each `$DSH_HOME/storages`, guaranteeing zero cross-home context leakage.
+- **Migration**: Existing profiles referencing `agy-acp-memory`, `agy-acp-cordis`, `agy-acp-present`, or `agy-acp-image-gen` should replace those 4 entries with `agy-acp-bridge` (`@xiaoxia/dsh-agy-acp/bridge`), as shipped in `cordis.patch.yml`.
+
 ## [Unreleased] — AGY trajectory, background waits, and compaction
 
 - **Trajectory:** Record canonical DSH turns and real tool results. Map only verified AGY write, edit, and shell calls to native cards; reads use the generic card and subagent calls use a dedicated AGY card.

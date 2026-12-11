@@ -23,12 +23,8 @@
  * @module host/journal/tool-identity
  */
 
-import {
-  CORDIS_MCP_TOOL_NAMES,
-  IMAGE_GEN_TOOL_NAMES,
-  MEMORY_MCP_TOOL_NAMES,
-  PRESENT_MCP_TOOL_NAMES,
-} from '../../shared/constants.js'
+import { CORDIS_MCP_TOOL_NAMES } from '../../shared/constants.js'
+import { getActiveBridgeRuntime } from '../bridge-host.js'
 import { AGY_WIRE_ARG, AGY_WIRE_TOOL, type AgyToolDisplay } from '../../shared/agy-tools.js'
 
 export type { AgyToolDisplay }
@@ -79,12 +75,14 @@ export interface AgyToolIdentity {
   readonly args: Record<string, unknown>
 }
 
-const KNOWN_MCP_TOOL_SET: ReadonlySet<string> = new Set<string>([
-  ...MEMORY_MCP_TOOL_NAMES,
+const BASE_UNWRAP_TOOL_SET: ReadonlySet<string> = new Set<string>([
   ...CORDIS_MCP_TOOL_NAMES,
-  ...PRESENT_MCP_TOOL_NAMES,
-  ...IMAGE_GEN_TOOL_NAMES,
+  'present',
 ])
+
+function defaultAllowedMcpTools(): ReadonlySet<string> {
+  return getActiveBridgeRuntime()?.getUnwrapToolNames() ?? BASE_UNWRAP_TOOL_SET
+}
 
 const MCP_PREFIX_PATTERNS = [
   /^mcp__dsh__([a-z0-9_]+)$/i,
@@ -160,7 +158,7 @@ function stringList(value: unknown): string[] | undefined {
 export function unwrapMcpToolName(
   rawName: string | undefined,
   title?: string,
-  allowedSet: ReadonlySet<string> = KNOWN_MCP_TOOL_SET,
+  allowedSet: ReadonlySet<string> = defaultAllowedMcpTools(),
 ): string | undefined {
   void title
   const raw = typeof rawName === 'string' ? rawName.trim() : ''
@@ -320,7 +318,7 @@ export function resolveAgyToolIdentity(
   allowedMcpTools?: ReadonlySet<string>,
 ): AgyToolIdentity {
   const wireName = typeof call.name === 'string' ? call.name.trim() : ''
-  const mcpName = unwrapMcpToolName(wireName, undefined, allowedMcpTools ?? KNOWN_MCP_TOOL_SET)
+  const mcpName = unwrapMcpToolName(wireName, undefined, allowedMcpTools ?? defaultAllowedMcpTools())
   if (mcpName !== undefined) {
     return { display: 'native', name: mcpName, nativeName: mcpName, args: rawArgs(call) }
   }

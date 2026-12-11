@@ -1,0 +1,257 @@
+/**
+ * Per-`$DSH_HOME` configuration store for `@xiaoxia/dsh-agy-acp/bridge`.
+ *
+ * Isolation by `$DSH_HOME` is an architectural invariant, not a toggle:
+ * `$DSH_HOME` is resolved from `ctx.profileContext.home` or `DSH_HOME` env,
+ * config is persisted via `ctx.storageDomain` (`defineDomain` under `$DSH_HOME/storages`),
+ * and relative `.md` paths anchor strictly inside `$DSH_HOME/dsh-agy-acp/`.
+ *
+ * @module host/bridge/config-store
+ */
+import { homedir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import { defineDomain, domainTable, type Domain, type KvTable } from '@deepseek-ai/dsh-storage-domain'
+import { z as zod } from 'zod'
+import {
+  DEFAULT_BRIDGE_CONTEXT_SUBDIR,
+  createDefaultBridgeConfig,
+  type BridgeConfigV1,
+  type BridgeContextItem,
+  type UpdateBridgeConfigRequest,
+} from '../../shared/bridge-contracts.js'
+import { getOptionalService } from '../service-lookup.js'
+
+const CONFIG_RECORD_KEY = 'config_v1'
+
+const bridgeContextItemSchema = zod.discriminatedUnion('kind', [
+  zod.object({
+    kind: zod.literal('file'),
+    id: zod.string().min(1),
+    enabled: zod.boolean(),
+    order: zod.number().int(),
+    filePath: zod.string().min(1),
+    label: zod.string().optional(),
+  }),
+  zod.object({
+    kind: zod.literal('plugin'),
+    id: zod.string().min(1),
+    enabled: zod.boolean(),
+    order: zod.number().int(),
+    sectionId: zod.string().min(1),
+    adapterId: zod.string().min(1),
+    sourceLabel: zod.string().min(1),
+  }),
+])
+
+const bridgeConfigSchema = zod.object({
+  version: zod.literal(1),
+  tools: zod.object({
+    cordisDefaultEnabled: zod.boolean(),
+    selectedPresetId: zod.string().nullable(),
+    presetTools: zod.record(zod.string(), zod.boolean()),
+    thirdPartyTools: zod.record(zod.string(), zod.boolean()),
+  }),
+  context: zod.object({
+    items: zod.array(bridgeContextItemSchema),
+  }),
+})
+
+const BRIDGE_CONFIG_DOMAIN = defineDomain({
+  name: 'agy_acp_bridge',
+  version: 1,
+  layout: 'per-record',
+  invalidRecords: 'backup-and-skip',
+  tables: {
+    config: domainTable<string, BridgeConfigV1>(bridgeConfigSchema),
+  },
+})
+
+interface ProfileContextLike {
+  readonly home?: string
+}
+
+export function resolveActiveDshHome(ctx: Context): string {
+  const profile = getOptionalService<ProfileContextLike>(ctx, 'profileContext')
+  if (typeof profile?.home === 'string' && profile.home.trim()) {
+    return resolve(profile.home.trim())
+  }
+  const envHome = process.env.DSH_HOME?.trim()
+  if (envHome) {
+    const expanded = envHome.startsWith('~/') ? join(homedir(), envHome.slice(2)) : envHome
+    return resolve(expanded)
+  }
+  return resolve(join(homedir(), '.dsh'))
+}
+
+export function isMarkdownPath(filePath: string): boolean {
+  return /\.md$/i.test(filePath.trim())
+}
+
+export function resolveContextFilePath(defaultContextDir: string, rawPath: string): string {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return ''
+  const expanded = trimmed.startsWith('~/') ? join(homedir(), trimmed.slice(2)) : trimmed
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(defaultContextDir, expanded)
+}
+
+function sanitizeBoolMap(raw: unknown): Record<string, boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, boolean> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim()
+    if (key && typeof v === 'boolean') out[key] = v
+  }
+  return out
+}
+
+function sanitizeContextItems(raw: unknown): BridgeContextItem[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: BridgeContextItem[] = []
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i]
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : ''
+    if (!id || seen.has(id)) continue
+    const enabled = typeof rec.enabled === 'boolean' ? rec.enabled : true
+    const order = typeof rec.order === 'number' && Number.isFinite(rec.order) ? Math.trunc(rec.order) : i * 10
+
+    if (rec.kind === 'file') {
+      const filePath = typeof rec.filePath === 'string' ? rec.filePath.trim() : ''
+      if (!filePath || !isMarkdownPath(filePath)) continue
+      const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : undefined
+      seen.add(id)
+      out.push({ kind: 'file', id, enabled, order, filePath, ...(label ? { label } : {}) })
+    } else if (rec.kind === 'plugin') {
+      const sectionId = typeof rec.sectionId === 'string' ? rec.sectionId.trim() : ''
+      const adapterId = typeof rec.adapterId === 'string' ? rec.adapterId.trim() : ''
+      const sourceLabel = typeof rec.sourceLabel === 'string' ? rec.sourceLabel.trim() : adapterId
+      if (!sectionId || !adapterId) continue
+      seen.add(id)
+      out.push({ kind: 'plugin', id, enabled, order, sectionId, adapterId, sourceLabel })
+    }
+  }
+
+  return out.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+}
+
+function normalizeConfig(raw: unknown): BridgeConfigV1 {
+  const defaults = createDefaultBridgeConfig()
+  if (!raw || typeof raw !== 'object') return defaults
+  const rec = raw as Record<string, unknown>
+  const rawTools = (rec.tools && typeof rec.tools === 'object' ? rec.tools : {}) as Record<string, unknown>
+  const rawContext = (rec.context && typeof rec.context === 'object' ? rec.context : {}) as Record<string, unknown>
+
+  const selectedPresetId = typeof rawTools.selectedPresetId === 'string' && rawTools.selectedPresetId.trim()
+    ? rawTools.selectedPresetId.trim()
+    : null
+
+  return {
+    version: 1,
+    tools: {
+      cordisDefaultEnabled: typeof rawTools.cordisDefaultEnabled === 'boolean'
+        ? rawTools.cordisDefaultEnabled
+        : defaults.tools.cordisDefaultEnabled,
+      selectedPresetId,
+      presetTools: rawTools.presetTools !== undefined ? sanitizeBoolMap(rawTools.presetTools) : defaults.tools.presetTools,
+      thirdPartyTools: sanitizeBoolMap(rawTools.thirdPartyTools),
+    },
+    context: {
+      items: sanitizeContextItems(rawContext.items),
+    },
+  }
+}
+
+export class BridgeConfigStore {
+  private readonly ctx: Context
+  private readonly dshHome: string
+  private readonly defaultContextDir: string
+  private config: BridgeConfigV1 = createDefaultBridgeConfig()
+  private domain: Domain<typeof BRIDGE_CONFIG_DOMAIN> | undefined
+  private table: KvTable<string, BridgeConfigV1> | undefined
+  private openPromise: Promise<void> | undefined
+
+  constructor(ctx: Context) {
+    this.ctx = ctx
+    this.dshHome = resolveActiveDshHome(ctx)
+    this.defaultContextDir = join(this.dshHome, DEFAULT_BRIDGE_CONTEXT_SUBDIR)
+  }
+
+  getDshHome(): string {
+    return this.dshHome
+  }
+
+  getDefaultContextDir(): string {
+    return this.defaultContextDir
+  }
+
+  getConfig(): BridgeConfigV1 {
+    return this.config
+  }
+
+  async load(targetCtx: Context = this.ctx): Promise<BridgeConfigV1> {
+    if (this.table) return this.config
+    if (!this.openPromise) {
+      const storage = getOptionalService<Context['storageDomain']>(targetCtx, 'storageDomain')
+        ?? getOptionalService<Context['storageDomain']>(this.ctx, 'storageDomain')
+      if (storage && typeof storage.open === 'function') {
+        this.openPromise = (async () => {
+          const opened = await storage.open(BRIDGE_CONFIG_DOMAIN)
+          this.domain = opened
+          this.table = opened.table('config')
+          const stored = this.table.get(CONFIG_RECORD_KEY)
+          if (stored !== undefined) {
+            this.config = normalizeConfig(stored)
+          }
+        })().catch((err) => {
+          this.openPromise = undefined
+          this.ctx.logger?.warn(`dsh-agy-acp/bridge: storageDomain open failed: ${String(err)}`)
+        })
+      }
+    }
+    if (this.openPromise) await this.openPromise
+    return this.config
+  }
+
+  async update(patch: UpdateBridgeConfigRequest): Promise<BridgeConfigV1> {
+    await this.load()
+    const prev = this.config
+    const next: BridgeConfigV1 = normalizeConfig({
+      version: 1,
+      tools: {
+        cordisDefaultEnabled: patch.tools?.cordisDefaultEnabled ?? prev.tools.cordisDefaultEnabled,
+        selectedPresetId: patch.tools?.selectedPresetId !== undefined
+          ? patch.tools.selectedPresetId
+          : prev.tools.selectedPresetId,
+        presetTools: patch.tools?.presetTools !== undefined
+          ? { ...prev.tools.presetTools, ...patch.tools.presetTools }
+          : prev.tools.presetTools,
+        thirdPartyTools: patch.tools?.thirdPartyTools !== undefined
+          ? { ...prev.tools.thirdPartyTools, ...patch.tools.thirdPartyTools }
+          : prev.tools.thirdPartyTools,
+      },
+      context: {
+        items: patch.context?.items !== undefined ? patch.context.items : prev.context.items,
+      },
+    })
+
+    if (this.table) {
+      await this.table.put(CONFIG_RECORD_KEY, next)
+    }
+    this.config = next
+    return next
+  }
+
+  async close(): Promise<void> {
+    const dom = this.domain
+    this.domain = undefined
+    this.table = undefined
+    this.openPromise = undefined
+    if (dom) {
+      try { await dom.close() } catch { /* ignore close error */ }
+    }
+  }
+}

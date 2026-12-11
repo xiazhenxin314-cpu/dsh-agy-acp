@@ -40,9 +40,7 @@ export const status = {
     loginError: null,
   },
   submodules: {
-    memoryPluginEnabled: true,
-    cordisPluginEnabled: true,
-    presentPluginEnabled: true,
+    bridgePluginEnabled: true,
   },
 }
 

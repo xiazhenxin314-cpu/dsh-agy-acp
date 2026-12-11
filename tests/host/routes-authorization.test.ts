@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { registerAgyWebRoutes } from '../../lib/host/routes/api.js'
 import { handleAgyAuthRoutes } from '../../lib/host/routes/auth-routes.js'
-import { getSessionCordisOverride } from '../../lib/host/submodules/registry.js'
+import { registerBridgeRuntime } from '../../lib/host/bridge-host.js'
 import { registerThemesActivation } from '../../lib/host/theme-state.js'
 
 type Peer = { principal?: { kind?: string } }
@@ -617,15 +617,32 @@ test('session option routes authorize before any mutation', async () => {
   assert.equal(conflict.status, 409)
   locked.unregister()
 
+  const overrides = new Map<string, boolean>()
+  const disposeBridge = registerBridgeRuntime({
+    describeTools: () => [],
+    callTool: async () => ({ content: [], isError: false }),
+    assembleContext: async () => ({ sections: [], exemptRuntimePrefixes: [], exemptCompactionMarkers: [] }),
+    getExemptRuntimePrefixes: () => [],
+    getExemptCompactionMarkers: () => [],
+    getUnwrapToolNames: () => new Set(),
+    getCordisDefaultEnabled: () => false,
+    isSessionCordisEnabled: (id) => (id ? overrides.get(id) ?? false : false),
+    setSessionCordisEnabled: (id, enabled) => { overrides.set(id, enabled) },
+    clearSession: (id) => { overrides.delete(id) },
+  })
   const open = register({ deps: { authorizeSession: async () => true, isSessionLocked: () => false } })
-  const saved = await open.invoke('POST', '/api/agy-acp/session-options', OWNER, { sessionId: 'routes-auth-unlocked', cordisEnabled: true })
-  assert.equal(saved.status, 200)
-  // The route records the override; the payload still reflects the plugin gate.
-  assert.equal(getSessionCordisOverride('routes-auth-unlocked'), true)
-  const read = await open.invoke('GET', '/api/agy-acp/session-options?sessionId=routes-auth-unlocked', OWNER)
-  assert.equal(read.status, 200)
-  assert.equal(read.json().sessionId, 'routes-auth-unlocked')
-  open.unregister()
+  try {
+    const saved = await open.invoke('POST', '/api/agy-acp/session-options', OWNER, { sessionId: 'routes-auth-unlocked', cordisEnabled: true })
+    assert.equal(saved.status, 200)
+    assert.equal(overrides.get('routes-auth-unlocked'), true)
+    const read = await open.invoke('GET', '/api/agy-acp/session-options?sessionId=routes-auth-unlocked', OWNER)
+    assert.equal(read.status, 200)
+    assert.equal(read.json().sessionId, 'routes-auth-unlocked')
+    assert.equal(read.json().cordisEnabled, true)
+  } finally {
+    open.unregister()
+    disposeBridge()
+  }
 })
 
 test('telemetry reads require an authorized session', async () => {

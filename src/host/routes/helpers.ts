@@ -28,6 +28,7 @@ import { isAgySessionId } from '../commands/skill-catalog.js'
 import type { AgyAuthManager } from '../acp/auth-manager.js'
 import type { AgyProcessPool } from '../acp/process-pool.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
+import { getActiveBridgeRuntime } from '../bridge-host.js'
 import type { AgyAcpPluginConfig } from '../config.js'
 import type { FamilyDefaultTracker } from '../gate/family-defaults.js'
 import { getOptionalService } from '../service-lookup.js'
@@ -107,9 +108,7 @@ export async function readJsonRecord(
  */
 export function readSharedConfigFields(deps: ApiRouteDeps) {
   return {
-    soulMemoryEnabled: deps.config.soulMemoryEnabled?.get?.() ?? true,
-    cordisDefaultEnabled: deps.config.cordisDefaultEnabled?.get?.() ?? false,
-    presentEnabled: deps.config.presentEnabled?.get?.() ?? true,
+    cordisDefaultEnabled: getActiveBridgeRuntime()?.getCordisDefaultEnabled() ?? false,
     forwardWorkspaceInstructions: deps.config.forwardWorkspaceInstructions?.get?.() ?? true,
     acpPermissionMode: deps.config.acpPermissionMode?.get?.() ?? 'default',
     turboAutoApprove: deps.config.turboAutoApprove?.get?.() ?? false,

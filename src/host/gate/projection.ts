@@ -3,7 +3,7 @@ import { z as zod } from 'zod'
 import { AGY_PROJECTION_KEY } from '../../shared/constants.js'
 import type { AgyRuntimeProjectionView } from '../../shared/contracts.js'
 import { familyOfProvider, type RuntimeFamily } from '../../shared/family.js'
-import { isSessionCordisEnabled } from '../submodules/registry.js'
+import { getActiveBridgeRuntime } from '../bridge-host.js'
 import { readEngineHint } from './engine-state.js'
 
 export interface AgyRuntimeProjectionState {
@@ -208,7 +208,7 @@ export function createAgyRuntimeProjectionDefinition(
           lockedModel: state.lockedModel ?? state.pendingModel,
           ...(reasoningEffort !== null ? { reasoningEffort } : {}),
           strictSingleModelLock: getStrictSingleModelLock(),
-          cordisEnabled: isSessionCordisEnabled(state.sessionId, getCordisDefault()),
+          cordisEnabled: getActiveBridgeRuntime()?.isSessionCordisEnabled(state.sessionId) ?? getCordisDefault(),
         }
       },
     },

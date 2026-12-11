@@ -1,31 +1,15 @@
-/** Truthfulness of what AGY forwards: prompt sections, captured soul/memory, and config routes. */
+/** Truthfulness of what AGY forwards via ./bridge: prompt sections, captured soul/memory, and config routes. */
 import assert from 'node:assert/strict'
-import { afterEach, describe, it } from 'node:test'
+import { describe, it } from 'node:test'
 import type { AssembledSection, PromptPresentation } from '@deepseek-ai/dsh-system-prompt'
-import { filterAntigravityTrajectorySections } from '../../lib/host/adapter/trajectory-prompt.js'
+import { assembleAcpSystemPrompt } from '../../lib/host/adapter/trajectory-prompt.js'
+import { apply as applyBridge } from '../../lib/host/bridge.js'
+import { getActiveBridgeRuntime } from '../../lib/host/bridge-host.js'
 import { FamilyDefaultTracker } from '../../lib/host/gate/family-defaults.js'
-import { apply as applyMemory } from '../../lib/host/memory.js'
-import { apply as applyPresent } from '../../lib/host/present.js'
 import { registerAgyWebRoutes } from '../../lib/host/routes/api.js'
 import { registerThemesWebRoutes } from '../../lib/host/routes/themes-api.js'
-import {
-  clearSubmoduleSessionState,
-  getCapturedPromptSections,
-  isMemoryPluginEnabled,
-} from '../../lib/host/submodules/registry.js'
 import { registerThemesActivation } from '../../lib/host/theme-state.js'
 import { createThemesWriter } from '../../lib/host/themes-config.js'
-import { McpToolCatalog } from '../../lib/host/tools/mcp-catalog.js'
-
-function createVolatile<T>(initial: T) {
-  let value = initial
-  return {
-    get: () => value,
-    set: (next: T) => {
-      value = next
-    },
-  }
-}
 
 type WaterfallListener = (
   assembly: PromptPresentation,
@@ -33,33 +17,9 @@ type WaterfallListener = (
   next: () => Promise<PromptPresentation>,
 ) => Promise<PromptPresentation>
 
-function createWaterfallHost() {
+function createWaterfallHost(tools: any[]) {
   const disposers: Array<() => void> = []
   const assembleListeners: WaterfallListener[] = []
-
-  const ctx = {
-    logger: { debug() {}, info() {}, warn() {} },
-    effect(fn: () => () => void) {
-      const dispose = fn()
-      disposers.push(dispose)
-      return dispose
-    },
-    on(event: string, listener: (...args: any[]) => any, options?: { prepend?: boolean } | boolean) {
-      if (event === 'system-prompt/assemble') {
-        const prepend = typeof options === 'boolean' ? options : Boolean(options?.prepend)
-        if (prepend) {
-          assembleListeners.unshift(listener as WaterfallListener)
-        } else {
-          assembleListeners.push(listener as WaterfallListener)
-        }
-        return () => {
-          const idx = assembleListeners.indexOf(listener as WaterfallListener)
-          if (idx >= 0) assembleListeners.splice(idx, 1)
-        }
-      }
-      return () => {}
-    },
-  }
 
   const runAssemble = async (
     assembly: PromptPresentation,
@@ -70,6 +30,35 @@ function createWaterfallHost() {
       () => Promise.resolve(assembly),
     )
     return chain()
+  }
+
+  const ctx: any = {
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    effect(fn: () => () => void) {
+      const dispose = fn()
+      disposers.push(dispose)
+      return dispose
+    },
+    on(event: string, listener: (...args: any[]) => any, options?: { prepend?: boolean } | boolean) {
+      if (event === 'system-prompt/assemble') {
+        const prepend = typeof options === 'boolean' ? options : Boolean(options?.prepend)
+        if (prepend) assembleListeners.unshift(listener as WaterfallListener)
+        else assembleListeners.push(listener as WaterfallListener)
+        return () => {
+          const idx = assembleListeners.indexOf(listener as WaterfallListener)
+          if (idx >= 0) assembleListeners.splice(idx, 1)
+        }
+      }
+      return () => {}
+    },
+    tools: {
+      getAll: () => tools,
+      get: (name: string) => tools.find((t) => t.name === name),
+    },
+    systemPrompt: {
+      assemble: async (context: Record<string, unknown>) =>
+        runAssemble({ sections: [...SAMPLE_DSH_SECTIONS], contexts: [], variables: {} }, context),
+    },
   }
 
   return {
@@ -99,73 +88,33 @@ const SAMPLE_DSH_SECTIONS: AssembledSection[] = [
   { name: 'tool:bash', order: 1000, text: 'Use bash to run shell commands.' },
   { name: 'skills:builtin', order: 3100, text: 'Built-in DSH skills catalog.' },
 ]
+
 describe('Antigravity Trajectory truthfulness', () => {
-  afterEach(() => {
-    clearSubmoduleSessionState('traj-agent-1')
-    clearSubmoduleSessionState('traj-agent-2')
-  })
+  it('strips unforwarded DSH sections, mirrors verbatim forwarded sections when ./bridge is active, and yields [] when ./bridge is disposed', async () => {
+    const tools = [
+      makeFakeTool('memory_recall', 'Recall DSH memory'),
+      makeFakeTool('present', 'Present deliverable files'),
+      makeFakeTool('run_code', 'Forbidden tool'),
+      makeFakeTool('bash', 'Unbridged bash tool'),
+    ]
+    const host = createWaterfallHost(tools)
+    applyBridge(host.ctx)
 
-  for (const order of ['filter-first', 'memory-first'] as const) {
-    it(`strips unforwarded DSH sections and mirrors verbatim forwarded sections or [] (${order})`, async () => {
-      const host = createWaterfallHost()
-      const soulMemoryEnabled = createVolatile(true)
-      const presentEnabled = createVolatile(true)
-      const config = {
-        soulMemoryEnabled,
-        cordisDefaultEnabled: createVolatile(false),
-        presentEnabled,
-      }
-      const rootTools = {
-        getAll: () => [
-          makeFakeTool('memory_recall', 'Recall DSH memory'),
-          makeFakeTool('present', 'Present deliverable files'),
-          makeFakeTool('run_code', 'Forbidden tool'),
-          makeFakeTool('bash', 'Unbridged bash tool'),
-        ],
-      }
-      Object.assign(host.ctx, { tools: rootTools })
+    const agent: any = {
+      id: 'traj-agent-1',
+      session: { id: 'traj-agent-1', header: { cwd: '/tmp' } },
+      model: { current: () => ({ provider: 'agy-acp', model: 'gemini-4-hydrogen-high' }) },
+      ctx: { tools: host.ctx.tools },
+    }
 
-      const catalog = new McpToolCatalog(host.ctx as any, config as any)
-      if (order === 'filter-first') {
-        applyMemory(host.ctx as any)
-        applyPresent(host.ctx as any)
-      } else {
-        applyPresent(host.ctx as any)
-        applyMemory(host.ctx as any)
-      }
-
-      const agent = {
-        id: 'traj-agent-1',
-        model: { current: () => ({ provider: 'agy-acp', model: 'gemini-4-hydrogen-high' }) },
-        ctx: { tools: rootTools },
-      }
-
-      // No AGY system-prompt waterfall filter is installed any more: a standalone ACP
-      // turn assembles its own prompt, so the filter is applied to the assembly here.
-      const assemble = async (): Promise<{ sections: AssembledSection[] }> => {
-        const raw = await host.runAssemble(
-          { sections: [...SAMPLE_DSH_SECTIONS], contexts: [], variables: {} },
-          { agent, session: { id: 'traj-agent-1' }, modelSelection: { provider: 'agy-acp', model: 'gemini-4-hydrogen-high' } },
-        )
-        const tools = catalog.describeForAgent(agent as any, 'traj-agent-1')
-        return {
-          sections: filterAntigravityTrajectorySections(
-            raw.sections as AssembledSection[],
-            tools,
-            isMemoryPluginEnabled() && soulMemoryEnabled.get(),
-            catalog.getImageGenGuidance('traj-agent-1', tools),
-          ),
-        }
-      }
-      const agyResult = await assemble()
-
-      // Raw SOUL/MEMORY are still captured by ./memory regardless of listener order.
-      const captured = getCapturedPromptSections('traj-agent-1')
-      assert.equal(captured?.soul, 'Workspace SOUL identity.')
-      assert.equal(captured?.memory, 'Workspace MEMORY entries.')
+    try {
+      const agyResult = await assembleAcpSystemPrompt(host.ctx, agent)
 
       // DSH identity, bash tool prompt, and skills are stripped; only verbatim forwarded sections remain.
-      assert.deepEqual(agyResult.sections.map((s) => s.name), ['dsh:soul', 'dsh:memory', 'dsh:mcp-tools'])
+      assert.deepEqual(
+        agyResult.sections.map((s) => s.name),
+        ['dsh:soul', 'dsh:memory', 'dsh:mcp-tools', 'dsh:present-guidance'],
+      )
       const joinedAgyText = agyResult.sections.map((s) => s.text).join('\n')
       assert.equal(joinedAgyText.includes('You are an AI Agent powered by DeepSeek harness.'), false)
       assert.equal(joinedAgyText.includes('Use bash to run shell commands.'), false)
@@ -177,20 +126,9 @@ describe('Antigravity Trajectory truthfulness', () => {
       assert.match(agyResult.sections[2]!.text, /mcp_dsh_memory_recall/)
       assert.match(agyResult.sections[2]!.text, /mcp_dsh_present/)
       assert.equal(agyResult.sections[2]!.text.includes('run_code'), false)
+      assert.equal(agyResult.append, agyResult.sections.map((s) => s.text).join('\n\n'))
 
-      // When soulMemoryEnabled is false, dsh:soul & dsh:memory are omitted too.
-      soulMemoryEnabled.set(false)
-      const noMemResult = await assemble()
-      assert.deepEqual(noMemResult.sections.map((s) => s.name), ['dsh:mcp-tools'])
-      assert.equal(noMemResult.sections[0]!.text.includes('mcp_dsh_memory_recall'), false)
-      assert.match(noMemResult.sections[0]!.text, /mcp_dsh_present/)
-
-      // When nothing is forwarded (no soul/memory, no MCP tools), Trajectory renders [].
-      presentEnabled.set(false)
-      const emptyResult = await assemble()
-      assert.deepEqual(emptyResult.sections, [])
-
-      // DSH provider passes sections through completely untouched.
+      // DSH provider passes raw sections through untouched.
       const dshResult = await host.runAssemble(
         { sections: [...SAMPLE_DSH_SECTIONS], contexts: [], variables: {} },
         {
@@ -200,21 +138,22 @@ describe('Antigravity Trajectory truthfulness', () => {
         },
       )
       assert.deepEqual(dshResult.sections.map((s) => s.name), SAMPLE_DSH_SECTIONS.map((s) => s.name))
-
+    } finally {
       host.disposeAll()
-    })
-  }
+    }
+
+    // Once ./bridge is disposed, Core forwards zero sections.
+    assert.equal(getActiveBridgeRuntime(), null)
+    const emptyResult = await assembleAcpSystemPrompt(host.ctx, agent)
+    assert.deepEqual(emptyResult.sections, [])
+    assert.equal(emptyResult.append, '')
+  })
+
   it('persists and validates staticVisualMode, heroTitle, and heroBadge per DSH_HOME config', async () => {
-    // The theme engine owns these settings: its own row persists them, a disabled
-    // engine refuses the write, and a pre-split profile's main-row values are read
-    // back instead of being overwritten.
     const mainStore: Record<string, any> = {
-      soulMemoryEnabled: true,
-      cordisDefaultEnabled: false,
-      presentEnabled: true,
       hideHeroPresetInAgy: true,
       filterSidebarByEngine: true,
-      accountRemark: '',
+      forwardWorkspaceInstructions: false,
     }
     const themesStore: Record<string, any> = {
       staticVisualMode: false,
@@ -279,7 +218,6 @@ describe('Antigravity Trajectory truthfulness', () => {
       defaultsTracker: new FamilyDefaultTracker(),
     })
 
-    // Every plugin route admits only the local owner peer.
     const OWNER = { principal: { kind: 'owner' } }
     const invoke = async (method: string, url: string, body?: unknown, peer: any = OWNER) => {
       const chunks = body !== undefined ? [Buffer.from(JSON.stringify(body), 'utf8')] : []
@@ -297,7 +235,6 @@ describe('Antigravity Trajectory truthfulness', () => {
       return { status: statusCode, json: JSON.parse(raw) }
     }
 
-    // The main status no longer carries theme settings at all.
     const mainStatus = await invoke('GET', '/api/agy-acp/status')
     assert.equal(mainStatus.status, 200)
     assert.equal('themeConfig' in mainStatus.json, false)
@@ -310,11 +247,8 @@ describe('Antigravity Trajectory truthfulness', () => {
     assert.equal(initialStatus.json.staticVisualMode, false)
     assert.equal(initialStatus.json.heroTitle, '')
     assert.equal(initialStatus.json.heroBadge, '')
-    // A pre-split profile kept its skin on the main row: it is read back, not reset.
     assert.equal(initialStatus.json.dshTheme, 'editorial-warm')
 
-    // The original acceptance entry point still writes: a pure theme payload is
-    // delegated to the theme engine, which owns validation and persistence.
     const updated = await invoke('POST', '/api/agy-acp/config', {
       staticVisualMode: true,
       heroTitle: '  Antigravity Studio  ',
@@ -325,7 +259,6 @@ describe('Antigravity Trajectory truthfulness', () => {
     assert.equal(updated.json.heroTitle, 'Antigravity Studio')
     assert.equal(updated.json.heroBadge, 'PRO')
     assert.equal(rows['agy-acp-themes']!.heroTitle, 'Antigravity Studio')
-    // The legacy row keeps its own content: the migration is read-only.
     assert.equal(rows['agy-acp']!.dshTheme, 'editorial-warm')
 
     const refreshedStatus = await invoke('GET', '/api/agy-acp-themes/status')

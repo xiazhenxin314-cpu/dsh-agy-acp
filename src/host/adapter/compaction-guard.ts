@@ -17,6 +17,7 @@
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import type { ContentBlock as DshContentBlock, RequestMessage } from '@deepseek-ai/dsh-llm'
 import { AGY_NOTICE_SOURCE } from '../../shared/agy-notices.js'
+import { getActiveBridgeRuntime } from '../bridge-host.js'
 
 /**
  * User-message sources the AGY conversation never received, so seeding history
@@ -58,21 +59,26 @@ function readMessageSourceKind(msg: RequestMessage): string | undefined {
   return typeof source?.kind === 'string' ? source.kind : undefined
 }
 
-function isPollutingParagraph(paragraph: string): boolean {
-  return POLLUTING_RUNTIME_CONTEXT_MARKERS.some((marker) => paragraph.includes(marker))
+function isPollutingParagraph(paragraph: string, exemptMarkers: readonly string[]): boolean {
+  return POLLUTING_RUNTIME_CONTEXT_MARKERS.some(
+    (marker) => !exemptMarkers.includes(marker) && paragraph.includes(marker),
+  )
 }
 
 /**
  * Strip only unbridged DSH host-internal paragraphs inside a `runtime-context`
  * text block, keeping co-located time or user post-user-prompt reminders intact.
  */
-export function sanitizeRuntimeContextText(text: string): string | null {
+export function sanitizeRuntimeContextText(
+  text: string,
+  exemptMarkers: readonly string[] = getActiveBridgeRuntime()?.getExemptCompactionMarkers() ?? [],
+): string | null {
   const trimmed = text.trim()
   if (!trimmed) return null
-  if (!isPollutingParagraph(trimmed)) return text
+  if (!isPollutingParagraph(trimmed, exemptMarkers)) return text
 
   const paragraphs = trimmed.split(/\n{2,}/)
-  const kept = paragraphs.filter((para) => !isPollutingParagraph(para))
+  const kept = paragraphs.filter((para) => !isPollutingParagraph(para, exemptMarkers))
   const nonHeaderKept = kept.filter((para) => !para.trim().startsWith(RUNTIME_CONTEXT_HEADER_PREFIX))
   if (nonHeaderKept.length === 0) return null
   return kept.join('\n\n')

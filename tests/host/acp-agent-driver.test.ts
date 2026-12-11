@@ -5,6 +5,7 @@ import { describe, it } from 'node:test'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { buildSessionHeader, Session, SessionId } from '@deepseek-ai/dsh-session'
 import { AcpAgentDriver } from '../../lib/host/driver/acp-agent-driver.js'
+import { registerBridgeRuntime } from '../../lib/host/bridge-host.js'
 import { isTurnLeftOpen } from '../../lib/host/journal/append.js'
 import { resolveLiveCwd } from '../../lib/host/driver/driver-helpers.js'
 import { inject } from '../../lib/host/index.js'
@@ -229,6 +230,18 @@ describe('Standalone AcpAgentDriver (v3) architectural and lifecycle invariants'
         releaseTenant: (key: string) => { released.push(key) },
       },
     })
+    const disposeBridge = registerBridgeRuntime({
+      describeTools: () => [{ name: 'present', description: 'p', inputSchema: {} }],
+      callTool: async () => ({ content: [], isError: false }),
+      assembleContext: async () => ({ sections: [], exemptRuntimePrefixes: [], exemptCompactionMarkers: [] }),
+      getExemptRuntimePrefixes: () => [],
+      getExemptCompactionMarkers: () => [],
+      getUnwrapToolNames: () => new Set(['present']),
+      getCordisDefaultEnabled: () => false,
+      isSessionCordisEnabled: () => false,
+      setSessionCordisEnabled: () => {},
+      clearSession: () => {},
+    })
     const { agent } = makeAgent({ id: 'driver-sess-dispose' })
     const receipt = await driver.admitMessage(
       agent,
@@ -242,10 +255,14 @@ describe('Standalone AcpAgentDriver (v3) architectural and lifecycle invariants'
     assert.equal(driver.isActive(agent), false)
     assert.deepEqual(pending.calls.cancel, ['acp-1'])
     assert.deepEqual(released, ['tenant-1'])
-    await assert.rejects(
-      driver.admitMessage(agent, createUserMessage({ content: [{ type: 'text', text: 'again' }] }), new AbortController().signal),
-      /not available for a standalone ACP turn/,
-    )
+    try {
+      await assert.rejects(
+        driver.admitMessage(agent, createUserMessage({ content: [{ type: 'text', text: 'again' }] }), new AbortController().signal),
+        /not available for a standalone ACP turn/,
+      )
+    } finally {
+      disposeBridge()
+    }
   })
 
   it('zeroes the watermark when a cancelled turn opened a fresh ACP session', async () => {

@@ -298,7 +298,7 @@ export class AcpAgentDriver {
     }
     const forwardWorkspaceInstructions = this.deps.config.forwardWorkspaceInstructions?.get?.() ?? true
     const promptAssembly = await assembleAcpSystemPrompt(
-      this.deps.ctx, agent, signal, this.deps.mcpCatalog, this.deps.config,
+      this.deps.ctx, agent, signal,
     )
     const turnPreamble = buildAcpTurnPreamble({
       session: agent.session, turn: turnNumber, cwd, userMessage: prepared.message, promptAssembly, forwardWorkspaceInstructions,

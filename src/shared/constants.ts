@@ -3,17 +3,11 @@
 export const PLUGIN_ID = '@xiaoxia/dsh-agy-acp'
 export const THEMES_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/themes'
 export const PROVIDER_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/provider'
-export const MEMORY_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/memory'
-export const CORDIS_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/cordis'
-export const PRESENT_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/present'
-export const IMAGE_GEN_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/image-gen'
+export const BRIDGE_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/bridge'
 export const TELEMETRY_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/telemetry'
 export const SWARM_PLUGIN_ID = '@xiaoxia/dsh-agy-acp/swarm'
 
-export const MEMORY_SUBMODULE_NAME = 'agy-acp-memory'
-export const CORDIS_SUBMODULE_NAME = 'agy-acp-cordis'
-export const PRESENT_SUBMODULE_NAME = 'agy-acp-present'
-export const IMAGE_GEN_SUBMODULE_NAME = 'agy-acp-image-gen'
+export const BRIDGE_SUBMODULE_NAME = 'agy-acp-bridge'
 export const TELEMETRY_SUBMODULE_NAME = 'agy-acp-telemetry'
 export const SWARM_SUBMODULE_NAME = 'agy-acp-swarm'
 
@@ -76,34 +70,12 @@ export function isBridgedModelId(modelId: string | undefined | null): boolean {
   return parseBridgedModelId(modelId) !== null
 }
 
-export const MEMORY_MCP_TOOL_NAMES = [
-  'memory_recall',
-  'memory_write_root',
-  'memory_write_logfile',
-  'memory_correct',
-  'memory_creator',
-] as const
-
+/** Built-in DSH Cordis developer suite tools (explicitly excluding `run_code`). */
 export const CORDIS_MCP_TOOL_NAMES = [
   'cordis_inspect',
   'plugin_manager',
   'plugin_market',
 ] as const
-
-export const PRESENT_MCP_TOOL_NAMES = [
-  'present',
-] as const
-
-export const IMAGE_GEN_TOOL_NAMES = [
-  'generate_image',
-  'generate_images',
-  'edit_image',
-  'find_inspiration',
-  'canvas_state',
-  'view_canvas',
-] as const
-
-export type ImageGenToolName = (typeof IMAGE_GEN_TOOL_NAMES)[number]
 
 export const ACP_SESSION_MODES = ['default', 'accept-edits', 'plan'] as const
 

@@ -187,7 +187,7 @@ test('Figure 1 Hero Cordis toggle hides in DSH or disabled-cordis, renders & tog
   assert.equal(btn?.props.title, 'cordis.lockedTooltip')
 
   // 6. When cordis submodule disabled in Plugins, toggle disappears completely.
-  const disabledFixture = createFixture(services, { ...status, submodules: { ...status.submodules, cordisPluginEnabled: false } })
+  const disabledFixture = createFixture(services, { ...status, submodules: { ...status.submodules, bridgePluginEnabled: false } })
   t.after(disabledFixture.stop)
   load(disabledFixture.globals).apply(disabledFixture.context)
   await drain()
@@ -274,14 +274,12 @@ test('Figure 2 Settings tab renders 3 clean cards, 2-step logout, OAuth drawer, 
   await drain()
   assert.equal(fixture.rootAttributes.get('data-agy-hide-preset'), 'false')
 
-  // Account remark row is removed; toggle Soul & Memory -> posts to /api/agy-acp/config.
+  // Account remark row is removed; unified bridge submodule row & Tools & Context tab are present.
   assert.equal(findElement(tree, el => el.type === 'input' && el.props.id === 'agy-acp-remark-input'), undefined)
-  const memorySwitch = findAllElements(tree, el => el.type === 'input' && el.props.role === 'switch')
-    .find(el => el.props['aria-label'] === 'settings.modules.memoryTitle')
-  assert.ok(memorySwitch)
-  if (typeof memorySwitch.props.onChange === 'function') memorySwitch.props.onChange({ currentTarget: { checked: false } })
-  await drain()
-  assert.equal(liveStatus.soulMemoryEnabled, false)
+  assert.ok(findElement(tree, el => el.props.children === 'settings.modules.bridgeTitle'))
+  const bridgeTab = findAllElements(tree, el => el.type === 'button' && el.props.role === 'tab')
+    .find(el => el.props.id === 'agy-acp-tab-tools-context')
+  assert.ok(bridgeTab)
   assert.ok(findElement(tree, el => el.props.children === 'settings.runtime.strictLockOff'))
   assert.ok(findElement(tree, el => el.props['data-agy-strict-lock'] === '' && el.props['data-readonly'] === 'true'))
 

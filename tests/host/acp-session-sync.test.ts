@@ -24,8 +24,7 @@ import {
 } from '../../lib/host/driver/driver-helpers.js'
 import { assembleAcpSystemPrompt, filterAntigravityRuntimeContexts } from '../../lib/host/adapter/trajectory-prompt.js'
 import { sanitizeRuntimeContextText } from '../../lib/host/adapter/compaction-guard.js'
-import { buildForwardedSystemPromptParts, formatForwardedSystemPromptAppend } from '../../lib/host/adapter/prompt-parts.js'
-import { registerSubmoduleActivation } from '../../lib/host/submodules/registry.js'
+import { apply as applyBridge } from '../../lib/host/bridge.js'
 
 /** One durable mapping record with optional overrides. */
 function record(over = {}) {
@@ -576,7 +575,8 @@ describe('assembleAcpSystemPrompt', () => {
     ctx.plugin(SessionProjections)
     ctx.plugin(SystemPrompt)
     await new Promise((resolve) => setTimeout(resolve, 50))
-    const activation = registerSubmoduleActivation('memory')
+    const bridgeScope = ctx.plugin({ name: 'test-bridge', apply: applyBridge })
+    await new Promise((resolve) => setTimeout(resolve, 50))
     const observed = []
     const disposeListener = ctx.on('system-prompt/assemble', async (assembly, context, next) => {
       observed.push(context?.agent?.id)
@@ -588,25 +588,14 @@ describe('assembleAcpSystemPrompt', () => {
     ctx.systemPrompt.context({ name: 'working-directory:current', order: 30, text: () => 'Current working directory: /work', required: true })
 
     const session = { id: 'agent-7', header: { cwd: '/work' }, inheritedEventCount: 0, snapshotEvents: () => [] }
-    const catalog = { describeForAgent: () => [], getImageGenGuidance: () => null }
-    const assembled = await assembleAcpSystemPrompt(
-      ctx,
-      { id: 'agent-7', session },
-      undefined,
-      catalog,
-      { soulMemoryEnabled: { get: () => true } },
-    )
+    const assembled = await assembleAcpSystemPrompt(ctx, { id: 'agent-7', session })
 
     assert.deepEqual(assembled.sectionNames, ['dsh:soul', 'dsh:memory'])
     assert.match(assembled.append, /<dsh_soul>\nSOUL BODY\n<\/dsh_soul>/)
     assert.match(assembled.append, /<dsh_memory>\nMEMORY BODY\n<\/dsh_memory>/)
-    assert.equal(
-      assembled.append,
-      formatForwardedSystemPromptAppend(buildForwardedSystemPromptParts({ soul: 'SOUL BODY', memory: 'MEMORY BODY' })),
-    )
     assert.deepEqual(assembled.forwardedContexts, ['working-directory:current'])
     assert.deepEqual(observed, ['agent-7'])
     disposeListener()
-    activation()
+    bridgeScope.dispose()
   })
 })

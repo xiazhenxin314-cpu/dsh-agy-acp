@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP tools & context bridge",
+    "description": "Unified bridge for DSH Cordis suite, non-PTC preset tools, third-party plugin adapters (memory / image-gen / present), and per-$DSH_HOME ordered context injection."
+  }
+}

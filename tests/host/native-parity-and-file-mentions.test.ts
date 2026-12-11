@@ -6,6 +6,7 @@ import {
   resolveAgyToolIdentity,
   unwrapMcpToolName,
 } from '../../lib/host/journal/tool-identity.js'
+import { registerBridgeRuntime } from '../../lib/host/bridge-host.js'
 import { buildPresentationMeta, createToolState } from '../../lib/host/acp/tool-mapper.js'
 import {
   createAgyFileMentionsResolver,
@@ -14,13 +15,29 @@ import {
 
 describe('Native tool display parity & transparent MCP unwrapping', () => {
   it('unwraps MCP-namespaced DSH tools by name alone and never from display text', () => {
-    assert.equal(unwrapMcpToolName('mcp_dsh_present'), 'present')
-    assert.equal(unwrapMcpToolName('mcp__dsh__memory_recall'), 'memory_recall')
-    assert.equal(unwrapMcpToolName('dsh::cordis_inspect'), 'cordis_inspect')
-    // `title` is peer-authored display text: a title that reads like a tool name must not rename the call.
-    assert.equal(unwrapMcpToolName(undefined, 'Call mcp_dsh_generate_image'), undefined)
-    assert.equal(unwrapMcpToolName('acp_other', 'generate_image'), undefined)
-    assert.equal(unwrapMcpToolName('mcp_dsh_unknown_tool'), undefined)
+    const dispose = registerBridgeRuntime({
+      describeTools: () => [],
+      callTool: async () => ({ content: [], isError: false }),
+      assembleContext: async () => ({ sections: [], exemptRuntimePrefixes: [], exemptCompactionMarkers: [] }),
+      getExemptRuntimePrefixes: () => [],
+      getExemptCompactionMarkers: () => [],
+      getUnwrapToolNames: () => new Set(['present', 'cordis_inspect', 'memory_recall', 'generate_image']),
+      getCordisDefaultEnabled: () => false,
+      isSessionCordisEnabled: () => false,
+      setSessionCordisEnabled: () => {},
+      clearSession: () => {},
+    })
+    try {
+      assert.equal(unwrapMcpToolName('mcp_dsh_present'), 'present')
+      assert.equal(unwrapMcpToolName('mcp__dsh__memory_recall'), 'memory_recall')
+      assert.equal(unwrapMcpToolName('dsh::cordis_inspect'), 'cordis_inspect')
+      // `title` is peer-authored display text: a title that reads like a tool name must not rename the call.
+      assert.equal(unwrapMcpToolName(undefined, 'Call mcp_dsh_generate_image'), undefined)
+      assert.equal(unwrapMcpToolName('acp_other', 'generate_image'), undefined)
+      assert.equal(unwrapMcpToolName('mcp_dsh_unknown_tool'), undefined)
+    } finally {
+      dispose()
+    }
   })
 
   it('maps the measured write/edit/command calls to native names, args, and meta', () => {

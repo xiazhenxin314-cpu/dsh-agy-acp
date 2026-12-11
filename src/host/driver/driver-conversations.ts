@@ -3,6 +3,7 @@ import type { McpServer, PromptResponse } from '@agentclientprotocol/sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { parseBridgedModelId } from '../../shared/constants.js'
 import type { AcpAgentLink } from '../acp/agent-link.js'
+import { getActiveBridgeRuntime } from '../bridge-host.js'
 import { getActiveProviderRuntime } from '../provider-state.js'
 import { commitSyncWatermark, openOrReuseAcpSession, syncAcpSessionOptions, unsettledWatermark, type LiveAcpSessionEntry } from './driver-helpers.js'
 
@@ -11,14 +12,12 @@ import type { AgyProcessPool } from '../acp/process-pool.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
 import type { AgyAcpPluginConfig } from '../config.js'
 import type { McpBridge } from '../mcp/mcp-bridge.js'
-import type { McpToolCatalog } from '../tools/mcp-catalog.js'
 
 export interface ConversationDeps {
   readonly ctx: Context
   readonly pool: AgyProcessPool
   readonly sessionStore: AcpSessionStore
   readonly mcpBridge: McpBridge
-  readonly mcpCatalog: McpToolCatalog
   readonly config: AgyAcpPluginConfig
 }
 
@@ -99,7 +98,6 @@ export class DriverConversations {
       try {
         saved = await commitSyncWatermark(sessionStore, id, saved, initialCount, binding)
       } catch (error) {
-        // Do not prompt a conversation we cannot durably track. Close only a new session.
         if (opened.isFreshAcpSession) await link.closeSession?.(acpSessionId).catch(() => {})
         throw error
       }
@@ -130,12 +128,14 @@ export class DriverConversations {
   }
 
   private async prepareMcp(agent: Agent): Promise<{ mcpServers?: McpServer[]; tenantKey?: string }> {
-    const { mcpBridge, mcpCatalog } = this.deps
-    if (mcpCatalog.describeForAgent(agent, agent.id).length === 0) return {}
+    const bridge = getActiveBridgeRuntime()
+    if (!bridge) return {}
+    if (bridge.describeTools(agent, agent.id).length === 0) return {}
+    const { mcpBridge } = this.deps
     await mcpBridge.start()
     const reg = mcpBridge.registerTenant({
-      listTools: () => mcpCatalog.describeForAgent(agent, agent.id),
-      callTool: (name, args, signal) => mcpCatalog.callTool(agent.id, agent, name, args, signal),
+      listTools: () => [...bridge.describeTools(agent, agent.id)],
+      callTool: (name, args, signal) => bridge.callTool(agent.id, agent, name, args, signal),
     })
     return { tenantKey: reg.tenantKey, mcpServers: [{ type: 'http', name: 'dsh', url: reg.url, headers: [...reg.headers] }] }
   }

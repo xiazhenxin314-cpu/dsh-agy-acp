@@ -11,8 +11,8 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { buildSessionHeader, KNOWN_SESSION_EVENT_TYPES, Session, SessionId, validateSessionLog } from '@deepseek-ai/dsh-session'
 import { AcpAgentDriver } from '../../lib/host/driver/acp-agent-driver.js'
 import { buildAcpSystemMessage } from '../../lib/host/driver/driver-prompt-recording.js'
-import { apply as applyMemory } from '../../lib/host/memory.js'
-import { clearSubmoduleSessionState } from '../../lib/host/submodules/registry.js'
+import { apply as applyBridge } from '../../lib/host/bridge.js'
+import { getActiveBridgeRuntime } from '../../lib/host/bridge-host.js'
 import { artifactOf, loadPinnedFormatValidators } from '../helpers/pinned-dsh.ts'
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
@@ -37,6 +37,11 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
         logger: { debug() {}, info() {}, warn() {}, error() {} },
         effect: (fn: () => () => void) => { const d = fn(); disposers.push(d); return d },
         on: () => () => {},
+        tools: {
+          getAll: () => [
+            { name: 'present', description: 'Present deliverable files', parameters: { type: 'object', properties: { paths: { type: 'array' } }, required: ['paths'] } },
+          ],
+        },
         agents: {
           turnBoundaryOf: (s: Session) => {
             let lastTurn = 0
@@ -63,7 +68,7 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
           }),
         },
       }
-      applyMemory(ctx)
+      applyBridge(ctx)
 
       const capturedNewSessions: Array<{ cwd: string; systemPromptAppend?: string }> = []
       const capturedPrompts: Array<Array<{ type: string; text?: string }>> = []
@@ -154,7 +159,7 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
         const sysMsg = (sysEvents[0]!.data as { message: any }).message
         assert.deepEqual(
           sysMsg.source.sections.map((s: any) => s.name),
-          ['dsh:soul', 'dsh:memory', 'dsh:mcp-tools'],
+          ['dsh:soul', 'dsh:memory', 'dsh:mcp-tools', 'dsh:present-guidance'],
         )
         // System message must be recorded BEFORE user/message (node 0 on surface)
         assert.equal(session.surface.nodes[0], sysEvents[0]!.seq)
@@ -239,6 +244,7 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
           [
             { name: 'dsh:soul', state: 'active' },
             { name: 'dsh:mcp-tools', state: 'retired' },
+            { name: 'dsh:present-guidance', state: 'retired' },
           ],
         )
       } finally {
@@ -246,7 +252,7 @@ describe('v3 AcpAgentDriver system/message and <system-reminder> recording & for
       }
     } finally {
       for (const d of disposers.reverse()) d()
-      clearSubmoduleSessionState(String(sessId))
+      getActiveBridgeRuntime()?.clearSession(String(sessId))
       rmSync(workDir, { recursive: true, force: true })
     }
   })

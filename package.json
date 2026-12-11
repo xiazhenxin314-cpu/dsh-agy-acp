@@ -20,21 +20,9 @@
       "types": "./lib/host/provider.d.ts",
       "default": "./lib/host/provider.js"
     },
-    "./memory": {
-      "types": "./lib/host/memory.d.ts",
-      "default": "./lib/host/memory.js"
-    },
-    "./cordis": {
-      "types": "./lib/host/cordis.d.ts",
-      "default": "./lib/host/cordis.js"
-    },
-    "./present": {
-      "types": "./lib/host/present.d.ts",
-      "default": "./lib/host/present.js"
-    },
-    "./image-gen": {
-      "types": "./lib/host/image-gen.d.ts",
-      "default": "./lib/host/image-gen.js"
+    "./bridge": {
+      "types": "./lib/host/bridge.d.ts",
+      "default": "./lib/host/bridge.js"
     },
     "./telemetry": {
       "types": "./lib/host/telemetry.d.ts",
@@ -51,14 +39,8 @@
     "./themes/icon": "./assets/themes-icon.svg",
     "./provider/locale/*.json": "./locale/provider/*.json",
     "./provider/icon": "./assets/provider-icon.svg",
-    "./memory/locale/*.json": "./locale/memory/*.json",
-    "./memory/icon": "./assets/memory-icon.svg",
-    "./cordis/locale/*.json": "./locale/cordis/*.json",
-    "./cordis/icon": "./assets/cordis-icon.svg",
-    "./present/locale/*.json": "./locale/present/*.json",
-    "./present/icon": "./assets/present-icon.svg",
-    "./image-gen/locale/*.json": "./locale/image-gen/*.json",
-    "./image-gen/icon": "./assets/image-gen-icon.svg",
+    "./bridge/locale/*.json": "./locale/bridge/*.json",
+    "./bridge/icon": "./assets/bridge-icon.svg",
     "./telemetry/locale/*.json": "./locale/telemetry/*.json",
     "./telemetry/icon": "./assets/telemetry-icon.svg",
     "./swarm/locale/*.json": "./locale/swarm/*.json",
@@ -74,10 +56,7 @@
     "icon.svg",
     "assets/themes-icon.svg",
     "assets/provider-icon.svg",
-    "assets/memory-icon.svg",
-    "assets/cordis-icon.svg",
-    "assets/present-icon.svg",
-    "assets/image-gen-icon.svg",
+    "assets/bridge-icon.svg",
     "assets/telemetry-icon.svg",
     "assets/swarm-icon.svg",
     "README.md",

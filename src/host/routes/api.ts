@@ -27,11 +27,8 @@ import type {
   UpdateSessionOptionsRequest,
 } from '../../shared/contracts.js'
 import { getOptionalService } from '../service-lookup.js'
-import {
-  getSubmodulesStatus,
-  isSessionCordisEnabled,
-  setSessionCordisEnabled,
-} from '../submodules/registry.js'
+import { getActiveBridgeRuntime } from '../bridge-host.js'
+import { getSubmodulesStatus } from '../submodules/registry.js'
 import { readSessionAgyTelemetry } from '../telemetry/projection.js'
 import { hasThemesConfigKey, isThemesOnlyPayload } from '../themes-config.js'
 import { isThemesPluginEnabled, writeThemesConfig } from '../theme-state.js'
@@ -66,7 +63,6 @@ export type WebRouteDeps = ApiRouteDeps & {
 /** Longest accepted artifact path inside one conversation directory. */
 const MAX_ARTIFACT_FILE_LEN = 512
 const BOOLEAN_FIELDS = [
-  'soulMemoryEnabled', 'cordisDefaultEnabled', 'presentEnabled',
   'forwardWorkspaceInstructions', 'turboAutoApprove', 'hideHeroPresetInAgy',
   'filterSidebarByEngine',
 ] as const
@@ -410,8 +406,8 @@ async function dispatchGet(
     const sessionId = readSessionId(url.searchParams.get('sessionId'))
     if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' })
     if (!(await requireSessionAccess(res, deps, sessionId))) return
-    const defaultEnabled = deps.config.cordisDefaultEnabled?.get?.() ?? false
-    const body: SessionOptionsResponse = { sessionId, cordisEnabled: isSessionCordisEnabled(sessionId, defaultEnabled) }
+    const bridge = getActiveBridgeRuntime()
+    const body: SessionOptionsResponse = { sessionId, cordisEnabled: bridge?.isSessionCordisEnabled(sessionId) ?? false }
     return sendJson(res, 200, body)
   }
   if (await handleAgyAuthRoutes(req, res, pathname, url, deps, peer)) return
@@ -448,9 +444,9 @@ async function dispatchRequest(
     if (deps.isSessionLocked?.(sessionId)) {
       return sendJson(res, 409, { error: 'Session is locked after Turn 1; Cordis option cannot be changed.' })
     }
-    setSessionCordisEnabled(sessionId, payload.cordisEnabled)
-    const defaultEnabled = deps.config.cordisDefaultEnabled?.get?.() ?? false
-    return sendJson(res, 200, { sessionId, cordisEnabled: isSessionCordisEnabled(sessionId, defaultEnabled) })
+    const bridge = getActiveBridgeRuntime()
+    bridge?.setSessionCordisEnabled(sessionId, payload.cordisEnabled)
+    return sendJson(res, 200, { sessionId, cordisEnabled: bridge?.isSessionCordisEnabled(sessionId) ?? false })
   }
   if (await handleAgyAuthRoutes(req, res, pathname, url, deps, peer)) return
   sendJson(res, 404, { error: 'Not found' })

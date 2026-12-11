@@ -8,17 +8,8 @@
     - id: agy-acp-provider
       name: '@xiaoxia/dsh-agy-acp/provider'
       config: {}
-    - id: agy-acp-memory
-      name: '@xiaoxia/dsh-agy-acp/memory'
-      config: {}
-    - id: agy-acp-cordis
-      name: '@xiaoxia/dsh-agy-acp/cordis'
-      config: {}
-    - id: agy-acp-present
-      name: '@xiaoxia/dsh-agy-acp/present'
-      config: {}
-    - id: agy-acp-image-gen
-      name: '@xiaoxia/dsh-agy-acp/image-gen'
+    - id: agy-acp-bridge
+      name: '@xiaoxia/dsh-agy-acp/bridge'
       config: {}
     - id: agy-acp-telemetry
       name: '@xiaoxia/dsh-agy-acp/telemetry'

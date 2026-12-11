@@ -38,12 +38,11 @@ import { McpBridge } from './mcp/mcp-bridge.js'
 import { registerAgyBinResolver } from './provider-state.js'
 import { registerAgyWebRoutes } from './routes/api.js'
 import { getOptionalService } from './service-lookup.js'
-import { clearSubmoduleSessionState } from './submodules/registry.js'
+import { getActiveBridgeRuntime } from './bridge-host.js'
 import {
   clearLiveAgyTelemetry,
   createAgyTelemetryProjectionDefinition,
 } from './telemetry/projection.js'
-import { McpToolCatalog } from './tools/mcp-catalog.js'
 import { AgyBrainReader } from './workbench/brain-reader.js'
 import { SubagentMirrorManager } from './workbench/subagent-mirror.js'
 
@@ -121,7 +120,6 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
   const mcpBridge = new McpBridge({
     log: (msg) => ctx.logger.debug(msg),
   })
-  const mcpCatalog = new McpToolCatalog(ctx, config)
 
   const pool = new AgyProcessPool(ctx, () => config.agyBin, () => {})
   ctx.effect(() => registerAgyBinResolver(() => config.agyBin), 'dsh-agy-acp: shared agyBin resolver')
@@ -196,7 +194,6 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
     pool,
     sessionStore,
     mcpBridge,
-    mcpCatalog,
     config,
     brainReader,
     defaultsTracker,
@@ -429,14 +426,14 @@ export async function apply(ctx: Context, config: AgyAcpPluginConfig): Promise<v
   ctx.on('agent/disposed', ({ agent }) => {
     driver.releaseSession(agent)
     void subagentMirror.releaseParent(agent.id)
-    clearSubmoduleSessionState(agent.id)
+    getActiveBridgeRuntime()?.clearSession(agent.id)
     clearLiveAgyTelemetry(agent.id)
     brainReader.clearSession(agent.id)
   })
 
   const projectionDef = createAgyRuntimeProjectionDefinition(
     () => config.strictSingleModelLock,
-    () => config.cordisDefaultEnabled?.get?.() ?? false,
+    () => getActiveBridgeRuntime()?.getCordisDefaultEnabled() ?? false,
     (sessionId) => {
       observedAgySessions.add(sessionId)
     },

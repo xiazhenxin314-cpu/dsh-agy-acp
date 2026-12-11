@@ -28,7 +28,7 @@ export function HeroCordisToggle({ sessionId, runtime, model, engine, t }: HeroC
   const family = (effectiveRuntime?.family || hasExplicitModel)
     ? projectedFamily(effectiveRuntime, model)
     : (sessionId && snap.sessionId === sessionId ? snap.family : projectedFamily(effectiveRuntime, model))
-  const cordisAllowed = snap.status?.submodules?.cordisPluginEnabled !== false
+  const cordisAllowed = snap.status?.submodules?.bridgePluginEnabled !== false
   const visible = family === 'agy-acp' && cordisAllowed
 
   useEffect(() => {

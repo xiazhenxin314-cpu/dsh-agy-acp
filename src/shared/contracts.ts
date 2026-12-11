@@ -5,7 +5,7 @@ import type { RuntimeFamily } from './family.js'
  * Runtime wiring contracts: session engine projection, auth/quota status, model
  * catalog, engine/config patching, themes, and slash commands.
  *
- * Telemetry and workbench payloads are imported from their own leaf files.
+ * Bridge, telemetry, and workbench payloads are imported from their own leaf files.
  *
  * @module shared/contracts
  */
@@ -48,10 +48,7 @@ export interface AgyAuthStatus {
 }
 
 export interface AgySubmodulesStatus {
-  readonly memoryPluginEnabled: boolean
-  readonly cordisPluginEnabled: boolean
-  readonly presentPluginEnabled: boolean
-  readonly imageGenPluginEnabled: boolean
+  readonly bridgePluginEnabled: boolean
   readonly telemetryPluginEnabled: boolean
   readonly swarmPluginEnabled: boolean
 }
@@ -66,9 +63,8 @@ export interface AgyStatusResponse {
   readonly defaultAgySelection: ModelRouteRef | null
   readonly availableAgyModels: readonly AgyAdvertisedModel[]
   readonly strictSingleModelLock: boolean
-  readonly soulMemoryEnabled: boolean
+  /** Mirrors `./bridge` Cordis default toggle so Hero renders synchronously. */
   readonly cordisDefaultEnabled: boolean
-  readonly presentEnabled: boolean
   readonly forwardWorkspaceInstructions: boolean
   readonly acpPermissionMode?: AcpSessionMode
   readonly turboAutoApprove?: boolean
@@ -191,11 +187,8 @@ export interface UpdateAgyThemesConfigRequest {
   readonly heroBadge?: string
 }
 
-/** Config of the main entry; theme and Hero copy settings live in {@link AgyThemesConfigSnapshot}. */
+/** Config of the main entry; bridge settings live in `@xiaoxia/dsh-agy-acp/bridge`. */
 export interface AgyConfigSnapshot {
-  readonly soulMemoryEnabled: boolean
-  readonly cordisDefaultEnabled: boolean
-  readonly presentEnabled: boolean
   readonly forwardWorkspaceInstructions: boolean
   readonly acpPermissionMode?: AcpSessionMode
   readonly turboAutoApprove?: boolean
@@ -205,9 +198,6 @@ export interface AgyConfigSnapshot {
 }
 
 export interface UpdateAgyConfigRequest {
-  readonly soulMemoryEnabled?: boolean
-  readonly cordisDefaultEnabled?: boolean
-  readonly presentEnabled?: boolean
   readonly forwardWorkspaceInstructions?: boolean
   readonly acpPermissionMode?: AcpSessionMode
   readonly turboAutoApprove?: boolean

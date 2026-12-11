@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "Antigravity ACP 记忆与灵魂",
-    "description": "按当前 DSH 工作区注入 SOUL/MEMORY 上下文，并通过回环 MCP 向 AGY ACP 暴露 memory_* 工具。"
-  }
-}
