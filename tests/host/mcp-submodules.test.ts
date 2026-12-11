@@ -237,6 +237,7 @@ describe('unified ./bridge submodule, live scoped tool bridging, and present del
       bridgePluginEnabled: true,
       telemetryPluginEnabled: false,
       swarmPluginEnabled: false,
+      subagentsPluginEnabled: false,
     })
 
     const assembleHandlers = bridgeHost.listeners.get('system-prompt/assemble') ?? []
