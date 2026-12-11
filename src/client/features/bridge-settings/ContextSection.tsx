@@ -21,7 +21,7 @@ import { fetchBridgeFiles } from './bridge-api.js'
 interface ContextSectionProps {
   readonly state: BridgeStateResponse
   readonly saving: boolean
-  readonly onUpdate: (patch: UpdateBridgeConfigRequest) => void
+  readonly onUpdate: (patch: UpdateBridgeConfigRequest) => Promise<boolean>
 }
 
 function DragGripIcon() {
@@ -76,10 +76,10 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
   }, [state.defaultContextDir])
 
   const commitItems = (nextViews: readonly BridgeContextItemView[]) => {
-    onUpdate({ context: { items: toConfigItems(nextViews) } })
+    void onUpdate({ context: { items: toConfigItems(nextViews) } })
   }
 
-  const addMarkdownFile = (rawPath: string) => {
+  const addMarkdownFile = async (rawPath: string) => {
     const trimmed = rawPath.trim()
     if (!trimmed) return
     if (!/\.md$/i.test(trimmed)) {
@@ -94,8 +94,8 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
       ...existing,
       { kind: 'file', id, enabled: true, order: nextOrder, filePath: trimmed },
     ]
-    setFilePathInput('')
-    onUpdate({ context: { items: nextItems } })
+    const ok = await onUpdate({ context: { items: nextItems } })
+    if (ok) setFilePathInput('')
   }
 
   const moveItem = (fromIdx: number, toIdx: number) => {
@@ -127,29 +127,30 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
       <div className="agy-acp-bridge-add-row" style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
         <input
           type="text"
-          className="agy-acp-input"
+          className="agy-acp-settings-input"
           style={{ flex: 1, minWidth: 220 }}
           placeholder="输入单个 .md 文件路径（相对路径默认锚定 $DSH_HOME/dsh-agy-acp/）"
           value={filePathInput}
           disabled={saving}
           onChange={(e) => { setFilePathInput(e.target.value); setInputError(null) }}
-          onKeyDown={(e) => { if (e.key === 'Enter') addMarkdownFile(filePathInput) }}
+          onKeyDown={(e) => { if (e.key === 'Enter') void addMarkdownFile(filePathInput) }}
         />
         <button
           type="button"
           className="agy-acp-btn agy-acp-btn-sm"
+          data-variant="primary"
           disabled={saving || !filePathInput.trim()}
-          onClick={() => addMarkdownFile(filePathInput)}
+          onClick={() => { void addMarkdownFile(filePathInput) }}
         >
           添加 .md
         </button>
         {dirEntries.length > 0 && (
           <select
-            className="agy-acp-select"
+            className="agy-acp-settings-select"
             aria-label="从默认目录选择 .md 文件"
             disabled={saving}
             value=""
-            onChange={(e) => { if (e.target.value) addMarkdownFile(e.target.value) }}
+            onChange={(e) => { if (e.target.value) void addMarkdownFile(e.target.value) }}
           >
             <option value="">从 dsh-agy-acp/ 快选...</option>
             {dirEntries.map((entry) => (
@@ -196,8 +197,8 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
             </span>
 
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span className="agy-acp-settings-row-title">{item.title}</span>
+              <div className="agy-acp-settings-label-row">
+                <span className="agy-acp-settings-label">{item.title}</span>
                 <span className="agy-acp-pill" data-tone={item.kind === 'file' ? 'info' : 'muted'}>
                   {item.sourceLabel}
                 </span>
@@ -212,7 +213,7 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div className="agy-acp-settings-control">
               <button
                 type="button"
                 className="agy-acp-btn agy-acp-btn-sm"
@@ -238,21 +239,23 @@ export function ContextSection({ state, saving, onUpdate }: ContextSectionProps)
                   onClick={() => commitItems(state.contextItems.filter((x) => x.id !== item.id))}
                 >移除</button>
               )}
-              <button
-                type="button"
-                className="agy-acp-switch"
-                role="switch"
-                aria-checked={item.enabled}
-                aria-label={item.title}
-                data-checked={item.enabled ? 'true' : 'false'}
-                disabled={saving}
-                onClick={() => {
-                  const next = state.contextItems.map((x) => (x.id === item.id ? { ...x, enabled: !x.enabled } : x))
-                  commitItems(next)
-                }}
-              >
-                <span className="agy-acp-switch-thumb" />
-              </button>
+              <label className="agy-acp-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="agy-acp-switch-input"
+                  checked={Boolean(item.enabled)}
+                  disabled={saving}
+                  aria-label={item.title}
+                  onChange={() => {
+                    const next = state.contextItems.map((x) => (x.id === item.id ? { ...x, enabled: !x.enabled } : x))
+                    commitItems(next)
+                  }}
+                />
+                <span className="agy-acp-switch-track" aria-hidden="true">
+                  <span className="agy-acp-switch-thumb" />
+                </span>
+              </label>
             </div>
 
             <span

@@ -4,12 +4,12 @@
  * Isolation by `$DSH_HOME` is an architectural invariant, not a toggle:
  * `$DSH_HOME` is resolved from `ctx.profileContext.home` or `DSH_HOME` env,
  * config is persisted via `ctx.storageDomain` (`defineDomain` under `$DSH_HOME/storages`),
- * and relative `.md` paths anchor strictly inside `$DSH_HOME/dsh-agy-acp/`.
+ * and all `.md` paths are strictly confined within `$DSH_HOME`.
  *
  * @module host/bridge/config-store
  */
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineDomain, domainTable, type Domain, type KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { z as zod } from 'zod'
@@ -23,6 +23,8 @@ import {
 import { getOptionalService } from '../service-lookup.js'
 
 const CONFIG_RECORD_KEY = 'config_v1'
+export const MAX_BRIDGE_PATH_LENGTH = 512
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 
 const bridgeContextItemSchema = zod.discriminatedUnion('kind', [
   zod.object({
@@ -85,14 +87,45 @@ export function resolveActiveDshHome(ctx: Context): string {
 }
 
 export function isMarkdownPath(filePath: string): boolean {
-  return /\.md$/i.test(filePath.trim())
+  const trimmed = filePath.trim()
+  return Boolean(trimmed && trimmed.length <= MAX_BRIDGE_PATH_LENGTH && !CONTROL_CHAR_RE.test(trimmed) && /\.md$/i.test(trimmed))
 }
 
-export function resolveContextFilePath(defaultContextDir: string, rawPath: string): string {
+export function isPathWithinRoot(root: string, target: string): boolean {
+  const rel = relative(resolve(root), resolve(target))
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+/**
+ * Resolves a context `.md` path anchored to `defaultContextDir` (`$DSH_HOME/dsh-agy-acp/`)
+ * and enforces strict lexical containment within `dshHome`. Returns `null` on escape.
+ */
+export function resolveContextFilePath(
+  dshHome: string,
+  defaultContextDir: string,
+  rawPath: string,
+): string | null {
   const trimmed = rawPath.trim()
-  if (!trimmed) return ''
-  const expanded = trimmed.startsWith('~/') ? join(homedir(), trimmed.slice(2)) : trimmed
-  return isAbsolute(expanded) ? resolve(expanded) : resolve(defaultContextDir, expanded)
+  if (!trimmed || trimmed.length > MAX_BRIDGE_PATH_LENGTH || CONTROL_CHAR_RE.test(trimmed)) return null
+  if (trimmed.startsWith('~/') || trimmed === '~') return null
+  const candidate = isAbsolute(trimmed) ? resolve(trimmed) : resolve(defaultContextDir, trimmed)
+  return isPathWithinRoot(dshHome, candidate) ? candidate : null
+}
+
+/**
+ * Resolves a directory query path anchored to `defaultContextDir` and confined within `dshHome`.
+ */
+export function resolveScopedDirectoryPath(
+  dshHome: string,
+  defaultContextDir: string,
+  requestedDir: string | null,
+): string | null {
+  if (!requestedDir || !requestedDir.trim()) return resolve(defaultContextDir)
+  const trimmed = requestedDir.trim()
+  if (trimmed.length > MAX_BRIDGE_PATH_LENGTH || CONTROL_CHAR_RE.test(trimmed)) return null
+  if (trimmed.startsWith('~/') || trimmed === '~') return null
+  const candidate = isAbsolute(trimmed) ? resolve(trimmed) : resolve(defaultContextDir, trimmed)
+  return isPathWithinRoot(dshHome, candidate) ? candidate : null
 }
 
 function sanitizeBoolMap(raw: unknown): Record<string, boolean> {
@@ -105,7 +138,7 @@ function sanitizeBoolMap(raw: unknown): Record<string, boolean> {
   return out
 }
 
-function sanitizeContextItems(raw: unknown): BridgeContextItem[] {
+function sanitizeContextItems(raw: unknown, dshHome: string, defaultContextDir: string): BridgeContextItem[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
   const out: BridgeContextItem[] = []
@@ -122,6 +155,7 @@ function sanitizeContextItems(raw: unknown): BridgeContextItem[] {
     if (rec.kind === 'file') {
       const filePath = typeof rec.filePath === 'string' ? rec.filePath.trim() : ''
       if (!filePath || !isMarkdownPath(filePath)) continue
+      if (!resolveContextFilePath(dshHome, defaultContextDir, filePath)) continue
       const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : undefined
       seen.add(id)
       out.push({ kind: 'file', id, enabled, order, filePath, ...(label ? { label } : {}) })
@@ -138,7 +172,7 @@ function sanitizeContextItems(raw: unknown): BridgeContextItem[] {
   return out.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
 }
 
-function normalizeConfig(raw: unknown): BridgeConfigV1 {
+function normalizeConfig(raw: unknown, dshHome: string, defaultContextDir: string): BridgeConfigV1 {
   const defaults = createDefaultBridgeConfig()
   if (!raw || typeof raw !== 'object') return defaults
   const rec = raw as Record<string, unknown>
@@ -160,7 +194,7 @@ function normalizeConfig(raw: unknown): BridgeConfigV1 {
       thirdPartyTools: sanitizeBoolMap(rawTools.thirdPartyTools),
     },
     context: {
-      items: sanitizeContextItems(rawContext.items),
+      items: sanitizeContextItems(rawContext.items, dshHome, defaultContextDir),
     },
   }
 }
@@ -173,6 +207,9 @@ export class BridgeConfigStore {
   private domain: Domain<typeof BRIDGE_CONFIG_DOMAIN> | undefined
   private table: KvTable<string, BridgeConfigV1> | undefined
   private openPromise: Promise<void> | undefined
+  private writeChain: Promise<void> = Promise.resolve()
+  private hasLocalMutation = false
+  private closed = false
 
   constructor(ctx: Context) {
     this.ctx = ctx
@@ -193,6 +230,7 @@ export class BridgeConfigStore {
   }
 
   async load(targetCtx: Context = this.ctx): Promise<BridgeConfigV1> {
+    if (this.closed) return this.config
     if (this.table) return this.config
     if (!this.openPromise) {
       const storage = getOptionalService<Context['storageDomain']>(targetCtx, 'storageDomain')
@@ -200,11 +238,19 @@ export class BridgeConfigStore {
       if (storage && typeof storage.open === 'function') {
         this.openPromise = (async () => {
           const opened = await storage.open(BRIDGE_CONFIG_DOMAIN)
+          if (this.closed) {
+            try { await opened.close() } catch { /* ignore late close error */ }
+            return
+          }
           this.domain = opened
           this.table = opened.table('config')
+          if (this.hasLocalMutation) {
+            await this.table.put(CONFIG_RECORD_KEY, this.config)
+            return
+          }
           const stored = this.table.get(CONFIG_RECORD_KEY)
           if (stored !== undefined) {
-            this.config = normalizeConfig(stored)
+            this.config = normalizeConfig(stored, this.dshHome, this.defaultContextDir)
           }
         })().catch((err) => {
           this.openPromise = undefined
@@ -216,40 +262,54 @@ export class BridgeConfigStore {
     return this.config
   }
 
-  async update(patch: UpdateBridgeConfigRequest): Promise<BridgeConfigV1> {
-    await this.load()
-    const prev = this.config
-    const next: BridgeConfigV1 = normalizeConfig({
-      version: 1,
-      tools: {
-        cordisDefaultEnabled: patch.tools?.cordisDefaultEnabled ?? prev.tools.cordisDefaultEnabled,
-        selectedPresetId: patch.tools?.selectedPresetId !== undefined
-          ? patch.tools.selectedPresetId
-          : prev.tools.selectedPresetId,
-        presetTools: patch.tools?.presetTools !== undefined
-          ? { ...prev.tools.presetTools, ...patch.tools.presetTools }
-          : prev.tools.presetTools,
-        thirdPartyTools: patch.tools?.thirdPartyTools !== undefined
-          ? { ...prev.tools.thirdPartyTools, ...patch.tools.thirdPartyTools }
-          : prev.tools.thirdPartyTools,
-      },
-      context: {
-        items: patch.context?.items !== undefined ? patch.context.items : prev.context.items,
-      },
-    })
+  update(patch: UpdateBridgeConfigRequest): Promise<BridgeConfigV1> {
+    const run = async (): Promise<BridgeConfigV1> => {
+      if (this.closed) throw new Error('BridgeConfigStore is closed')
+      await this.load()
+      if (this.closed) throw new Error('BridgeConfigStore is closed')
+      const prev = this.config
+      const next: BridgeConfigV1 = normalizeConfig({
+        version: 1,
+        tools: {
+          cordisDefaultEnabled: patch.tools?.cordisDefaultEnabled ?? prev.tools.cordisDefaultEnabled,
+          selectedPresetId: patch.tools?.selectedPresetId !== undefined
+            ? patch.tools.selectedPresetId
+            : prev.tools.selectedPresetId,
+          presetTools: patch.tools?.presetTools !== undefined
+            ? { ...prev.tools.presetTools, ...patch.tools.presetTools }
+            : prev.tools.presetTools,
+          thirdPartyTools: patch.tools?.thirdPartyTools !== undefined
+            ? { ...prev.tools.thirdPartyTools, ...patch.tools.thirdPartyTools }
+            : prev.tools.thirdPartyTools,
+        },
+        context: {
+          items: patch.context?.items !== undefined ? patch.context.items : prev.context.items,
+        },
+      }, this.dshHome, this.defaultContextDir)
 
-    if (this.table) {
-      await this.table.put(CONFIG_RECORD_KEY, next)
+      this.hasLocalMutation = true
+      if (this.table) {
+        await this.table.put(CONFIG_RECORD_KEY, next)
+      }
+      this.config = next
+      return next
     }
-    this.config = next
-    return next
+
+    const result = this.writeChain.then(run, run)
+    this.writeChain = result.then(() => undefined, () => undefined)
+    return result
   }
 
   async close(): Promise<void> {
+    this.closed = true
+    const pendingOpen = this.openPromise
+    this.openPromise = undefined
+    if (pendingOpen) {
+      try { await pendingOpen } catch { /* ignore */ }
+    }
     const dom = this.domain
     this.domain = undefined
     this.table = undefined
-    this.openPromise = undefined
     if (dom) {
       try { await dom.close() } catch { /* ignore close error */ }
     }

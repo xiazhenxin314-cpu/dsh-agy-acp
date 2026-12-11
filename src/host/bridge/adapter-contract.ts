@@ -14,6 +14,8 @@ import type { AssembledSection } from '@deepseek-ai/dsh-system-prompt'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { BridgeAdapterStatus } from '../../shared/bridge-contracts.js'
 
+const ADAPTER_CONTEXT_TIMEOUT_MS = 3_000
+
 export interface AdapterContextFragment {
   readonly sectionId: string
   readonly title: string
@@ -49,6 +51,7 @@ export interface ThirdPartyBridgeAdapter {
     readonly ctx: Context
     readonly agent: Agent
     readonly rawSections: readonly AssembledSection[]
+    readonly signal?: AbortSignal
   }): Promise<readonly AdapterContextFragment[]> | readonly AdapterContextFragment[]
   /** Optional lifecycle hook when `./bridge` starts (returns disposer). */
   attach?(ctx: Context): () => void
@@ -80,6 +83,23 @@ export class AdapterSupervisor {
     this.logWarn(`dsh-agy-acp/bridge: adapter "${adapterId}" failed during ${phase}: ${message}`)
   }
 
+  attach(adapter: ThirdPartyBridgeAdapter, ctx: Context): () => void {
+    if (!adapter.attach) return () => {}
+    try {
+      const dispose = adapter.attach(ctx)
+      return () => {
+        try {
+          dispose?.()
+        } catch (err) {
+          this.recordError(adapter.id, 'dispose', err)
+        }
+      }
+    } catch (err) {
+      this.recordError(adapter.id, 'attach', err)
+      return () => {}
+    }
+  }
+
   matchTools(adapter: ThirdPartyBridgeAdapter, liveTools: ReadonlyMap<string, ToolDefinition>): readonly string[] {
     try {
       const matched = adapter.matchTools(liveTools)
@@ -109,13 +129,29 @@ export class AdapterSupervisor {
     ctx: Context,
     agent: Agent,
     rawSections: readonly AssembledSection[],
+    signal?: AbortSignal,
+    timeoutMs: number = ADAPTER_CONTEXT_TIMEOUT_MS,
   ): Promise<readonly AdapterContextFragment[]> {
-    if (!adapter.prepareContextSections) return []
+    if (!adapter.prepareContextSections || signal?.aborted) return []
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
     try {
-      return await adapter.prepareContextSections({ ctx, agent, rawSections })
+      const work = Promise.resolve(adapter.prepareContextSections({ ctx, agent, rawSections, signal }))
+      const guard = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs)
+        timer.unref?.()
+        if (signal) {
+          onAbort = () => reject(new Error('aborted'))
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
+      })
+      return await Promise.race([work, guard])
     } catch (err) {
       this.recordError(adapter.id, 'prepareContextSections', err)
       return []
+    } finally {
+      if (timer) clearTimeout(timer)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
     }
   }
 }

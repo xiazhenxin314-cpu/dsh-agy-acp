@@ -99,11 +99,14 @@ export function createEngineStore(ctx: Context) {
       if (!lifetime.signal.aborted) {
         // Every status snapshot is the whole durable truth: sessions that were
         // deleted or reclassified must leave the set, so replace instead of merge.
+        const prevCordisDefault = state.getSnapshot().status?.cordisDefaultEnabled
         const agySessionIds = new Set<string>(status.agySessionIds ?? [])
         committedStatus = status
         const resolvedStatus = applyOptimisticConfigStatus(status)
         patch({ status: resolvedStatus, statusFailed: false, agySessionIds, ...statusFlags(resolvedStatus) })
         rebindDirectory?.()
+        const snap = state.getSnapshot()
+        if (prevCordisDefault !== undefined && prevCordisDefault !== resolvedStatus.cordisDefaultEnabled && snap.sessionId && !snap.runtime?.locked && snap.family === 'agy-acp' && resolvedStatus.submodules?.bridgePluginEnabled) void fetchSessionCordis(snap.sessionId)
       }
       return status
     } catch {

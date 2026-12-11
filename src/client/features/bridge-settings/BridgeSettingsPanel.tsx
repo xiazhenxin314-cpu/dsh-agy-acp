@@ -42,20 +42,20 @@ export function BridgeSettingsPanel({
     void refresh()
   }, [refresh])
 
-  const handleUpdate = useCallback((patch: UpdateBridgeConfigRequest) => {
+  const handleUpdate = useCallback(async (patch: UpdateBridgeConfigRequest): Promise<boolean> => {
     setSaving(true)
     setError(null)
-    void updateBridgeConfig(patch)
-      .then((next) => {
-        setState(next)
-        onBridgeUpdated?.()
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : String(err))
-      })
-      .finally(() => {
-        setSaving(false)
-      })
+    try {
+      const next = await updateBridgeConfig(patch)
+      setState(next)
+      onBridgeUpdated?.()
+      return true
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+      return false
+    } finally {
+      setSaving(false)
+    }
   }, [onBridgeUpdated])
 
   if (loading && !state) {

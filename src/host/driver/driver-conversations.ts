@@ -3,7 +3,7 @@ import type { McpServer, PromptResponse } from '@agentclientprotocol/sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { parseBridgedModelId } from '../../shared/constants.js'
 import type { AcpAgentLink } from '../acp/agent-link.js'
-import { getActiveBridgeRuntime } from '../bridge-host.js'
+import { getActiveBridgeRuntime, subscribeBridgeRuntime } from '../bridge-host.js'
 import { getActiveProviderRuntime } from '../provider-state.js'
 import { commitSyncWatermark, openOrReuseAcpSession, syncAcpSessionOptions, unsettledWatermark, type LiveAcpSessionEntry } from './driver-helpers.js'
 
@@ -27,8 +27,18 @@ export class DriverConversations {
   private readonly live = new Map<string, ActiveBinding>()
   private readonly tenants = new Map<string, string>()
   private readonly untrusted = new Map<string, string>()
+  private readonly unsubscribeBridge: () => void
 
-  constructor(private readonly deps: ConversationDeps) {}
+  constructor(private readonly deps: ConversationDeps) {
+    this.unsubscribeBridge = subscribeBridgeRuntime((active) => {
+      if (!active) {
+        for (const [sessionId, key] of this.tenants) {
+          this.deps.mcpBridge.releaseTenant(key)
+          this.tenants.delete(sessionId)
+        }
+      }
+    })
+  }
 
   current(agent: Agent): ActiveBinding | undefined {
     const binding = this.live.get(agent.id)
@@ -63,7 +73,8 @@ export class DriverConversations {
   }
 
   dispose(): void {
-    for (const id of this.tenants.keys()) this.release(id)
+    this.unsubscribeBridge()
+    for (const id of [...this.tenants.keys()]) this.release(id)
     this.live.clear()
     this.untrusted.clear()
   }
@@ -128,14 +139,26 @@ export class DriverConversations {
   }
 
   private async prepareMcp(agent: Agent): Promise<{ mcpServers?: McpServer[]; tenantKey?: string }> {
-    const bridge = getActiveBridgeRuntime()
-    if (!bridge) return {}
-    if (bridge.describeTools(agent, agent.id).length === 0) return {}
+    const initialBridge = getActiveBridgeRuntime()
+    if (!initialBridge) return {}
+    if (initialBridge.describeTools(agent, agent.id).length === 0) return {}
     const { mcpBridge } = this.deps
     await mcpBridge.start()
     const reg = mcpBridge.registerTenant({
-      listTools: () => [...bridge.describeTools(agent, agent.id)],
-      callTool: (name, args, signal) => bridge.callTool(agent.id, agent, name, args, signal),
+      listTools: () => {
+        const liveBridge = getActiveBridgeRuntime()
+        return liveBridge ? [...liveBridge.describeTools(agent, agent.id)] : []
+      },
+      callTool: async (name, args, signal) => {
+        const liveBridge = getActiveBridgeRuntime()
+        if (!liveBridge) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'dsh-agy-acp/bridge is currently inactive.' }],
+          }
+        }
+        return liveBridge.callTool(agent.id, agent, name, args, signal)
+      },
     })
     return { tenantKey: reg.tenantKey, mcpServers: [{ type: 'http', name: 'dsh', url: reg.url, headers: [...reg.headers] }] }
   }

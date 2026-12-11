@@ -3,8 +3,9 @@
  * 1. Delegates bridged section assembly (`dsh:soul`, `dsh:memory`, custom `.md`,
  *    `dsh:mcp-tools`, adapter guidance) to the active `@xiaoxia/dsh-agy-acp/bridge`
  *    runtime so Core has zero hardcoded third-party plugin knowledge.
- * 2. Filters `contexts` by name to drop unbridged DSH host-internal entries
- *    while honoring active bridge adapter exemptions (`exemptRuntimePrefixes`).
+ * 2. Filters `contexts` by name to drop unbridged DSH host-internal entries and
+ *    unbridged `dsh-*` plugin runtime contexts while honoring active bridge
+ *    adapter exemptions (`exemptRuntimePrefixes`).
  * 3. Guarantees AGY's built-in system prompt remains strictly at position 0.
  *
  * @module host/adapter/trajectory-prompt
@@ -30,12 +31,13 @@ export function filterAntigravityRuntimeContexts(
   contexts: readonly AssembledContext[],
   exemptPrefixes: readonly string[] = [],
 ): AssembledContext[] {
+  const safePrefixes = Array.isArray(exemptPrefixes) ? exemptPrefixes : []
   return contexts.filter((entry) => {
     const name = entry?.name
     if (typeof name !== 'string' || !name) return true
     if (UNBRIDGED_HOST_CONTEXT_NAMES.has(name)) return false
-    if (name.startsWith('dsh-image-gen:')) {
-      return exemptPrefixes.some((prefix) => name.startsWith(prefix))
+    if (name.startsWith('dsh-')) {
+      return safePrefixes.some((prefix) => name.startsWith(prefix))
     }
     return true
   })
@@ -58,8 +60,8 @@ export interface AcpSystemPromptAssembly {
 /**
  * Assemble the DSH-owned system prompt for one standalone ACP turn.
  *
- * When `@xiaoxia/dsh-agy-acp/bridge` is inactive, returns zero bridged tools
- * and zero appended system prompt sections (pure AGY ACP).
+ * When `@xiaoxia/dsh-agy-acp/bridge` is inactive or faults, degrades cleanly
+ * to zero bridged tools / zero appended sections without failing the turn.
  */
 export async function assembleAcpSystemPrompt(
   ctx: Context,
@@ -83,14 +85,26 @@ export async function assembleAcpSystemPrompt(
 
   const rawSections = assembly?.sections ?? []
   const rawContexts = assembly?.contexts ?? []
-  const forwardedTools = bridge ? bridge.describeTools(agent, agentId) : []
-
+  let forwardedTools: readonly McpBridgeToolDescriptor[] = []
   let sections: readonly AssembledSection[] = []
   let exemptRuntimePrefixes: readonly string[] = []
+
   if (bridge) {
-    const composed = await bridge.assembleContext(ctx, agent, rawSections, forwardedTools)
-    sections = composed.sections
-    exemptRuntimePrefixes = composed.exemptRuntimePrefixes
+    try {
+      forwardedTools = bridge.describeTools(agent, agentId)
+    } catch (err) {
+      ctx.logger?.warn(`dsh-agy-acp: bridge.describeTools failed; degrading cleanly: ${String(err)}`)
+      forwardedTools = []
+    }
+    try {
+      const composed = await bridge.assembleContext(ctx, agent, rawSections, forwardedTools, signal)
+      sections = composed.sections
+      exemptRuntimePrefixes = composed.exemptRuntimePrefixes
+    } catch (err) {
+      ctx.logger?.warn(`dsh-agy-acp: bridge.assembleContext failed; degrading cleanly: ${String(err)}`)
+      sections = []
+      exemptRuntimePrefixes = []
+    }
   }
 
   const contexts = filterAntigravityRuntimeContexts(rawContexts, exemptRuntimePrefixes)

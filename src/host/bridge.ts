@@ -26,6 +26,22 @@ import { emitSessionCordisChange } from './submodules/registry.js'
 
 export const name = BRIDGE_ENTRY_ID
 
+function isAdapterEnabledByConfig(
+  adapter: ThirdPartyBridgeAdapter,
+  store: BridgeConfigStore,
+  supervisor: AdapterSupervisor,
+): boolean {
+  if (supervisor.getHealth(adapter.id).status === 'error') return false
+  const probes = adapter.probeToolNames ?? []
+  if (probes.length === 0) return supervisor.getHealth(adapter.id).status === 'ok'
+  const { thirdPartyTools, presetTools } = store.getConfig().tools
+  return probes.some((toolName) => {
+    if (thirdPartyTools[toolName] !== undefined) return thirdPartyTools[toolName]
+    if (presetTools[toolName] !== undefined) return presetTools[toolName]
+    return true
+  })
+}
+
 export function createBridgeRuntime(
   ctx: Context,
   store: BridgeConfigStore,
@@ -75,23 +91,25 @@ export function createBridgeRuntime(
       })
     },
 
-    assembleContext(hostCtx, agent, rawSections, forwardedTools) {
+    assembleContext(hostCtx, agent, rawSections, forwardedTools, signal) {
       return composeBridgeContext({
         ctx: hostCtx,
         agent,
         rawSections,
         forwardedTools,
         config: store.getConfig(),
+        dshHome: store.getDshHome(),
         defaultContextDir: store.getDefaultContextDir(),
         adapters,
         supervisor,
+        signal,
       })
     },
 
     getExemptRuntimePrefixes() {
       const out = new Set<string>()
       for (const adapter of adapters) {
-        if (supervisor.getHealth(adapter.id).status === 'ok') {
+        if (isAdapterEnabledByConfig(adapter, store, supervisor)) {
           for (const prefix of adapter.runtimeContextPrefixes ?? []) out.add(prefix)
         }
       }
@@ -101,7 +119,7 @@ export function createBridgeRuntime(
     getExemptCompactionMarkers() {
       const out = new Set<string>()
       for (const adapter of adapters) {
-        if (supervisor.getHealth(adapter.id).status === 'ok') {
+        if (isAdapterEnabledByConfig(adapter, store, supervisor)) {
           for (const marker of adapter.compactionExemptMarkers ?? []) out.add(marker)
         }
       }
@@ -150,7 +168,7 @@ export function apply(ctx: Context): void {
 
   for (const adapter of adapters) {
     if (adapter.attach) {
-      ctx.effect(() => adapter.attach!(ctx), `dsh-agy-acp-bridge: adapter ${adapter.id}`)
+      ctx.effect(() => supervisor.attach(adapter, ctx), `dsh-agy-acp-bridge: adapter ${adapter.id}`)
     }
   }
 

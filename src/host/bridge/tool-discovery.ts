@@ -1,7 +1,8 @@
 /**
  * Three-tier DSH tool discovery for `@xiaoxia/dsh-agy-acp/bridge`:
  * 1. Built-in Cordis developer suite (`cordis_inspect`, `plugin_manager`, `plugin_market`).
- * 2. Non-PTC DSH Presets (filters out any preset mounting `@deepseek-ai/dsh-tool-registry-ptc`).
+ * 2. Non-PTC DSH Presets (fail-closed: excludes any preset mounting `@deepseek-ai/dsh-tool-registry-ptc`
+ *    or when composition inventory cannot be verified).
  * 3. Third-party DSH plugin tool pool (matched against self-contained adapters for
  *    provenance & health, with unmatched text tools exposed automatically).
  *
@@ -63,7 +64,19 @@ function toInputSchema(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { type: 'object', properties: {} }
   }
-  const cloned = structuredClone(raw) as Record<string, unknown>
+  let cloned: Record<string, unknown>
+  try {
+    cloned = structuredClone(raw) as Record<string, unknown>
+  } catch {
+    try {
+      const parsed = JSON.parse(JSON.stringify(raw)) as unknown
+      cloned = (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+        ? parsed as Record<string, unknown>
+        : { type: 'object', properties: {} }
+    } catch {
+      return { type: 'object', properties: {} }
+    }
+  }
   if (cloned.type === undefined) cloned.type = 'object'
   if (cloned.properties === undefined && cloned.type === 'object') cloned.properties = {}
   return cloned
@@ -161,49 +174,60 @@ export async function discoverToolsForSettings(
   const presetsService = getOptionalService<AgentPresetsServiceLike>(ctx, 'agentPresets')
 
   if (presetsService?.list) {
-    const [list, inventory] = await Promise.all([
-      presetsService.list().catch(() => [] as readonly PresetInfoLike[]),
-      presetsService.compositionInventory?.().catch(() => [] as readonly PresetCompositionLike[]) ?? Promise.resolve([]),
-    ])
-    const ptcPresetIds = new Set(
-      inventory
-        .filter((comp) => comp.rows?.some((r) => r.moduleName === PTC_REGISTRY_MODULE && r.enabled !== false))
-        .map((comp) => comp.id),
-    )
-
-    for (const preset of list) {
-      if (ptcPresetIds.has(preset.id)) continue
-      const presetTools: BridgeToolItemView[] = []
-      if (presetsService.acquireScope) {
-        try {
-          const lease = await presetsService.acquireScope(preset.id)
-          try {
-            const scoped = collectScopedTools(toolsService, lease.key, adapters)
-            for (const [name, def] of scoped) {
-              if (CORDIS_TOOL_SET.has(name)) continue
-              presetToolNames.add(name)
-              presetTools.push({
-                name,
-                description: def.description ?? '',
-                enabled: config.tools.presetTools[name] ?? (name === 'present'),
-                available: true,
-                sourceLabel: `Preset: ${preset.name ?? preset.id}`,
-              })
-            }
-          } finally {
-            await lease[Symbol.asyncDispose]?.()
-            await lease.dispose?.()
-          }
-        } catch {
-          // Skip preset if scope acquisition fails.
-        }
+    // Fail-closed: if compositionInventory is unavailable or throws, do not expose
+    // unverified presets that might mount `@deepseek-ai/dsh-tool-registry-ptc`.
+    let inventory: readonly PresetCompositionLike[] | null = null
+    if (typeof presetsService.compositionInventory === 'function') {
+      try {
+        const result = await presetsService.compositionInventory()
+        if (Array.isArray(result)) inventory = result
+      } catch (err) {
+        ctx.logger?.warn(`dsh-agy-acp/bridge: compositionInventory failed; skipping preset discovery (fail-closed): ${String(err)}`)
       }
-      presets.push({
-        id: preset.id,
-        name: preset.name ?? preset.id,
-        ...(preset.description ? { description: preset.description } : {}),
-        tools: presetTools.sort((a, b) => a.name.localeCompare(b.name)),
-      })
+    }
+
+    if (inventory !== null) {
+      const list = await presetsService.list().catch(() => [] as readonly PresetInfoLike[])
+      const ptcPresetIds = new Set(
+        inventory
+          .filter((comp) => comp.rows?.some((r) => r.moduleName === PTC_REGISTRY_MODULE && r.enabled !== false))
+          .map((comp) => comp.id),
+      )
+
+      for (const preset of list) {
+        if (ptcPresetIds.has(preset.id)) continue
+        const presetTools: BridgeToolItemView[] = []
+        if (presetsService.acquireScope) {
+          try {
+            const lease = await presetsService.acquireScope(preset.id)
+            try {
+              const scoped = collectScopedTools(toolsService, lease.key, adapters)
+              for (const [name, def] of scoped) {
+                if (CORDIS_TOOL_SET.has(name)) continue
+                presetToolNames.add(name)
+                presetTools.push({
+                  name,
+                  description: def.description ?? '',
+                  enabled: config.tools.presetTools[name] ?? (name === 'present'),
+                  available: true,
+                  sourceLabel: `Preset: ${preset.name ?? preset.id}`,
+                })
+              }
+            } finally {
+              await lease[Symbol.asyncDispose]?.()
+              await lease.dispose?.()
+            }
+          } catch {
+            // Skip preset if scope acquisition fails.
+          }
+        }
+        presets.push({
+          id: preset.id,
+          name: preset.name ?? preset.id,
+          ...(preset.description ? { description: preset.description } : {}),
+          tools: presetTools.sort((a, b) => a.name.localeCompare(b.name)),
+        })
+      }
     }
   }
 
@@ -211,9 +235,16 @@ export async function discoverToolsForSettings(
   const activeAdapterIds = new Set<string>()
   for (const adapter of adapters) {
     const matched = supervisor.matchTools(adapter, globalTools)
-    if (matched.length > 0) activeAdapterIds.add(adapter.id)
-    for (const toolName of matched) {
-      adapterByTool.set(toolName, adapter)
+    if (matched.length > 0) {
+      activeAdapterIds.add(adapter.id)
+      for (const toolName of matched) adapterByTool.set(toolName, adapter)
+    } else if (supervisor.getHealth(adapter.id).status === 'error') {
+      // Surface faulted adapter health on its known probe tools so UI reflects the error.
+      for (const toolName of adapter.probeToolNames ?? []) {
+        if (globalTools.has(toolName) && !adapterByTool.has(toolName)) {
+          adapterByTool.set(toolName, adapter)
+        }
+      }
     }
   }
 
@@ -226,7 +257,7 @@ export async function discoverToolsForSettings(
     thirdPartyTools.push({
       name,
       description: def.description ?? '',
-      enabled: config.tools.thirdPartyTools[name] ?? Boolean(adapter),
+      enabled: config.tools.thirdPartyTools[name] ?? Boolean(adapter && health?.status !== 'error'),
       available: true,
       sourceLabel: adapter ? adapter.sourceLabel : '第三方插件',
       ...(adapter ? { adapterId: adapter.id, adapterStatus: health?.status ?? 'ok', ...(health?.error ? { adapterError: health.error } : {}) } : {}),
@@ -259,6 +290,7 @@ export function resolveAllowedToolsForAgent(input: {
     }
   }
 
+  const hasSelectedPreset = input.config.tools.selectedPresetId !== null
   const allowed = new Map<string, ToolDefinition>()
   for (const [name, def] of live) {
     if (CORDIS_TOOL_SET.has(name)) {
@@ -268,7 +300,12 @@ export function resolveAllowedToolsForAgent(input: {
 
     const presetSetting = input.config.tools.presetTools[name]
     if (presetSetting !== undefined) {
-      if (presetSetting) allowed.set(name, def)
+      if (presetSetting === false) continue
+      // Only allow preset-scoped tools when a preset is selected, or when
+      // the tool is owned by an active built-in adapter (e.g. `present`).
+      if (hasSelectedPreset || adapterByTool.has(name)) {
+        allowed.set(name, def)
+      }
       continue
     }
 

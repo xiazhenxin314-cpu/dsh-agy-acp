@@ -49,6 +49,7 @@ export const settingsPanelCss = `
 .agy-acp-pill[data-tone="warn"] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent); color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary)); }
 .agy-acp-pill[data-tone="info"] { background: color-mix(in srgb, var(--dsw-alias-link) 12%, transparent); color: var(--dsw-alias-link); }
 .agy-acp-pill[data-tone="muted"] { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); }
+.agy-acp-pill[data-tone="danger"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 13%, transparent); color: var(--dsw-alias-state-error-primary); }
 .agy-acp-pill-dot { width: 6px; height: 6px; border-radius: 999px; corner-shape: round; background: currentColor; flex: none; }
 .agy-acp-btn {
   box-sizing: border-box; height: 30px; padding: 0 12px; border-radius: 8px; corner-shape: round;

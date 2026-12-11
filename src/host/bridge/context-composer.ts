@@ -1,16 +1,17 @@
 /**
  * Unified per-`$DSH_HOME` context composer for `@xiaoxia/dsh-agy-acp/bridge`.
  *
- * Merges user-selected `.md` files (anchored to `$DSH_HOME/dsh-agy-acp/`),
- * plugin context sections (e.g. `dsh:soul`, `dsh:memory`), bridged MCP tool
- * declarations (`dsh:mcp-tools`), and adapter guidance (`dsh:image-gen`,
- * `dsh:present-guidance`) into ONE `order`-sorted list appended strictly after
- * AGY ACP's native system prompt (`_meta.antigravity.systemPrompt.append`).
+ * Merges user-selected `.md` files (confined strictly inside `$DSH_HOME` and
+ * anchored to `$DSH_HOME/dsh-agy-acp/`), plugin context sections (e.g.
+ * `dsh:soul`, `dsh:memory`), bridged MCP tool declarations (`dsh:mcp-tools`),
+ * and adapter guidance (`dsh:image-gen`, `dsh:present-guidance`) into ONE
+ * `order`-sorted list appended strictly after AGY ACP's native system prompt
+ * (`_meta.antigravity.systemPrompt.append`).
  *
  * @module host/bridge/context-composer
  */
-import { readFile, stat } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { lstat, readFile, realpath } from 'node:fs/promises'
+import { basename, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AssembledSection } from '@deepseek-ai/dsh-system-prompt'
@@ -22,9 +23,30 @@ import { EXCLUDED_MCP_TOOL_NAMES } from '../../shared/constants.js'
 import type { BridgeContextAssemblyResult } from '../bridge-host.js'
 import type { McpBridgeToolDescriptor } from '../mcp/mcp-bridge.js'
 import type { AdapterContextFragment, AdapterSupervisor, ThirdPartyBridgeAdapter } from './adapter-contract.js'
-import { isMarkdownPath, resolveContextFilePath } from './config-store.js'
+import { isMarkdownPath, isPathWithinRoot, resolveContextFilePath } from './config-store.js'
 
 const EXCLUDED_SET = new Set<string>(EXCLUDED_MCP_TOOL_NAMES)
+const MAX_LOCAL_MARKDOWN_BYTES = 256 * 1024
+
+interface PluginSlotMeta {
+  readonly sectionId: string
+  readonly adapterId: string
+  readonly title: string
+  readonly sourceLabel: string
+  readonly order: number
+}
+
+const KNOWN_PLUGIN_SLOTS: readonly PluginSlotMeta[] = [
+  { sectionId: 'dsh:soul', adapterId: 'dsh-soul-memory', title: 'SOUL 上下文 (SOUL.md)', sourceLabel: 'dsh-soul-memory', order: 0 },
+  { sectionId: 'dsh:memory', adapterId: 'dsh-soul-memory', title: 'MEMORY 上下文 (MEMORY.md)', sourceLabel: 'dsh-soul-memory', order: 10 },
+  { sectionId: 'dsh:mcp-tools', adapterId: 'dsh-bridge', title: 'DSH 桥接工具清单', sourceLabel: 'dsh-agy-acp/bridge', order: 20 },
+  { sectionId: 'dsh:present-guidance', adapterId: 'dsh-present', title: '交付物展示引导 (present)', sourceLabel: 'DSH Present', order: 25 },
+  { sectionId: 'dsh:image-gen', adapterId: 'dsh-image-gen', title: '生图对称引导 (dsh-image-gen)', sourceLabel: 'dsh-image-gen', order: 30 },
+]
+
+const PLUGIN_SLOT_BY_SECTION_ID = new Map<string, PluginSlotMeta>(
+  KNOWN_PLUGIN_SLOTS.map((slot) => [slot.sectionId, slot]),
+)
 
 interface ResolvedSectionCandidate {
   readonly id: string
@@ -45,7 +67,19 @@ function buildMcpToolsSection(tools: readonly McpBridgeToolDescriptor[]): Adapte
   }
 }
 
-async function readLocalMarkdown(defaultContextDir: string, filePath: string): Promise<{
+async function resolveRealRoot(dshHome: string): Promise<string> {
+  try {
+    return await realpath(dshHome)
+  } catch {
+    return resolve(dshHome)
+  }
+}
+
+async function readLocalMarkdown(
+  dshHome: string,
+  defaultContextDir: string,
+  filePath: string,
+): Promise<{
   readonly text: string | null
   readonly byteSize: number
   readonly status: 'ok' | 'missing' | 'error'
@@ -54,13 +88,28 @@ async function readLocalMarkdown(defaultContextDir: string, filePath: string): P
   if (!isMarkdownPath(filePath)) {
     return { text: null, byteSize: 0, status: 'error', error: '仅支持单个 .md 文件' }
   }
-  const abs = resolveContextFilePath(defaultContextDir, filePath)
+  const abs = resolveContextFilePath(dshHome, defaultContextDir, filePath)
+  if (!abs) {
+    return { text: null, byteSize: 0, status: 'error', error: '路径超出当前 $DSH_HOME 隔离范围' }
+  }
   try {
-    const info = await stat(abs)
-    if (!info.isFile()) {
+    const linkStat = await lstat(abs)
+    const realTarget = await realpath(abs)
+    const realRoot = await resolveRealRoot(dshHome)
+    if (!isPathWithinRoot(realRoot, realTarget)) {
+      return { text: null, byteSize: 0, status: 'error', error: '符号链接目标超出当前 $DSH_HOME 隔离范围' }
+    }
+    if (!isMarkdownPath(realTarget)) {
+      return { text: null, byteSize: 0, status: 'error', error: '符号链接目标不是 .md 文件' }
+    }
+    const targetStat = linkStat.isSymbolicLink() ? await lstat(realTarget) : linkStat
+    if (!targetStat.isFile()) {
       return { text: null, byteSize: 0, status: 'error', error: '路径不是文件' }
     }
-    const text = await readFile(abs, 'utf8')
+    if (targetStat.size > MAX_LOCAL_MARKDOWN_BYTES) {
+      return { text: null, byteSize: targetStat.size, status: 'error', error: '文件超过 256 KB 上限' }
+    }
+    const text = await readFile(realTarget, 'utf8')
     return { text, byteSize: Buffer.byteLength(text, 'utf8'), status: 'ok' }
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code
@@ -77,9 +126,11 @@ export async function composeBridgeContext(input: {
   readonly rawSections: readonly AssembledSection[]
   readonly forwardedTools: readonly McpBridgeToolDescriptor[]
   readonly config: BridgeConfigV1
+  readonly dshHome: string
   readonly defaultContextDir: string
   readonly adapters: readonly ThirdPartyBridgeAdapter[]
   readonly supervisor: AdapterSupervisor
+  readonly signal?: AbortSignal
 }): Promise<BridgeContextAssemblyResult> {
   const bridgedToolNames = new Set(input.forwardedTools.map((t) => t.name))
   const pluginFragments = new Map<string, AdapterContextFragment>()
@@ -89,10 +140,19 @@ export async function composeBridgeContext(input: {
   const mcpToolsFragment = buildMcpToolsSection(input.forwardedTools)
   if (mcpToolsFragment) pluginFragments.set(mcpToolsFragment.sectionId, mcpToolsFragment)
 
-  for (const adapter of input.adapters) {
-    const fragments = await input.supervisor.prepareContextSections(adapter, input.ctx, input.agent, input.rawSections)
-    for (const frag of fragments) {
-      pluginFragments.set(frag.sectionId, frag)
+  const fragmentBatches = await Promise.allSettled(
+    input.adapters.map((adapter) =>
+      input.supervisor.prepareContextSections(adapter, input.ctx, input.agent, input.rawSections, input.signal),
+    ),
+  )
+
+  for (let i = 0; i < input.adapters.length; i += 1) {
+    const adapter = input.adapters[i]!
+    const settled = fragmentBatches[i]
+    if (settled?.status === 'fulfilled') {
+      for (const frag of settled.value) {
+        pluginFragments.set(frag.sectionId, frag)
+      }
     }
 
     const guidance = input.supervisor.buildGuidance(adapter, bridgedToolNames)
@@ -121,7 +181,7 @@ export async function composeBridgeContext(input: {
   // 1. User-configured `.md` files (per `$DSH_HOME`)
   for (const item of input.config.context.items) {
     if (item.kind !== 'file' || !item.enabled) continue
-    const loaded = await readLocalMarkdown(input.defaultContextDir, item.filePath)
+    const loaded = await readLocalMarkdown(input.dshHome, input.defaultContextDir, item.filePath)
     if (loaded.status === 'ok' && loaded.text && loaded.text.trim()) {
       candidates.push({
         id: `dsh:file:${item.id}`,
@@ -160,16 +220,16 @@ export async function composeBridgeContext(input: {
 
 export async function buildBridgeContextViews(input: {
   readonly config: BridgeConfigV1
+  readonly dshHome: string
   readonly defaultContextDir: string
   readonly activeAdapterIds: ReadonlySet<string>
-  readonly adapters: readonly ThirdPartyBridgeAdapter[]
 }): Promise<{ readonly items: readonly BridgeContextItemView[]; readonly totalBytes: number }> {
   const views: BridgeContextItemView[] = []
   const seenPluginSections = new Set<string>()
 
   for (const item of input.config.context.items) {
     if (item.kind === 'file') {
-      const loaded = await readLocalMarkdown(input.defaultContextDir, item.filePath)
+      const loaded = await readLocalMarkdown(input.dshHome, input.defaultContextDir, item.filePath)
       views.push({
         id: item.id,
         kind: 'file',
@@ -184,14 +244,15 @@ export async function buildBridgeContextViews(input: {
       })
     } else {
       seenPluginSections.add(item.sectionId)
+      const known = PLUGIN_SLOT_BY_SECTION_ID.get(item.sectionId)
       const isBuiltinOrActive = item.adapterId === 'dsh-bridge' || input.activeAdapterIds.has(item.adapterId)
       views.push({
         id: item.id,
         kind: 'plugin',
         enabled: item.enabled,
         order: item.order,
-        title: item.sectionId,
-        sourceLabel: item.sourceLabel,
+        title: known?.title ?? item.sectionId,
+        sourceLabel: known?.sourceLabel ?? item.sourceLabel,
         sectionId: item.sectionId,
         adapterId: item.adapterId,
         byteSize: 0,
@@ -200,15 +261,7 @@ export async function buildBridgeContextViews(input: {
     }
   }
 
-  // Surface known plugin context slots that are not yet pinned in user config.
-  const defaultPluginSlots: readonly { sectionId: string; adapterId: string; title: string; sourceLabel: string; order: number }[] = [
-    { sectionId: 'dsh:soul', adapterId: 'dsh-soul-memory', title: 'SOUL 上下文 (SOUL.md)', sourceLabel: 'dsh-soul-memory', order: 0 },
-    { sectionId: 'dsh:memory', adapterId: 'dsh-soul-memory', title: 'MEMORY 上下文 (MEMORY.md)', sourceLabel: 'dsh-soul-memory', order: 10 },
-    { sectionId: 'dsh:mcp-tools', adapterId: 'dsh-bridge', title: 'DSH 桥接工具清单', sourceLabel: 'dsh-agy-acp/bridge', order: 20 },
-    { sectionId: 'dsh:image-gen', adapterId: 'dsh-image-gen', title: '生图对称引导 (dsh-image-gen)', sourceLabel: 'dsh-image-gen', order: 30 },
-  ]
-
-  for (const slot of defaultPluginSlots) {
+  for (const slot of KNOWN_PLUGIN_SLOTS) {
     if (seenPluginSections.has(slot.sectionId)) continue
     const isAvailable = slot.adapterId === 'dsh-bridge' || input.activeAdapterIds.has(slot.adapterId)
     views.push({

@@ -34,9 +34,10 @@ export interface BridgeHostContract {
     agent: Agent,
     rawSections: readonly AssembledSection[],
     forwardedTools: readonly McpBridgeToolDescriptor[],
+    signal?: AbortSignal,
   ): Promise<BridgeContextAssemblyResult>
-  getExemptRuntimePrefixes(sessionId?: string): readonly string[]
-  getExemptCompactionMarkers(sessionId?: string): readonly string[]
+  getExemptRuntimePrefixes(): readonly string[]
+  getExemptCompactionMarkers(): readonly string[]
   getUnwrapToolNames(): ReadonlySet<string>
   getCordisDefaultEnabled(): boolean
   isSessionCordisEnabled(sessionId: string | undefined | null): boolean
@@ -75,10 +76,6 @@ export function registerBridgeRuntime(runtime: BridgeHostContract): () => void {
 
 export function getActiveBridgeRuntime(): BridgeHostContract | null {
   return activeBridge
-}
-
-export function isBridgeRuntimeActive(): boolean {
-  return activeBridge !== null
 }
 
 export function subscribeBridgeRuntime(listener: BridgeRuntimeListener): () => void {

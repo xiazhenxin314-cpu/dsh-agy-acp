@@ -6,7 +6,7 @@
  * 4. Strict PTC preset exclusion, non-PTC preset tool enumeration, and owner-only bridge HTTP routes.
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -165,6 +165,7 @@ describe('@xiaoxia/dsh-agy-acp/bridge hotplug, fault isolation, $DSH_HOME isolat
         ctx,
         agent,
         config: configA,
+        dshHome: homeA,
         defaultContextDir: dirA,
         adapters,
         supervisor,
@@ -293,6 +294,113 @@ describe('@xiaoxia/dsh-agy-acp/bridge hotplug, fault isolation, $DSH_HOME isolat
       assert.equal(putRes.status, 200)
       assert.equal(putRes.json.config.tools.cordisDefaultEnabled, true)
       assert.equal(putRes.json.config.context.items.length, 1)
+
+      unregister()
+    } finally {
+      if (prevHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = prevHome
+    }
+  })
+
+  it('blocks path traversal, symlink escapes outside $DSH_HOME, malformed /config (400), and fail-closes PTC presets on inventory failure', async () => {
+    const homeA = mkdtempSync(join(tmpdir(), 'dsh-bridge-sec-a-'))
+    const homeB = mkdtempSync(join(tmpdir(), 'dsh-bridge-sec-b-'))
+    const dirA = join(homeA, 'dsh-agy-acp')
+    const dirB = join(homeB, 'dsh-agy-acp')
+    mkdirSync(dirA, { recursive: true })
+    mkdirSync(dirB, { recursive: true })
+    const secretMd = join(dirB, 'secret.md')
+    const secretTxt = join(homeB, 'passwd.txt')
+    writeFileSync(secretMd, 'CROSS_HOME_SECRET_LEAK')
+    writeFileSync(secretTxt, 'NON_MD_SYMLINK_LEAK')
+    symlinkSync(secretTxt, join(dirA, 'leak-txt.md'))
+    symlinkSync(secretMd, join(dirA, 'leak-home.md'))
+
+    const prevHome = process.env.DSH_HOME
+    process.env.DSH_HOME = homeA
+    try {
+      const handlers = new Map<string, (req: any, res: any, peer?: unknown) => Promise<void>>()
+      const ctx: any = {
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+        tools: {
+          getAll: () => [{
+            name: 'broken_schema_tool',
+            description: 'Non-cloneable schema',
+            parameters: { type: 'object', fn: () => 'cannot clone' },
+            output: { schema: { type: 'string' }, render: () => [] },
+            execute: async () => 'ok',
+          }],
+          get: () => undefined,
+        },
+        agentPresets: {
+          list: async () => [{ id: 'ptc-pro', name: 'PTC Pro' }],
+          compositionInventory: async () => { throw new Error('inventory boom') },
+        },
+        webServer: {
+          register(opts: any) {
+            handlers.set(opts.path, opts.handler)
+            return () => {}
+          },
+        },
+      }
+      const store = new BridgeConfigStore(ctx)
+      const supervisor = new AdapterSupervisor(() => {})
+      const adapters = createBuiltinBridgeAdapters()
+
+      // 1. compositionInventory failure fails closed (0 presets exposed)
+      const discovered = await discoverToolsForSettings(ctx, store.getConfig(), adapters, supervisor)
+      assert.equal(discovered.presets.length, 0)
+
+      // 2. composeBridgeContext rejects traversal & symlink escapes
+      const agent: any = { id: 'sec-agent', session: { id: 'sec-agent', header: { cwd: '/tmp' } } }
+      const composed = await composeBridgeContext({
+        ctx,
+        agent,
+        config: {
+          version: 1,
+          tools: { cordisDefaultEnabled: false, selectedPresetId: null, presetTools: {}, thirdPartyTools: {} },
+          context: {
+            items: [
+              { kind: 'file', id: 'f1', filePath: secretMd, enabled: true, order: 10 },
+              { kind: 'file', id: 'f2', filePath: 'leak-txt.md', enabled: true, order: 20 },
+              { kind: 'file', id: 'f3', filePath: 'leak-home.md', enabled: true, order: 30 },
+            ],
+          },
+        },
+        dshHome: homeA,
+        defaultContextDir: dirA,
+        adapters,
+        supervisor,
+        rawSections: [],
+        forwardedTools: [],
+      })
+      const textOut = composed.sections.map((s) => s.text).join('\n')
+      assert.equal(textOut.includes('CROSS_HOME_SECRET_LEAK'), false)
+      assert.equal(textOut.includes('NON_MD_SYMLINK_LEAK'), false)
+
+      // 3. Routes reject /files?dir outside $DSH_HOME with 403 and malformed /config with 400
+      const unregister = registerBridgeWebRoutes({ ctx, store, adapters, supervisor })
+      const invoke = async (method: string, url: string, body?: unknown) => {
+        const chunks = body !== undefined ? [Buffer.from(JSON.stringify(body), 'utf8')] : []
+        const req = Object.assign((async function* () { yield* chunks })(), { method, url })
+        let statusCode = 200
+        let raw = ''
+        const res = {
+          set statusCode(code: number) { statusCode = code },
+          get statusCode() { return statusCode },
+          setHeader() {},
+          end(data = '') { raw = String(data) },
+        }
+        await handlers.get('/api/agy-acp-bridge')!(req, res, { principal: { kind: 'owner' } })
+        return { status: statusCode, json: raw ? JSON.parse(raw) : undefined }
+      }
+
+      assert.equal((await invoke('GET', `/api/agy-acp-bridge/files?dir=${encodeURIComponent(homeB)}`)).status, 403)
+      assert.equal((await invoke('GET', '/api/agy-acp-bridge/files?dir=../../../../etc')).status, 403)
+      assert.equal((await invoke('PUT', '/api/agy-acp-bridge/config', { tools: { cordisDefaultEnabled: 'yes' } })).status, 400)
+      assert.equal((await invoke('PUT', '/api/agy-acp-bridge/config', {
+        context: { items: [{ kind: 'file', id: 'esc', enabled: true, order: 0, filePath: secretMd }] },
+      })).status, 400)
 
       unregister()
     } finally {
