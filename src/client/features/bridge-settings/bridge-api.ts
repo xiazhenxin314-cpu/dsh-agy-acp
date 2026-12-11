@@ -25,7 +25,8 @@ export async function fetchBridgeState(): Promise<BridgeStateResponse | null> {
 
 export async function updateBridgeConfig(patch: UpdateBridgeConfigRequest): Promise<BridgeStateResponse> {
   const res = await fetch(API_BRIDGE_CONFIG_PATH, {
-    method: 'PUT',
+    // Web portal deployments may reject PUT; the bridge handles POST identically.
+    method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
