@@ -1,0 +1,36 @@
+/**
+ * Thin Core <-> `./bridge` runtime hook (`@xiaoxia/dsh-agy-acp/bridge`).
+ *
+ * Core stays completely agnostic to specific third-party plugins (`soul-memory`,
+ * `image-gen`, `present`, etc.). When `./bridge` is active, it registers one
+ * implementation here; when disabled, Core runs pure AGY ACP with zero bridged
+ * tools and zero third-party context overhead.
+ *
+ * @module host/bridge-host
+ */
+import type { Context } from '@deepseek-ai/cordis';
+import type { Agent } from '@deepseek-ai/dsh-agent';
+import type { AssembledSection } from '@deepseek-ai/dsh-system-prompt';
+import type { McpBridgeCallResult, McpBridgeToolDescriptor } from './mcp/mcp-bridge.js';
+export interface BridgeContextAssemblyResult {
+    readonly sections: readonly AssembledSection[];
+    readonly exemptRuntimePrefixes: readonly string[];
+    readonly exemptCompactionMarkers: readonly string[];
+}
+export interface BridgeHostContract {
+    describeTools(agent: Agent, sessionId: string): readonly McpBridgeToolDescriptor[];
+    callTool(sessionId: string, agent: Agent, name: string, args: unknown, signal: AbortSignal): Promise<McpBridgeCallResult>;
+    assembleContext(ctx: Context, agent: Agent, rawSections: readonly AssembledSection[], forwardedTools: readonly McpBridgeToolDescriptor[], signal?: AbortSignal): Promise<BridgeContextAssemblyResult>;
+    getExemptRuntimePrefixes(): readonly string[];
+    getExemptCompactionMarkers(): readonly string[];
+    getUnwrapToolNames(): ReadonlySet<string>;
+    getCordisDefaultEnabled(): boolean;
+    isSessionCordisEnabled(sessionId: string | undefined | null): boolean;
+    setSessionCordisEnabled(sessionId: string, enabled: boolean): void;
+    clearSession(sessionOrAgentId: string): void;
+}
+type BridgeRuntimeListener = (active: boolean) => void;
+export declare function registerBridgeRuntime(runtime: BridgeHostContract): () => void;
+export declare function getActiveBridgeRuntime(): BridgeHostContract | null;
+export declare function subscribeBridgeRuntime(listener: BridgeRuntimeListener): () => void;
+export {};
