@@ -337,7 +337,7 @@ test('switching from AGY to DSH triggers directory.load() when groups is undefin
   })
 })
 
-test('optimisticSession releases on normalized POST reply, deferred apply, and subsequent projection change', async (t) => {
+test('optimisticSession releases on normalized POST reply and projection change, and survives a deferred apply', async (t) => {
   let replyPayload: Record<string, unknown> = { ok: true, model: 'gemini', reasoningEffort: 'high' }
   const h = createEngineFixture({
     sourceProjection: { ...FREE_RUNTIME, family: 'agy-acp', lockedProvider: 'agy-acp', lockedModel: 'gemini', reasoningEffort: 'high' },
@@ -354,12 +354,17 @@ test('optimisticSession releases on normalized POST reply, deferred apply, and s
   assert.equal(h.engine.viewOf('agy-old').model, 'gemini')
   assert.equal(h.engine.viewOf('agy-old').reasoningEffort, 'high')
 
-  // 2. Host returns applied: 'deferred' -> optimisticSession clears immediately.
+  // 2. Host returns applied: 'deferred' -> the choice is durable and enforced at turn
+  //    admission, so the overlay stays until the projection catches up.
   replyPayload = { ok: true, model: 'claude-opus', reasoningEffort: 'medium', applied: 'deferred' }
   const ok2 = await h.engine.selectAgyModel('agy-old', 'claude-opus', 'medium')
   assert.equal(ok2, true)
-  assert.equal(h.engine.getSnapshot().optimistic, undefined)
-  assert.equal(h.engine.viewOf('agy-old').optimistic, false)
+  assert.equal(h.engine.getSnapshot().optimistic?.family, 'agy-acp')
+  assert.equal(h.engine.getSnapshot().optimistic?.model, 'claude-opus')
+  assert.equal(h.engine.getSnapshot().optimistic?.reasoningEffort, 'medium')
+  assert.equal(h.engine.viewOf('agy-old').optimistic, true)
+  assert.equal(h.engine.viewOf('agy-old').model, 'claude-opus')
+  assert.equal(h.engine.viewOf('agy-old').reasoningEffort, 'medium')
 
   // 3. Host returns normalized model/effort, then pushes a new projection with different values -> overlay releases.
   replyPayload = { ok: true, model: 'claude-opus', reasoningEffort: 'medium' }

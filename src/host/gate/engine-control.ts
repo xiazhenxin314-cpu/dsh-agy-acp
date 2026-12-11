@@ -77,7 +77,12 @@ export async function sessionExists(ctx: Context, id: string): Promise<boolean> 
 
 export function announceEngineState(ctx: Context, agent: Agent, state: EngineState): void {
   try { publishEngineHint(agent.session, state) }
-  catch { ctx.logger.warn('dsh-agy-acp: saved engine state could not publish its session hint') }
+  catch (error) {
+    // The durable row is already committed by the caller, so a hint failure is
+    // reported and swallowed here; the catch body must not throw either, or it
+    // would turn a stored transition into a failed one.
+    ctx.logger?.warn?.('dsh-agy-acp: saved engine state could not publish its session hint', error)
+  }
 }
 
 export function stateWithTurn(ctx: Context, store: AcpSessionStore, agent: Agent): EngineState {

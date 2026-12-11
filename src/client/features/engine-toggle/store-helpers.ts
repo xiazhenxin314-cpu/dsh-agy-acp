@@ -250,7 +250,8 @@ export function reconcileOptimisticAfterReply(
     family !== AGY_PROVIDER_ID
     || (rawRuntime.lockedModel === model && (rawRuntime.reasoningEffort ?? undefined) === reasoningEffort)
   )
-  if (reply.applied === 'deferred' || matchesRaw) {
+  // `deferred` commits the choice too; only an agreeing projection may clear it.
+  if (matchesRaw) {
     return { model, reasoningEffort, nextOptimistic: undefined }
   }
   return {
