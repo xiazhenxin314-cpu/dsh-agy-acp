@@ -2,6 +2,10 @@
 
 Integrates the local Antigravity CLI (`agy acp`) as a native DeepSeek Harness (DSH) model provider with truthful trajectory and tool-card projection, a strict Turn-1 DeepSeek Harness / Antigravity model-family hard gate, per-session slash-command & Turbo permission bridging, live telemetry & context occupancy, an Antigravity Subagents & Swarm Workbench, sticky per-family default model + thinking-effort persistence, and an optical/prismatic multi-theme UI engine.
 
+## Core Concept
+
+Under the premise of leveraging Antigravity's native Gemini models via unmodified `agy acp`, this plugin focuses on maximizing the synergistic capabilities formed by interleaving **Antigravity ACP** and **DeepSeek Harness (DSH)**—letting AGY drive Gemini where it excels while delegating multi-provider subagents, tools, and session durability natively to DSH.
+
 ## Components (9 Entrypoints in One Bundle)
 
 | Subpath | Plugin Name | Role |
