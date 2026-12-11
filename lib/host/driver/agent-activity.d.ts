@@ -33,6 +33,8 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { type Agent } from '@deepseek-ai/dsh-agent';
+type AgentSend = Agent['send'];
+type InterceptNativeWake = (message: Parameters<AgentSend>[0], target: Parameters<AgentSend>[1]) => boolean;
 /**
  * Reversible activity adapter shared by every attached Agent of one ACP driver.
  * Construct once per plugin/driver and call {@link watch} for each attached
@@ -54,7 +56,7 @@ export declare class StandaloneActivity {
      * @param agent - the attached agent whose native wake must be refused.
      * @param assertNativeWake - owner assertion; throwing refuses the wake.
      */
-    watch(agent: Agent, assertNativeWake: () => void): void;
+    watch(agent: Agent, assertNativeWake: () => void, onInterceptWake?: InterceptNativeWake): void;
     /**
      * Detach one agent: restore its `send` and any live status overlay.
      *
@@ -95,3 +97,4 @@ export declare class StandaloneActivity {
      */
     private beginOverlay;
 }
+export {};

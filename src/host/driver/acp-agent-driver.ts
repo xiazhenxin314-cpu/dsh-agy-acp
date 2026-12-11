@@ -1,14 +1,4 @@
-/**
- * Standalone ACP Agent Driver for `@xiaoxia/dsh-agy-acp`.
- *
- * Completely decouples Antigravity ACP from DSH's `ctx.llm` provider registry and
- * `ReactLoopAgent`: DSH sessions pass through `SessionController.prompt` / `cancel`
- * untouched, while AGY sessions run directly against `agy acp` and persist native
- * DSH `SessionEvent`s.
- *
- * @module host/driver/acp-agent-driver
- */
-
+/** Standalone ACP Agent Driver for `@xiaoxia/dsh-agy-acp`. @module host/driver/acp-agent-driver */
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { TurnEndCancelCause } from '@deepseek-ai/dsh-session'
@@ -25,12 +15,7 @@ import type { FamilyDefaultTracker } from '../gate/family-defaults.js'
 import { hasAcceptedRequest } from './admission-acceptance.js'
 import { prepareAcpAdmission, prepareAcpMessage, type PreparedAdmission } from './admission.js'
 import { StandaloneActivity } from './agent-activity.js'
-import {
-  buildDriverPromptBlocks,
-  resolveLiveCwd,
-  resolveTargetModelAndEffort,
-  resolveBrainReader,
-} from './driver-helpers.js'
+import { buildDriverPromptBlocks, resolveLiveCwd, resolveTargetModelAndEffort, resolveBrainReader } from './driver-helpers.js'
 import { DriverConversations, type ConversationDeps } from './driver-conversations.js'
 import type { BrainReaderDep } from '../journal/recorder-types.js'
 import { buildAcpTurnPreamble } from './driver-prompt-recording.js'
@@ -40,6 +25,8 @@ import { AcpEmptyResponseError } from '../journal/turn-tail.js'
 import { ParkedPromptManager, runPromptWithSoftYield } from './parked-prompt.js'
 import { createStepUsageCursor, type StepUsageCursor } from '../journal/step-usage.js'
 import { AcpPromptQueue, type AcpSteeringMode, type AcpSteeringProbe } from './prompt-queue.js'
+import { getActiveSubagentsRuntime, subscribeSubagentWakeups } from '../subagents-host.js'
+import { AcpWakeupQueue, buildSubagentWakeupMessage, isSubagentWakeupMessage } from './wakeup-queue.js'
 
 export interface AcpAgentDriverDeps extends ConversationDeps {
   /** The live Swarm reader, or a getter resolved once per turn inside executeTurn. */
@@ -75,6 +62,8 @@ export class AcpAgentDriver {
   private readonly activity: StandaloneActivity
   private readonly parkedPrompts: ParkedPromptManager
   private readonly promptQueue: AcpPromptQueue
+  private readonly wakeupQueue = new AcpWakeupQueue()
+  private readonly unsubscribeWakeups: () => void
   private disposed = false
 
   constructor(private readonly deps: AcpAgentDriverDeps) {
@@ -84,6 +73,12 @@ export class AcpAgentDriver {
     this.parkedPrompts = new ParkedPromptManager(deps.ctx, {
       onError: (error) => deps.ctx.logger.warn('dsh-agy-acp: parked prompt failure', error),
       onStopped: (sessionId) => this.promptQueue.suppressDrain(sessionId),
+    })
+    this.unsubscribeWakeups = subscribeSubagentWakeups((event) => {
+      const agentsSvc = (deps.ctx as unknown as { agents?: { get?(id: string): Agent | undefined } }).agents
+      const agent = agentsSvc?.get?.(event.parentSessionId)
+      if (!agent || !this.isAgySession(agent)) return
+      this.enqueueSubagentWakeup(agent, buildSubagentWakeupMessage(event))
     })
   }
 
@@ -113,12 +108,18 @@ export class AcpAgentDriver {
   private isBusyForImmediateTurn(agent: Agent): boolean { return this.isActive(agent) || this.parkedPrompts.has(agent.id) || this.conversations.isRetiring(agent.id) }
   updateQueue(agent: Agent, request: SessionUpdateQueueRequest): SessionUpdateQueueValue { return this.promptQueue.updateQueue(agent, request, this.isBusyForImmediateTurn(agent)) }
 
+  private finishIdleAndDrain(agent: Agent, checkCompaction: boolean): void {
+    const idle = !this.disposed && !this.isBusyForImmediateTurn(agent)
+    const drainUser = idle && this.promptQueue.shouldDrain(agent)
+    const drainWake = idle && !drainUser && this.wakeupQueue.hasPending(agent.id)
+    if (checkCompaction) this.checkCompaction(agent, drainUser || drainWake)
+    if (drainUser) this.drainNextQueued(agent)
+    else if (drainWake) this.drainNextWakeup(agent)
+  }
   private afterActivity(agent: Agent, active: ActiveAgyTurn): void {
     if (this.activeTurns.get(agent.id) !== active) return
     this.activeTurns.delete(agent.id)
-    const willDrain = !this.disposed && !this.isBusyForImmediateTurn(agent) && this.promptQueue.shouldDrain(agent)
-    if (active.checkCompaction) this.checkCompaction(agent, willDrain)
-    if (willDrain) this.drainNextQueued(agent)
+    this.finishIdleAndDrain(agent, Boolean(active.checkCompaction))
   }
 
   private drainNextQueued(agent: Agent): void {
@@ -144,12 +145,33 @@ export class AcpAgentDriver {
     try { if (hooks) void Promise.resolve(hooks.noteTurnSettled(agent, deferStart ? { deferStart: true } : undefined)).catch(warn) } catch { warn() }
   }
 
+  private enqueueSubagentWakeup(agent: Agent, message: UserMessage): void {
+    if (this.disposed || this.deps.sessionStore.isChanging(agent.id) || !this.isAgySession(agent)) return
+    this.wakeupQueue.enqueue(agent.id, message)
+    if (!this.isBusyForImmediateTurn(agent)) this.drainNextWakeup(agent)
+  }
+  private drainNextWakeup(agent: Agent): void {
+    if (this.disposed || this.deps.sessionStore.isChanging(agent.id) || !this.isAgySession(agent) || this.isBusyForImmediateTurn(agent)) return
+    const batch = this.wakeupQueue.takeBatch(agent.id)
+    if (!batch) return
+    const done = () => { this.wakeupQueue.clearClaiming(agent.id) }
+    try {
+      void this.launchTurn(agent, new AbortController().signal, (s) => prepareAcpMessage(this.deps.ctx, agent, batch, s), {
+        onCommitted: done,
+        onPreCommitFailure: (e) => { done(); this.deps.ctx.logger.warn('dsh-agy-acp: failed to dispatch subagent wakeup', e) },
+      }).catch(() => {})
+    } catch { done() }
+  }
   watchAgent(agent: Agent): void {
     this.activity.watch(agent, () => {
       if (this.disposed) throw this.busy('ACP driver is closing.')
       if (this.isAgySession(agent) || this.deps.sessionStore.isChanging(agent.id) || this.activeTurns.has(agent.id)) {
         throw this.busy('This session cannot wake the native DSH engine.')
       }
+    }, (message) => {
+      if (this.disposed || !this.isAgySession(agent) || !isSubagentWakeupMessage(message)) return false
+      this.enqueueSubagentWakeup(agent, message)
+      return true
     })
   }
 
@@ -160,6 +182,8 @@ export class AcpAgentDriver {
     this.streamAttempts.delete(id)
     this.deps.compaction?.forget?.(id)
     this.promptQueue.releaseSession(id)
+    this.wakeupQueue.releaseSession(id)
+    getActiveSubagentsRuntime()?.clearSession(id)
     this.parkedPrompts.abort(id)
     const active = this.activeTurns.get(id)
     if (active) {
@@ -297,9 +321,7 @@ export class AcpAgentDriver {
       if (!this.parkedPrompts.failResumedUpdate(agent.id, error)) this.activeTurns.get(agent.id)?.controller.abort(error)
     }
     const forwardWorkspaceInstructions = this.deps.config.forwardWorkspaceInstructions?.get?.() ?? true
-    const promptAssembly = await assembleAcpSystemPrompt(
-      this.deps.ctx, agent, signal,
-    )
+    const promptAssembly = await assembleAcpSystemPrompt(this.deps.ctx, agent, signal)
     const turnPreamble = buildAcpTurnPreamble({
       session: agent.session, turn: turnNumber, cwd, userMessage: prepared.message, promptAssembly, forwardWorkspaceInstructions,
       ...(targetSelection.modelId ? { modelId: targetSelection.modelId } : {}),
@@ -307,18 +329,10 @@ export class AcpAgentDriver {
     })
 
     const recorder = createAcpTurnRecorder({
-      ctx: this.deps.ctx,
-      agent,
-      session,
-      dshSessionId: sessionId,
-      turn: turnNumber,
-      modelId: targetSelection.modelId,
-      nextRevision: () => this.nextStreamRevision(sessionId),
-      nextAttempt: () => this.nextStreamAttempt(sessionId),
-      brainReader: resolveBrainReader(this.deps.brainReader),
-      getAcpSessionId: () => acpSessionId,
-      getStepUsage: () => stepUsage,
-      onFailure: onUpdateFailure,
+      ctx: this.deps.ctx, agent, session, dshSessionId: sessionId, turn: turnNumber, modelId: targetSelection.modelId,
+      nextRevision: () => this.nextStreamRevision(sessionId), nextAttempt: () => this.nextStreamAttempt(sessionId),
+      brainReader: resolveBrainReader(this.deps.brainReader), getAcpSessionId: () => acpSessionId,
+      getStepUsage: () => stepUsage, onFailure: onUpdateFailure,
     })
     recorder.startTurn(prepared.message, turnPreamble)
     onAccepted()
@@ -329,27 +343,16 @@ export class AcpAgentDriver {
       const conversation = await this.conversations.open(agent, cwd, targetSelection, promptAssembly.append, signal)
       const { link, acpSessionId: activeAcpId } = conversation
       acpSessionId = activeAcpId
-      const { blocks: acpPrompt, nextSyncedCount } = buildDriverPromptBlocks(
-        agent,
-        {
-          userMessageContent: [...prepared.message.content],
-          latestAcpBlocks: prepared.latestAcpBlocks,
-          contextMessages: turnPreamble.contextMessages,
-        },
-        conversation.isFresh,
-        conversation.syncedCount,
-        forwardWorkspaceInstructions,
-      )
+      const { blocks: acpPrompt, nextSyncedCount } = buildDriverPromptBlocks(agent, {
+        userMessageContent: [...prepared.message.content], latestAcpBlocks: prepared.latestAcpBlocks, contextMessages: turnPreamble.contextMessages,
+      }, conversation.isFresh, conversation.syncedCount, forwardWorkspaceInstructions)
 
       // CE-6 fail-closed: an empty prompt is never sent to the agent, and no text is fabricated for it.
       if (acpPrompt.length === 0) {
         throw new Error('dsh-agy-acp: refusing to send an empty ACP prompt (no user input in this turn)')
       }
 
-      recordForwardedPrompt(this.deps.ctx, agent.session, {
-        sectionNames: [...promptAssembly.sectionNames],
-        forwardedContexts: [...promptAssembly.forwardedContexts],
-      })
+      recordForwardedPrompt(this.deps.ctx, agent.session, { sectionNames: [...promptAssembly.sectionNames], forwardedContexts: [...promptAssembly.forwardedContexts] })
 
       let compactAfterRelease = false
       let occupancy: { used: number; size: number } | undefined
@@ -357,8 +360,7 @@ export class AcpAgentDriver {
         response: Awaited<ReturnType<typeof link.prompt>>, aborted: boolean, phase?: 'parked',
       ) => {
         if (phase === 'parked') {
-          // The original turn is already closed; reconcile ledger without appending an orphan
-          // chat row outside a turn, warn on any unattributed remainder, and record full telemetry.
+          // Reconcile ledger and telemetry after the parked turn closes without appending orphan chat rows.
           const usage = parsePromptResponseUsage(response)
           const reconciled = stepUsage?.reconcile(usage)
           if (reconciled?.remainder && (reconciled.remainder.totalTokens ?? 0) > 0) {
@@ -406,9 +408,7 @@ export class AcpAgentDriver {
         },
         onInvalidated: () => this.conversations.retire(sessionId, activeAcpId),
         onReleased: () => {
-          const willDrain = !this.disposed && !this.isBusyForImmediateTurn(agent) && this.promptQueue.shouldDrain(agent)
-          if (compactAfterRelease) this.checkCompaction(agent, willDrain)
-          if (willDrain) this.drainNextQueued(agent)
+          this.finishIdleAndDrain(agent, compactAfterRelease)
         },
         recorder,
         quietMs: this.deps.quietMs,
@@ -463,9 +463,7 @@ export class AcpAgentDriver {
       await commitFinalWatermark(response, aborted)
     } catch (err) {
       if (!signal.aborted || updateFailure !== undefined) this.conversations.invalidate(sessionId)
-      // A cancel we triggered for a persistence failure is an error outcome, not a user abort.
-      // The update failure is the original cause: a rejected prompt only reports the
-      // aborted link, so the turn is closed with, and later rethrown as, that failure.
+      // Cancel triggered by a persistence failure is an error outcome; preserve `updateFailure` as root cause.
       const failure = updateFailure ?? err
       let recorderFailure: unknown
       try {
@@ -483,6 +481,8 @@ export class AcpAgentDriver {
 
   async dispose(): Promise<void> {
     this.disposed = true
+    this.unsubscribeWakeups()
+    this.wakeupQueue.dispose()
     this.promptQueue.dispose()
     const active = [...this.activeTurns.values()]
     for (const turn of active) { turn.cancelCause ??= { kind: 'disposed' }; turn.controller.abort() }

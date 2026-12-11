@@ -36,6 +36,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { emitAgentEvent, type Agent } from '@deepseek-ai/dsh-agent'
 
 type AgentSend = Agent['send']
+type InterceptNativeWake = (message: Parameters<AgentSend>[0], target: Parameters<AgentSend>[1]) => boolean
 type AgentWhenIdle = Agent['whenIdle']
 type AgentStatus = 'idle' | 'running'
 
@@ -44,6 +45,8 @@ interface AgentRecord {
   readonly agent: Agent
   /** Owner assertion consulted by the wake guard (ACP-only sessions refuse native wakes). */
   assertNativeWake?: () => void
+  /** Optional wake interceptor (e.g. route DSH subagent messages to ACP instead of native DSH). */
+  onInterceptWake?: InterceptNativeWake
   /** Whether the wake guard was installed, even if the agent exposed no `send`. */
   guardInstalled: boolean
   restoreSend?: () => void
@@ -81,10 +84,11 @@ export class StandaloneActivity {
    * @param agent - the attached agent whose native wake must be refused.
    * @param assertNativeWake - owner assertion; throwing refuses the wake.
    */
-  watch(agent: Agent, assertNativeWake: () => void): void {
+  watch(agent: Agent, assertNativeWake: () => void, onInterceptWake?: InterceptNativeWake): void {
     if (this.disposed) return
     const record = this.ensure(agent)
     record.assertNativeWake = assertNativeWake
+    record.onInterceptWake = onInterceptWake
     if (!record.guardInstalled) {
       record.guardInstalled = true
       record.restoreSend = installWakeGuard(agent, record)
@@ -238,7 +242,10 @@ function installWakeGuard(agent: Agent, record: AgentRecord): (() => void) | und
   const base: AgentSend | undefined = agent.send
   if (typeof base !== 'function') return undefined
   const guarded: AgentSend = (message, target, wakeup) => {
-    if (wakeup === true) record.assertNativeWake?.()
+    if (wakeup === true) {
+      if (record.onInterceptWake?.(message, target) === true) return
+      record.assertNativeWake?.()
+    }
     base.call(agent, message, target, wakeup)
   }
   Object.defineProperty(agent, 'send', { value: guarded, writable: true, enumerable: false, configurable: true })

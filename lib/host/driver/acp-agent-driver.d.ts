@@ -1,13 +1,4 @@
-/**
- * Standalone ACP Agent Driver for `@xiaoxia/dsh-agy-acp`.
- *
- * Completely decouples Antigravity ACP from DSH's `ctx.llm` provider registry and
- * `ReactLoopAgent`: DSH sessions pass through `SessionController.prompt` / `cancel`
- * untouched, while AGY sessions run directly against `agy acp` and persist native
- * DSH `SessionEvent`s.
- *
- * @module host/driver/acp-agent-driver
- */
+/** Standalone ACP Agent Driver for `@xiaoxia/dsh-agy-acp`. @module host/driver/acp-agent-driver */
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
 import type { SessionPromptRequest, SessionPromptValue, SessionUpdateQueueRequest, SessionUpdateQueueValue } from '@deepseek-ai/dsh-api-session-controller';
@@ -54,6 +45,8 @@ export declare class AcpAgentDriver {
     private readonly activity;
     private readonly parkedPrompts;
     private readonly promptQueue;
+    private readonly wakeupQueue;
+    private readonly unsubscribeWakeups;
     private disposed;
     constructor(deps: AcpAgentDriverDeps);
     private nextStreamRevision;
@@ -65,9 +58,12 @@ export declare class AcpAgentDriver {
     canSteer(agent: Agent): AcpSteeringMode;
     private isBusyForImmediateTurn;
     updateQueue(agent: Agent, request: SessionUpdateQueueRequest): SessionUpdateQueueValue;
+    private finishIdleAndDrain;
     private afterActivity;
     private drainNextQueued;
     private checkCompaction;
+    private enqueueSubagentWakeup;
+    private drainNextWakeup;
     watchAgent(agent: Agent): void;
     releaseSession(agent: Agent): void;
     cancelSession(id: string): boolean;
