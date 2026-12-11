@@ -456,8 +456,10 @@ test('AgySettingsPage QuotaBucketRow guards NaN remainingFraction and applies >5
             name: 'Gemini Models',
             buckets: [
               { id: 'b-ok', name: 'OK', remainingFraction: 0.67, resetTime: '1d' },
-              { id: 'b-warn', name: 'Warn', remainingFraction: 0.42, resetTime: '1d' },
-              { id: 'b-low', name: 'Low', remainingFraction: 0.15, resetTime: '1d' },
+              { id: 'b-above-50', name: 'Just above 50%', remainingFraction: 0.501, resetTime: '1d' },
+              { id: 'b-warn', name: 'At 50%', remainingFraction: 0.5, resetTime: '1d' },
+              { id: 'b-above-25', name: 'Just above 25%', remainingFraction: 0.251, resetTime: '1d' },
+              { id: 'b-low', name: 'At 25%', remainingFraction: 0.25, resetTime: '1d' },
               { id: 'b-nan', name: 'Bad', remainingFraction: Number.NaN, resetTime: '1d' },
             ],
           },
@@ -483,8 +485,10 @@ test('AgySettingsPage QuotaBucketRow guards NaN remainingFraction and applies >5
   }))
   assert.deepEqual(levels, [
     { level: 'ok', text: 'settings.account.quotaRemaining:{"pct":67}' },
-    { level: 'warn', text: 'settings.account.quotaRemaining:{"pct":42}' },
-    { level: 'low', text: 'settings.account.quotaRemaining:{"pct":15}' },
+    { level: 'ok', text: 'settings.account.quotaRemaining:{"pct":50}' },
+    { level: 'warn', text: 'settings.account.quotaRemaining:{"pct":50}' },
+    { level: 'warn', text: 'settings.account.quotaRemaining:{"pct":25}' },
+    { level: 'low', text: 'settings.account.quotaRemaining:{"pct":25}' },
     { level: 'low', text: 'settings.account.quotaRemaining:{"pct":0}' },
   ])
 }))

@@ -67,8 +67,9 @@ function SettingRow({ title, description, badge, disabled, children }: {
 
 function QuotaBucketRow({ bucket, t }: { bucket: AgyAuthQuotaBucket; t: AgyTranslate }) {
   const rawFraction = Number.isFinite(bucket.remainingFraction) ? bucket.remainingFraction : 0
-  const pct = Math.max(0, Math.min(100, Math.round(rawFraction * 100)))
-  const level = quotaLevelForPct(pct)
+  const rawPct = Math.max(0, Math.min(100, rawFraction * 100))
+  const pct = Math.round(rawPct)
+  const level = quotaLevelForPct(rawPct)
   const resetLabel = bucket.resetTime ? formatResetTime(bucket.resetTime) : null
   return (
     <div className="agy-acp-quota-item">
