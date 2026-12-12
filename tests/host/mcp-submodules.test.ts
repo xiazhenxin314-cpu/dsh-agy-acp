@@ -11,8 +11,10 @@ import { FamilyDefaultTracker } from '../../lib/host/gate/family-defaults.js'
 import { createAgyRuntimeProjectionDefinition } from '../../lib/host/gate/projection.js'
 import { McpBridge } from '../../lib/host/mcp/mcp-bridge.js'
 import { apply as applyBridge, name as bridgeName } from '../../lib/host/bridge.js'
-import { getActiveBridgeRuntime } from '../../lib/host/bridge-host.js'
+import { getActiveBridgeRuntime, registerBridgeRuntime } from '../../lib/host/bridge-host.js'
+import { DriverConversations } from '../../lib/host/driver/driver-conversations.js'
 import { registerAgyWebRoutes } from '../../lib/host/routes/api.js'
+import { registerSubagentsRuntime } from '../../lib/host/subagents-host.js'
 import {
   getSubmodulesStatus,
   isBridgePluginEnabled,
@@ -569,5 +571,118 @@ describe('unified ./bridge submodule, live scoped tool bridging, and present del
     await store.close()
     getActiveBridgeRuntime()?.clearSession('sess-opt-1')
     bridgeHost.disposeAll()
+  })
+})
+
+describe('DriverConversations tenant lifetime across ./bridge and ./subagents (O2)', () => {
+  const bridges: McpBridge[] = []
+
+  afterEach(async () => {
+    for (const b of bridges.splice(0)) await b.close()
+  })
+
+  const memoryTool = { name: 'memory_recall', description: 'Read memory', inputSchema: { type: 'object', properties: {} } }
+
+  function fakeBridgeRuntime(): any {
+    return {
+      describeTools: () => [memoryTool],
+      callTool: async (name: string) => ({ content: [{ type: 'text', text: `called:${name}` }] }),
+      assembleContext: async () => ({ sections: [], exemptRuntimePrefixes: [], exemptCompactionMarkers: [] }),
+      getExemptRuntimePrefixes: () => [],
+      getExemptCompactionMarkers: () => [],
+      getUnwrapToolNames: () => new Set<string>(),
+      getCordisDefaultEnabled: () => false,
+      isSessionCordisEnabled: () => false,
+      setSessionCordisEnabled: () => {},
+      clearSession: () => {},
+    }
+  }
+
+  function fakeSubagentsRuntime(): any {
+    return {
+      describeTools: () => [],
+      ownsTool: () => false,
+      callTool: async () => ({ content: [] }),
+      clearSession: () => {},
+      subscribeWakeup: () => () => {},
+    }
+  }
+
+  async function makeConversations() {
+    const bridge = new McpBridge({ keepAliveMs: 5000 })
+    bridges.push(bridge)
+    await bridge.start()
+    const conversations = new DriverConversations({
+      ctx: {} as never,
+      pool: {} as never,
+      sessionStore: {} as never,
+      mcpBridge: bridge,
+      config: {} as never,
+    })
+    const internals = conversations as unknown as { tenants: Map<string, string>; live: Map<string, unknown> }
+    const seedTenant = (sessionId: string) => {
+      const reg = bridge.registerTenant({ listTools: () => [memoryTool], callTool: async (name) => ({ content: [{ type: 'text', text: `called:${name}` }] }) })
+      internals.tenants.set(sessionId, reg.tenantKey)
+      internals.live.set(sessionId, { acpSessionId: 'acp-o2' })
+      return reg
+    }
+    // A live ACP peer holds this bearer: 401 means DriverConversations revoked it.
+    const probeTenant = async (reg: { url: string; secret: string }) => {
+      const res = await fetch(reg.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${reg.secret}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      })
+      await res.text()
+      return res.status
+    }
+    return { conversations, internals, seedTenant, probeTenant }
+  }
+
+  it('preserves the shared tenant when ./subagents alone deactivates and releases it once both submodules are gone', async () => {
+    const h = await makeConversations()
+    const unregisterBridge = registerBridgeRuntime(fakeBridgeRuntime())
+    const unregisterSubagents = registerSubagentsRuntime(fakeSubagentsRuntime())
+    try {
+      const reg = h.seedTenant('sess-o2')
+      assert.equal(await h.probeTenant(reg), 200)
+
+      // ./subagents goes away while ./bridge still serves tools on the same tenant.
+      unregisterSubagents()
+      assert.equal(h.internals.live.size, 0, 'the next turn must re-open and reload the updated tool list')
+      assert.equal(h.internals.tenants.has('sess-o2'), true, 'the still-active peer keeps the tenant alive')
+      assert.equal(await h.probeTenant(reg), 200, 'the ACP peer must not get HTTP 401 while ./bridge is active')
+
+      // Both gone -> the shared tenant is finally revoked.
+      unregisterBridge()
+      assert.equal(h.internals.tenants.size, 0)
+      assert.equal(await h.probeTenant(reg), 401)
+    } finally {
+      unregisterSubagents()
+      unregisterBridge()
+      h.conversations.dispose()
+    }
+  })
+
+  it('is symmetric: deactivating ./bridge alone keeps the tenant while ./subagents stays active', async () => {
+    const h = await makeConversations()
+    const unregisterBridge = registerBridgeRuntime(fakeBridgeRuntime())
+    const unregisterSubagents = registerSubagentsRuntime(fakeSubagentsRuntime())
+    try {
+      const reg = h.seedTenant('sess-o2-sym')
+      assert.equal(await h.probeTenant(reg), 200)
+
+      unregisterBridge()
+      assert.equal(h.internals.tenants.has('sess-o2-sym'), true, 'the still-active ./subagents keeps the tenant alive')
+      assert.equal(await h.probeTenant(reg), 200)
+
+      unregisterSubagents()
+      assert.equal(h.internals.tenants.size, 0)
+      assert.equal(await h.probeTenant(reg), 401)
+    } finally {
+      unregisterSubagents()
+      unregisterBridge()
+      h.conversations.dispose()
+    }
   })
 })

@@ -103,5 +103,8 @@
   "settings.runtime.defaultSubagentModel": "默认 DSH 子代理模型",
   "settings.runtime.defaultSubagentModelDesc": "当 Antigravity 唤起 DSH 多模型子代理且未指定 provider/model 时优先使用该模型（绝不继承 AGY 根引擎）。",
   "settings.runtime.defaultSubagentModelAuto": "自动（DSH 默认或首个可用模型）",
-  "settings.runtime.defaultSubagentModelEmpty": "暂无可用 DSH 模型"
+  "settings.runtime.defaultSubagentModelEmpty": "暂无可用 DSH 模型",
+  "settings.runtime.defaultSubagentEffort": "默认 DSH 子代理推理等级",
+  "settings.runtime.defaultSubagentEffortAuto": "模型默认",
+  "settings.runtime.defaultSubagentEffortStale": "{effort}（当前模型不支持）"
 }

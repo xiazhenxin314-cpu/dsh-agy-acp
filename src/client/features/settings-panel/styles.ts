@@ -87,6 +87,8 @@ export const settingsPanelCss = `
 }
 .agy-acp-settings-rows { display: grid; gap: 12px; }
 .agy-acp-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; transition: opacity var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)); }
+.agy-acp-settings-row[data-layout="stacked"] { flex-direction: column; align-items: stretch; gap: 10px; }
+.agy-acp-settings-row[data-layout="stacked"] .agy-acp-settings-control { flex-wrap: wrap; justify-content: flex-end; }
 .agy-acp-settings-row[data-disabled="true"] { opacity: .48; }
 .agy-acp-settings-row[data-disabled="true"] .agy-acp-settings-label { color: var(--dsw-alias-label-tertiary); }
 .agy-acp-settings-row + .agy-acp-settings-row,

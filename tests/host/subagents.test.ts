@@ -33,13 +33,20 @@ import { listSelectableSubagentModels, resolveSubagentRoute } from '../../lib/ho
 import { createSubagentsRuntime } from '../../lib/host/subagents/runtime.js'
 
 function createFakeLlmContext(opts?: {
-  readonly models?: readonly { readonly provider: string; readonly model: string; readonly name?: string }[]
+  readonly models?: readonly {
+    readonly provider: string
+    readonly model: string
+    readonly name?: string
+    /** Reasoning efforts the live model advertises; omit for `medium`, `[]` for a non-reasoning model. */
+    readonly efforts?: readonly { readonly id: string; readonly name: string }[]
+  }[]
   readonly subagentPolicy?: {
     readonly allowed?: readonly { readonly provider: string; readonly model: string }[]
     readonly defaultRoute?: { readonly provider: string; readonly model: string }
   }
   readonly resolveCallConfig?: (input: { provider: string; model: string; reasoningEffort?: string }) => Promise<void>
   readonly subagents?: Record<string, unknown>
+  readonly sessions?: Record<string, unknown>
   readonly webServer?: Record<string, unknown>
 }) {
   const models = opts?.models ?? [
@@ -47,6 +54,7 @@ function createFakeLlmContext(opts?: {
     { provider: 'openai', model: 'gpt-5.2', name: 'GPT-5.2' },
   ]
   const providers = [...new Set(models.map((m) => m.provider))].map((id) => ({ id, name: id.toUpperCase() }))
+  const effortsOf = (model: (typeof models)[number]) => model.efforts ?? [{ id: 'medium', name: 'Medium' }]
   const services: Record<string, unknown> = {
     llm: {
       listProviders: () => providers,
@@ -59,6 +67,18 @@ function createFakeLlmContext(opts?: {
             contextWindow: 128_000,
             reasoning: { efforts: [{ id: 'medium', name: 'Medium' }], defaultEffort: 'medium' },
           })),
+      // The catalog reads efforts from `resolveModelInfo`, so this is what decides
+      // whether a persisted `reasoningEffort` is still valid for the model.
+      resolveModelInfo: async (providerId: string, modelId: string) => {
+        const model = models.find((m) => m.provider === providerId && m.model === modelId)
+        if (!model) return undefined
+        const efforts = effortsOf(model)
+        return {
+          context: { contextWindow: 128_000 },
+          inputModalities: ['text'],
+          reasoning: { efforts, ...(efforts.length > 0 ? { defaultEffort: efforts[0]!.id } : {}) },
+        }
+      },
       resolveCallConfig: opts?.resolveCallConfig ?? (async () => ({})),
     },
     ...(opts?.subagentPolicy
@@ -70,6 +90,7 @@ function createFakeLlmContext(opts?: {
         }
       : {}),
     ...(opts?.subagents ? { subagents: opts.subagents } : {}),
+    ...(opts?.sessions ? { sessions: opts.sessions } : {}),
     ...(opts?.webServer ? { webServer: opts.webServer } : {}),
   }
   return {
@@ -104,6 +125,19 @@ function createFakeAgent(id = 'sess-root'): Agent {
     whenIdle: async () => {},
     runMaintenance: async (fn: (s: AbortSignal) => Promise<unknown>) => fn(new AbortController().signal),
   } as unknown as Agent
+}
+
+/** A child -> parent `send_message` delivery exactly as DSH records it. */
+function agentMessageToParent(text: string, senderSessionId: string): UserMessage {
+  return createUserMessage({
+    content: [{ type: 'text', text }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId } as unknown as UserMessage['source'],
+  })
+}
+
+function textOf(message: UserMessage | undefined): string {
+  if (!message) return ''
+  return message.content.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
 }
 
 describe('subagents: decoupled model pool & 4-tier route resolver', () => {
@@ -183,6 +217,62 @@ describe('subagents: decoupled model pool & 4-tier route resolver', () => {
     })
     assert.equal(r3.source, 'dsh-settings-default')
     assert.equal(r3.provider, 'anthropic')
+  })
+
+  it('E1: forwards a persisted agyDefaultModel.reasoningEffort the model still offers', async () => {
+    const ctx = createFakeLlmContext()
+    const resolved = await resolveSubagentRoute({
+      ctx,
+      requested: {},
+      agyDefaultModel: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'medium' },
+    })
+    assert.equal(resolved.source, 'agy-settings-default')
+    assert.equal(resolved.reasoningEffort, 'medium')
+  })
+
+  it('E1 P0: drops a stale persisted reasoningEffort instead of bricking every default spawn', async () => {
+    const ctx = createFakeLlmContext()
+    const warnings: string[] = []
+    ;(ctx as unknown as { logger: { warn: (message: string) => void } }).logger.warn = (message: string) => {
+      warnings.push(message)
+    }
+    const resolved = await resolveSubagentRoute({
+      ctx,
+      requested: {},
+      agyDefaultModel: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'unsupported-turbo' },
+    })
+    assert.equal(resolved.source, 'agy-settings-default')
+    assert.equal(resolved.provider, 'deepseek')
+    assert.equal(resolved.reasoningEffort, undefined)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0]!, /unsupported-turbo/)
+
+    // A non-reasoning model (`efforts: []`) must degrade the same way.
+    const noEffortCtx = createFakeLlmContext({ models: [{ provider: 'deepseek', model: 'deepseek-chat', efforts: [] }] })
+    const noEffort = await resolveSubagentRoute({
+      ctx: noEffortCtx,
+      requested: {},
+      agyDefaultModel: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'medium' },
+    })
+    assert.equal(noEffort.reasoningEffort, undefined)
+
+    // An AGY-explicit effort stays fail-closed: it reaches preflight unchanged.
+    const seen: (string | undefined)[] = []
+    const strictCtx = createFakeLlmContext({
+      resolveCallConfig: async (input) => {
+        seen.push(input.reasoningEffort)
+        throw new Error('UNSUPPORTED_REASONING_EFFORT')
+      },
+    })
+    await assert.rejects(
+      () => resolveSubagentRoute({
+        ctx: strictCtx,
+        requested: { reasoningEffort: 'unsupported-turbo' },
+        agyDefaultModel: { provider: 'deepseek', model: 'deepseek-chat' },
+      }),
+      /UNSUPPORTED_REASONING_EFFORT/,
+    )
+    assert.deepEqual(seen, ['unsupported-turbo'])
   })
 
   it('blocks agy-acp leakage, partial args, empty pools, and failed preflight checks', async () => {
@@ -286,6 +376,9 @@ describe('subagents: native ctx.subagents runtime & 5 MCP tools', () => {
       assert.equal(wakeups[0]!.parentSessionId, 'sess-root')
       assert.equal(wakeups[0]!.childName, 'researcher')
       assert.match(wakeups[0]!.text, /Audit complete: 0 critical bugs\./)
+      // Without a readable child log the O1 flag stays conservatively false.
+      assert.equal(wakeups[0]!.messagedParentLast, false)
+      assert.equal(wakeups[0]!.stopReason, 'completed')
 
       runtime.clearSession('sess-root')
       assert.equal(disposedCount, 0)
@@ -373,6 +466,66 @@ describe('subagents: native ctx.subagents runtime & 5 MCP tools', () => {
     await new Promise((r) => setTimeout(r, 15))
     assert.equal(wakeups.length, 0)
     await runtime.dispose()
+  })
+
+  it('O1: flags messagedParentLast when the child\'s final turn ends with send_message to lead', async () => {
+    let resolveChild!: (v: { stopReason: string; output: { type: string; text: string }[] }) => void
+    const childPromise = new Promise<{ stopReason: string; output: { type: string; text: string }[] }>((r) => {
+      resolveChild = r
+    })
+    // A real child log: the last turn's last tool call is `send_message` addressed to `lead`.
+    const childEvents = [
+      { type: 'turn/start', seq: 0, time: 0, data: { turn: 1 } },
+      {
+        type: 'tool/call',
+        seq: 1,
+        time: 0,
+        data: { turn: 1, step: 0, callId: 'call-1', name: 'send_message', arguments: JSON.stringify({ agent: 'lead', message: '已把结果汇报给 lead。' }) },
+      },
+      { type: 'tool/result', seq: 2, time: 0, data: { turn: 1, step: 0, message: { role: 'tool', blocks: [] } } },
+    ]
+    const ctx = createFakeLlmContext({
+      sessions: {
+        get: (id: string) => (id === 'child-1'
+          ? { seq: childEvents.length, readEvents: async () => childEvents }
+          : undefined),
+      },
+      subagents: {
+        startActivation: async () => ({
+          childId: 'child-1',
+          name: 'researcher',
+          result: childPromise,
+          dispose: async () => {},
+        }),
+        listDescendants: async () => [],
+      },
+    })
+    const runtime = createSubagentsRuntime({
+      ctx,
+      writer: createFakeConfigWriter({ provider: 'openai', model: 'gpt-5.2' }),
+    })
+    const wakeups: SubagentWakeupEvent[] = []
+    const unsub = runtime.subscribeWakeup((e) => wakeups.push(e))
+    try {
+      const spawned = await runtime.callTool(
+        'sess-root',
+        createFakeAgent('sess-root'),
+        'dsh_subagent_spawn',
+        { prompt: 'Implement O1' },
+        new AbortController().signal,
+      )
+      assert.equal(spawned.isError, undefined)
+
+      resolveChild({ stopReason: 'completed', output: [{ type: 'text', text: '已把结果汇报给 lead。' }] })
+      await new Promise((r) => setTimeout(r, 20))
+      assert.equal(wakeups.length, 1)
+      assert.equal(wakeups[0]!.messagedParentLast, true)
+      assert.equal(wakeups[0]!.stopReason, 'completed')
+      assert.equal(wakeups[0]!.body, '已把结果汇报给 lead。')
+    } finally {
+      unsub()
+      await runtime.dispose()
+    }
   })
 
   it('F7 regression: resolves exact childId before name, prefers active over settled, and rejects ambiguous active names', async () => {
@@ -557,6 +710,91 @@ describe('subagents: single-main-loop guard & non-user Reactive Wakeup queue', (
     queue.commitClaimed('s1')
     queue.releaseSession('s1')
     assert.equal(queue.hasPending('s1'), false)
+  })
+
+  it('O1 regression: suppresses a settlement only when a committed child message already covered it', () => {
+    const parent = 'sess-lead'
+    // Mirrors `formatSettlementWakeup`: header, then the child's own closing body.
+    const settled = (overrides: Partial<SubagentWakeupEvent>): SubagentWakeupEvent => ({
+      parentSessionId: parent,
+      childId: 'child-1',
+      childName: 'child-1',
+      kind: 'subagent-settled',
+      text: `[DSH Subagent Settled] name=child-1 id=child-1 status=${overrides.stopReason ?? 'completed'}\n\n${overrides.body ?? ''}`,
+      ...overrides,
+    })
+    /** Deliver `text` from `child-1` the way a real parent turn does: claimed, then committed. */
+    const deliverCommitted = (text: string) => {
+      const queue = new AcpWakeupQueue()
+      queue.noteParentMessage(parent, agentMessageToParent(text, 'child-1'))
+      queue.enqueue(parent, agentMessageToParent(text, 'child-1'))
+      assert.ok(queue.claimBatch(parent))
+      queue.commitClaimed(parent)
+      return queue
+    }
+
+    // (1) The child messaged lead last and then wrote a rephrased closing confirmation: duplicate.
+    const q1 = deliverCommitted('已修好 O1 去重问题，改动 6 个文件，测试通过。')
+    try {
+      assert.equal(
+        q1.settlementWakeup(settled({ body: '已把结果汇报给 lead，任务完成。', stopReason: 'completed', messagedParentLast: true })),
+        undefined,
+      )
+      // The note is consumed once: a later settlement for the same child is never suppressed.
+      assert.ok(q1.settlementWakeup(settled({ body: '已把结果汇报给 lead。', stopReason: 'completed', messagedParentLast: true })))
+    } finally {
+      q1.dispose()
+    }
+
+    // (2) No usable tool-call evidence, but the closing body is verbatim contained in the delivery.
+    const q2 = deliverCommitted('全部测试通过：43 passed。')
+    try {
+      assert.equal(
+        q2.settlementWakeup(settled({ body: '全部测试通过：43 passed。', stopReason: 'completed', messagedParentLast: false })),
+        undefined,
+      )
+    } finally {
+      q2.dispose()
+    }
+
+    // (3) A progress update followed by a genuinely new final answer must still wake the parent.
+    const q3 = deliverCommitted('进度 50%：model-resolver 已改完。')
+    try {
+      const wake = q3.settlementWakeup(settled({
+        body: 'O1 完成：去重逻辑与回归测试全部通过。',
+        stopReason: 'completed',
+        messagedParentLast: false,
+      }))
+      assert.ok(wake)
+      assert.match(textOf(wake), /O1 完成/)
+    } finally {
+      q3.dispose()
+    }
+
+    // (4) Non-clean stops are NEVER suppressed, even when the child messaged lead last.
+    for (const stopReason of ['aborted', 'error']) {
+      const queue = deliverCommitted('已报告进度。')
+      try {
+        assert.ok(queue.settlementWakeup(settled({ body: '已报告进度。', stopReason, messagedParentLast: true })))
+      } finally {
+        queue.dispose()
+      }
+    }
+
+    // (5) A claimed-but-requeued delivery never committed, so its settlement must still arrive.
+    const q5 = new AcpWakeupQueue()
+    try {
+      q5.noteParentMessage(parent, agentMessageToParent('已把结果汇报给 lead。', 'child-1'))
+      q5.enqueue(parent, agentMessageToParent('已把结果汇报给 lead。', 'child-1'))
+      const claimed = q5.claimBatch(parent)
+      assert.ok(claimed)
+      assert.equal(q5.requeueClaimed(parent, claimed), true)
+      assert.ok(
+        q5.settlementWakeup(settled({ body: '已把结果汇报给 lead。', stopReason: 'completed', messagedParentLast: true })),
+      )
+    } finally {
+      q5.dispose()
+    }
   })
 })
 

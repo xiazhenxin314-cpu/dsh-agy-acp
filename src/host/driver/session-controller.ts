@@ -1,6 +1,7 @@
 /** Cordis's per-call SessionController context stays on the original receiver. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionController } from '@deepseek-ai/dsh-api-session-controller'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { AGY_PROVIDER_ID } from '../../shared/constants.js'
 import type { AcpSessionStore } from '../acp/session-store.js'
@@ -97,7 +98,12 @@ export function installAcpAgentDriver(
   const wrappedUpdateQueue: SessionController['updateQueue'] = async function (this: SessionController, request) {
     if (uninstalled) return updateQueue.call(this, request)
     if (isMirrorChild(request.sessionId)) return rejectReadOnlyMirror()
-    const found = await this.resolveAgent(request.sessionId)
+    // A live Agent wins over resolveAgent(), mirroring native updateQueue(): the
+    // resolver reports every subagent-owned Session as session/agent-busy, so a
+    // running continuable DSH subagent could never reach its own inbox. Native
+    // code below re-applies the ownership policy for non-continuable children.
+    const live = (ctx as unknown as { agents?: { get?(id: string): Agent | undefined } }).agents?.get?.(request.sessionId)
+    const found = live !== undefined ? { agent: live } : await this.resolveAgent(request.sessionId)
     if (uninstalled) return updateQueue.call(this, request)
     if ('error' in found) {
       if (found.error.code !== 'session/not-found') throw found.error

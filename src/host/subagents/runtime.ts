@@ -21,6 +21,7 @@ import { listSelectableSubagentModels, resolveSubagentRoute } from './model-reso
 import {
   DSH_SUBAGENT_TOOL_DESCRIPTORS,
   DSH_SUBAGENT_TOOL_NAMES,
+  extractResultText,
   formatSettlementWakeup,
   textResult,
   type SubagentResultLike,
@@ -91,6 +92,69 @@ function asRecord(raw: unknown): Record<string, unknown> {
 
 function asNonEmptyString(val: unknown): string | undefined {
   return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined
+}
+
+interface SessionEventsLike {
+  /** Synchronous event array when a future Session exposes one. */
+  readonly events?: readonly unknown[]
+  /** Next sequence number; the real DSH `Session` exposes its log length here. */
+  readonly seq?: number
+  readEvents?(fromSeq?: number): unknown
+}
+
+/** How far back a child's final turn is scanned for its last tool call. */
+const CHILD_TAIL_EVENTS = 120
+
+/** Read a bounded event-log tail; DSH's real `Session.readEvents()` is async. */
+async function readChildEventTail(session: SessionEventsLike): Promise<readonly unknown[] | undefined> {
+  if (Array.isArray(session.events)) return session.events
+  if (typeof session.readEvents !== 'function') return undefined
+  const fromSeq = typeof session.seq === 'number' && Number.isFinite(session.seq) ? Math.max(0, session.seq - CHILD_TAIL_EVENTS) : undefined
+  try {
+    const loaded: unknown = await session.readEvents(fromSeq)
+    return Array.isArray(loaded) ? loaded : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function parseToolArguments(raw: unknown): Record<string, unknown> | undefined {
+  if (typeof raw === 'string') {
+    try { return asRecord(JSON.parse(raw)) } catch { return undefined }
+  }
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined
+}
+
+/**
+ * Mirror DSH's native `omitClosingText` semantics without reaching into
+ * `dsh-subagent` internals: did the child's most recent turn end with a
+ * `send_message` tool call addressed to its parent (`lead`)?
+ *
+ * Anything else — another tool call after the message, a turn with no tool
+ * call, or an unreadable session — answers `false`, because deduplication must
+ * never suppress a wakeup on a guess.
+ */
+async function didChildMessageParentLast(ctx: Context, childId: string): Promise<boolean> {
+  try {
+    const session = getOptionalService<{ get?(id: string): SessionEventsLike | undefined }>(ctx, 'sessions')?.get?.(childId)
+      ?? getOptionalService<{ get?(id: string): { session?: SessionEventsLike } | undefined }>(ctx, 'agents')
+        ?.get?.(childId)?.session
+    if (!session) return false
+    const events = await readChildEventTail(session)
+    if (!events) return false
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = asRecord(events[index])
+      if (event.type === 'turn/start') return false
+      if (event.type !== 'tool/call') continue
+      const data = asRecord(event.data)
+      if (data.name !== 'send_message') return false
+      const args = parseToolArguments(data.arguments)
+      return args?.agent === 'lead' || args?.target === 'lead'
+    }
+    return false
+  } catch {
+    return false
+  }
 }
 
 export interface SubagentsRuntimeHandle extends SubagentsHostContract {
@@ -266,13 +330,18 @@ export function createSubagentsRuntime(deps: {
           cur?.delete(activation.childId)
           if (cur && cur.size === 0) sessions.delete(sessionId)
           if (entry.suppressed) return
-          emitWakeup({
+          const wakeup: SubagentWakeupEvent = {
             parentSessionId: sessionId,
             childId: activation.childId,
             childName: activation.name,
             kind: 'subagent-settled',
             text: formatSettlementWakeup(activation.name, activation.childId, route.provider, route.model, result),
-          })
+            body: extractResultText(result),
+            stopReason: result.stopReason || 'completed',
+          }
+          const emit = (messagedParentLast: boolean) => { if (!entry.suppressed) emitWakeup({ ...wakeup, messagedParentLast }) }
+          // Reading the child's log is async, so the flag settles before the wakeup is emitted.
+          void didChildMessageParentLast(deps.ctx, activation.childId).then(emit, () => emit(false))
         },
         (err: unknown) => {
           const cur = sessions.get(sessionId)
@@ -286,6 +355,8 @@ export function createSubagentsRuntime(deps: {
             childName: activation.name,
             kind: 'subagent-settled',
             text: `[DSH Subagent Failed] name=${activation.name} id=${activation.childId} model=${route.provider}/${route.model}\n\n${msg}`,
+            stopReason: 'error',
+            messagedParentLast: false,
           })
         },
       )

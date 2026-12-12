@@ -33,6 +33,10 @@ export class DriverConversations {
 
   constructor(private readonly deps: ConversationDeps) {
     const releaseAllTenants = () => {
+      // ./bridge and ./subagents share one MCP tenant per Session; whichever
+      // deactivates second releases it. Revoking while the peer still serves
+      // tools would leave the ACP peer holding a dead bearer (HTTP 401).
+      if (getActiveBridgeRuntime() !== null || getActiveSubagentsRuntime() !== null) return
       for (const [sessionId, key] of this.tenants) {
         this.deps.mcpBridge.releaseTenant(key)
         this.tenants.delete(sessionId)

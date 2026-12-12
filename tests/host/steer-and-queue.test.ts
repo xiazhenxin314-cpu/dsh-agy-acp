@@ -361,6 +361,76 @@ describe('Mainline A: non-interrupting steer/queue & parked anti-kill', () => {
     }
   })
 
+  it('reaches a running continuable DSH subagent inbox via updateQueue despite resolveAgent reporting session/agent-busy (D1)', async () => {
+    const h = makeHarness()
+    const subagentId = SessionId('queue-subagent-1')
+    const subagentSession = Session.create(subagentId, undefined, buildSessionHeader(subagentId, { cwd: '/repo' }) as never)
+    const subagent: any = {
+      id: subagentId,
+      session: subagentSession,
+      status: 'running',
+      inbox: makeInbox(),
+      ctx: {},
+      send: async () => {},
+      steer: () => {},
+      whenIdle: async () => {},
+      runMaintenance: (task: (signal: AbortSignal) => Promise<unknown>) => task(new AbortController().signal),
+      cancel() {},
+    }
+    // DSH's resolver reports EVERY subagent-owned live Agent as session/agent-busy
+    // (apiSessionSubagentOwnershipError), even a continuable child whose own inbox
+    // is perfectly mutable — native updateQueue() instead consults ctx.agents first.
+    const busy = () => Object.assign(new Error(`session "${subagentId}" is owned by subagent routing`), { code: 'session/agent-busy' })
+    let subagentLive = true
+    let resolveAgentCalls = 0
+    let nativeUpdateQueueCalls = 0
+    const controller: any = {
+      ctx: h.ctx,
+      resolveAgent: async (sid: string) => {
+        resolveAgentCalls += 1
+        if (sid === subagentId) throw busy()
+        return sid === h.id ? { agent: h.agent } : { error: { code: 'session/not-found' } }
+      },
+      prompt: async () => ({ accepted: true }),
+      cancel: () => ({ accepted: true }),
+      selectModel: async () => ({ accepted: true }),
+      updateQueue: async () => { nativeUpdateQueueCalls += 1; return { accepted: true } },
+    }
+    h.ctx.sessionController = controller
+    h.ctx.agents.get = (sid: string) => (subagentLive && sid === subagentId ? subagent : sid === h.id ? h.agent : undefined)
+
+    const origStateOf = h.store.stateOf
+    h.store.stateOf = (s: unknown) => (s === subagentSession ? { family: 'deepseek', turnStarted: true } : origStateOf(s))
+    const driverQueueCalls: unknown[] = []
+    const realDriverUpdateQueue = h.driver.updateQueue.bind(h.driver)
+    ;(h.driver as unknown as { updateQueue: (a: unknown, r: unknown) => unknown }).updateQueue = (a: unknown, r: unknown) => {
+      driverQueueCalls.push({ a, r })
+      return realDriverUpdateQueue(a as never, r as never)
+    }
+    const uninstall = installAcpAgentDriver(h.ctx, h.driver, h.store, true)
+    try {
+      const request = { sessionId: subagentId, itemId: 'sub-item-1', action: { kind: 'steer' } }
+      assert.deepEqual(await controller.updateQueue(request), { accepted: true })
+      assert.equal(resolveAgentCalls, 0, 'a live Agent must be used before resolveAgent() is consulted')
+      assert.equal(nativeUpdateQueueCalls, 1, 'the subagent mutation must reach the native updateQueue')
+      assert.equal(driverQueueCalls.length, 0, 'a DSH subagent must never be routed into the AGY queue')
+
+      // Control: with no live Agent the resolver path still governs, so the same
+      // request keeps failing with session/agent-busy instead of leaking through.
+      subagentLive = false
+      await assert.rejects(
+        () => controller.updateQueue(request),
+        (err: { code?: string }) => err.code === 'session/agent-busy',
+      )
+      assert.equal(resolveAgentCalls, 1)
+      assert.equal(nativeUpdateQueueCalls, 1)
+    } finally {
+      uninstall()
+      h.store.stateOf = origStateOf
+      await h.driver.dispose()
+    }
+  })
+
   it('explicit Stop cancels active turn, preserves inbox items, and NEVER auto-launches queued items', async () => {
     const h = makeHarness()
     try {

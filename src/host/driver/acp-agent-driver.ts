@@ -26,7 +26,7 @@ import { ParkedPromptManager, runPromptWithSoftYield } from './parked-prompt.js'
 import { createStepUsageCursor, type StepUsageCursor } from '../journal/step-usage.js'
 import { AcpPromptQueue, type AcpSteeringMode, type AcpSteeringProbe } from './prompt-queue.js'
 import { clearSubagentsSession, subscribeSubagentWakeups } from '../subagents-host.js'
-import { AcpWakeupQueue, buildSubagentWakeupMessage, isSubagentWakeupMessage } from './wakeup-queue.js'
+import { AcpWakeupQueue, isSubagentWakeupMessage } from './wakeup-queue.js'
 
 export interface AcpAgentDriverDeps extends ConversationDeps {
   /** The live Swarm reader, or a getter resolved once per turn inside executeTurn. */
@@ -78,7 +78,8 @@ export class AcpAgentDriver {
       const agentsSvc = (deps.ctx as unknown as { agents?: { get?(id: string): Agent | undefined } }).agents
       const agent = agentsSvc?.get?.(event.parentSessionId)
       if (!agent || !this.isAgySession(agent)) return
-      this.enqueueSubagentWakeup(agent, buildSubagentWakeupMessage(event))
+      const message = this.wakeupQueue.settlementWakeup(event)
+      if (message) this.enqueueSubagentWakeup(agent, message)
     })
   }
 
@@ -147,7 +148,7 @@ export class AcpAgentDriver {
 
   private enqueueSubagentWakeup(agent: Agent, message: UserMessage): void {
     if (this.disposed || !this.isAgySession(agent)) return
-    this.watchAgent(agent); this.wakeupQueue.enqueue(agent.id, message); this.drainNextWakeup(agent)
+    this.watchAgent(agent); this.wakeupQueue.noteParentMessage(agent.id, message); this.wakeupQueue.enqueue(agent.id, message); this.drainNextWakeup(agent)
   }
   private drainNextWakeup(agent: Agent): void {
     if (this.disposed || !this.isAgySession(agent) || this.isActive(agent) || this.parkedPrompts.has(agent.id)) return

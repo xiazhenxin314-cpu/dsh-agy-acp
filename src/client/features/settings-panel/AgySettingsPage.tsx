@@ -45,15 +45,16 @@ function SwitchControl({ checked, disabled, label, onChange }: {
   )
 }
 
-function SettingRow({ title, description, badge, disabled, children }: {
+function SettingRow({ title, description, badge, disabled, stacked, children }: {
   title: string
   description?: string
   badge?: { label: string; tone: 'success' | 'warn' | 'info' | 'muted' }
   disabled?: boolean
+  stacked?: boolean
   children: ReactNode
 }) {
   return (
-    <div className="agy-acp-settings-row" data-disabled={disabled ? 'true' : undefined}>
+    <div className="agy-acp-settings-row" data-layout={stacked ? 'stacked' : undefined} data-disabled={disabled ? 'true' : undefined}>
       <div className="agy-acp-settings-copy">
         <div className="agy-acp-settings-label-row">
           <span className="agy-acp-settings-label">{title}</span>
@@ -226,6 +227,13 @@ function encodeSubagentModelValue(ref: { readonly provider: string; readonly mod
   return ref ? `${ref.provider}\0${ref.model}` : ''
 }
 
+function carrySubagentEffort(
+  efforts: readonly { readonly id: string }[],
+  effort: string | undefined,
+): string | undefined {
+  return effort && efforts.some((e) => e.id === effort) ? effort : undefined
+}
+
 function RuntimeCard({ engine, status, subagents, subagentsSnap, t }: {
   status: AgyStatusResponse
   engine: EngineStore
@@ -240,17 +248,23 @@ function RuntimeCard({ engine, status, subagents, subagentsSnap, t }: {
     subagentsSnap.defaultModel
     && !options.some((m) => m.provider === subagentsSnap.defaultModel!.provider && m.model === subagentsSnap.defaultModel!.model),
   )
+  const savedModel = subagentsSnap.defaultModel
+  const selectedModel = savedModel ? options.find((m) => m.provider === savedModel.provider && m.model === savedModel.model) : undefined
+  const efforts = selectedModel?.efforts ?? []
+  const savedEffort = savedModel?.reasoningEffort ?? ''
+  const showEffort = Boolean(savedModel) && efforts.length > 0
+  const hasStaleEffort = Boolean(savedEffort) && !efforts.some((e) => e.id === savedEffort)
 
   return (
     <section className="agy-acp-settings-card" data-agy-card="runtime">
       <div className="agy-acp-settings-card-head"><h3 className="agy-acp-settings-card-title">{t('settings.runtime.title')}</h3></div>
       <div className="agy-acp-settings-rows">
-        <SettingRow title={t('settings.runtime.filterSidebar')} description={t('settings.runtime.filterSidebarDesc')}>
+        <SettingRow stacked title={t('settings.runtime.filterSidebar')} description={t('settings.runtime.filterSidebarDesc')}>
           <SwitchControl checked={Boolean(status.filterSidebarByEngine)}
             label={t('settings.runtime.filterSidebar')} onChange={next => { void engine.updateConfig({ filterSidebarByEngine: next }) }} />
         </SettingRow>
         {showSubagentDefault && (
-          <SettingRow title={t('settings.runtime.defaultSubagentModel')} description={t('settings.runtime.defaultSubagentModelDesc')}>
+          <SettingRow stacked title={t('settings.runtime.defaultSubagentModel')} description={t('settings.runtime.defaultSubagentModelDesc')}>
             <select
               className="agy-acp-settings-input"
               aria-label={t('settings.runtime.defaultSubagentModel')}
@@ -265,7 +279,11 @@ function RuntimeCard({ engine, status, subagents, subagentsSnap, t }: {
                 }
                 const sep = raw.indexOf('\0')
                 if (sep > 0) {
-                  void subagents?.setDefaultModel({ provider: raw.slice(0, sep), model: raw.slice(sep + 1) })
+                  const provider = raw.slice(0, sep)
+                  const model = raw.slice(sep + 1)
+                  const nextEfforts = options.find((m) => m.provider === provider && m.model === model)?.efforts ?? []
+                  const nextEffort = carrySubagentEffort(nextEfforts, savedModel?.reasoningEffort)
+                  void subagents?.setDefaultModel({ provider, model, ...(nextEffort ? { reasoningEffort: nextEffort } : {}) })
                 }
               }}
             >
@@ -283,6 +301,25 @@ function RuntimeCard({ engine, status, subagents, subagentsSnap, t }: {
                 ))
               )}
             </select>
+            {showEffort && (
+              <select
+                className="agy-acp-settings-input"
+                aria-label={t('settings.runtime.defaultSubagentEffort')}
+                title={t('settings.runtime.defaultSubagentEffort')}
+                data-agy-subagent-default-effort=""
+                value={savedEffort}
+                disabled={subagentsSnap.saving}
+                onChange={(e) => {
+                  if (!savedModel) return
+                  const nextEffort = e.currentTarget.value
+                  void subagents?.setDefaultModel({ provider: savedModel.provider, model: savedModel.model, ...(nextEffort ? { reasoningEffort: nextEffort } : {}) })
+                }}
+              >
+                <option value="">{t('settings.runtime.defaultSubagentEffortAuto')}</option>
+                {hasStaleEffort && (<option value={savedEffort}>{t('settings.runtime.defaultSubagentEffortStale', { effort: savedEffort })}</option>)}
+                {efforts.map((ef) => (<option key={ef.id} value={ef.id}>{ef.name || ef.id}</option>))}
+              </select>
+            )}
           </SettingRow>
         )}
       </div>

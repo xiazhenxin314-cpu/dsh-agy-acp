@@ -103,5 +103,8 @@
   "settings.runtime.defaultSubagentModel": "Default DSH subagent model",
   "settings.runtime.defaultSubagentModelDesc": "Used when Antigravity spawns a DSH multi-provider subagent without specifying provider/model. Never inherits the AGY root engine.",
   "settings.runtime.defaultSubagentModelAuto": "Auto (DSH default or first available)",
-  "settings.runtime.defaultSubagentModelEmpty": "No available DSH models"
+  "settings.runtime.defaultSubagentModelEmpty": "No available DSH models",
+  "settings.runtime.defaultSubagentEffort": "Default DSH subagent reasoning effort",
+  "settings.runtime.defaultSubagentEffortAuto": "Model default",
+  "settings.runtime.defaultSubagentEffortStale": "{effort} (unsupported by this model)"
 }

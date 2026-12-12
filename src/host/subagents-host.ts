@@ -21,6 +21,12 @@ export interface SubagentWakeupEvent {
   readonly childName: string
   readonly kind: 'subagent-settled' | 'agent-message'
   readonly text: string
+  /** Child's own closing text (settlement wakeups only), used for duplicate-suppression matching. */
+  readonly body?: string
+  /** Exact execution stop reason (`completed` / `aborted` / `error` / ...) when known. */
+  readonly stopReason?: string
+  /** True when the child's last action in its final turn was `send_message` to its parent. */
+  readonly messagedParentLast?: boolean
 }
 
 export type SubagentWakeupListener = (event: SubagentWakeupEvent) => void

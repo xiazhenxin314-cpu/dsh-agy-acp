@@ -169,7 +169,19 @@ export async function resolveSubagentRoute(deps: {
       source: 'explicit',
     }
   } else if (agyDefaultModel && inPool(agyDefaultModel.provider, agyDefaultModel.model)) {
-    const effort = reqEffort ?? agyDefaultModel.reasoningEffort
+    const modelEntry = pool.selectableModels.find((c) => sameRoute(c, agyDefaultModel))
+    const persistedEffort = agyDefaultModel.reasoningEffort?.trim() || undefined
+    // E1 P0 guard: an AGY-explicit effort stays fail-closed (preflight validates it),
+    // but a stale persisted default must degrade to the model's default effort instead
+    // of bricking every default spawn with `UNSUPPORTED_REASONING_EFFORT`.
+    const persistedEffortSupported = persistedEffort !== undefined
+      && modelEntry?.efforts.some((e) => e.id === persistedEffort) === true
+    const effort = reqEffort ?? (persistedEffortSupported ? persistedEffort : undefined)
+    if (!reqEffort && persistedEffort !== undefined && !persistedEffortSupported) {
+      ctx.logger?.warn?.(
+        `dsh-agy-acp/subagents: ignoring persisted reasoningEffort "${persistedEffort}" for ${agyDefaultModel.provider}/${agyDefaultModel.model}: the live model does not offer it, falling back to its default effort.`,
+      )
+    }
     chosen = {
       provider: agyDefaultModel.provider,
       model: agyDefaultModel.model,

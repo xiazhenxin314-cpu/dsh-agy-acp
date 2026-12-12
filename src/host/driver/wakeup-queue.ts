@@ -59,7 +59,57 @@ export class AcpWakeupQueue {
   private readonly inFlight = new Set<string>()
   private readonly retryCounts = new Map<string, number>()
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Last `agent-message` received per `(parentSessionId, childSessionId)` plus whether it was committed to the parent turn. */
+  private readonly parentMessages = new Map<string, { text: string; committed: boolean }>()
+  /** Notes owned by the currently claimed batch of one parent session, closed on commit/requeue. */
+  private readonly claimedNotes = new Map<string, { text: string; committed: boolean }[]>()
   private disposed = false
+
+  private parentMessageKey(sessionId: string, message: UserMessage): string | undefined {
+    const source = message.source as { readonly kind?: string; readonly senderSessionId?: unknown } | undefined
+    if (source?.kind !== 'agent-message') return undefined
+    const senderSessionId = source.senderSessionId
+    if (typeof senderSessionId !== 'string' || senderSessionId.length === 0) return undefined
+    return `${sessionId}\u0000${senderSessionId}`
+  }
+
+  /**
+   * Remember a child `agent-message` so a later settlement carrying the same
+   * content is not delivered twice. Only a committed delivery counts.
+   */
+  noteParentMessage(sessionId: string, message: UserMessage): void {
+    if (this.disposed) return
+    const key = this.parentMessageKey(sessionId, message)
+    if (!key) return
+    this.parentMessages.set(key, { text: extractText(message), committed: false })
+  }
+
+  /**
+   * Decide whether a settlement wakeup is still worth a parent turn.
+   *
+   * Suppression is deliberately narrow — it only applies to a cleanly
+   * `completed` child whose message to this parent was already committed into a
+   * parent turn, and only when that settlement adds nothing:
+   * 1. the child's last action *was* the message to us (`messagedParentLast`), so
+   *    a rephrased closing confirmation is still a duplicate; or
+   * 2. the closing body is verbatim contained in the delivered message.
+   *
+   * Everything else — aborted/error stops, uncommitted deliveries, or genuinely
+   * new content after an earlier progress update — is delivered.
+   */
+  settlementWakeup(event: SubagentWakeupEvent): UserMessage | undefined {
+    if (event.kind !== 'subagent-settled' || event.stopReason !== 'completed') {
+      return buildSubagentWakeupMessage(event)
+    }
+    const key = `${event.parentSessionId}\u0000${event.childId}`
+    const note = this.parentMessages.get(key)
+    this.parentMessages.delete(key)
+    if (note?.committed !== true) return buildSubagentWakeupMessage(event)
+    if (event.messagedParentLast === true) return undefined
+    const body = event.body?.trim()
+    if (body && note.text.includes(body)) return undefined
+    return buildSubagentWakeupMessage(event)
+  }
 
   enqueue(sessionId: string, message: UserMessage): boolean {
     if (this.disposed) return false
@@ -88,6 +138,13 @@ export class AcpWakeupQueue {
     this.pending.delete(sessionId)
     this.inFlight.add(sessionId)
     const preCommitRetries = this.retryCounts.get(sessionId) ?? 0
+    const notes: { text: string; committed: boolean }[] = []
+    for (const raw of bucket) {
+      const key = this.parentMessageKey(sessionId, raw)
+      const note = key ? this.parentMessages.get(key) : undefined
+      if (note && !notes.includes(note)) notes.push(note)
+    }
+    this.claimedNotes.set(sessionId, notes)
     if (bucket.length === 1) {
       return { message: bucket[0]!, rawMessages: bucket, preCommitRetries }
     }
@@ -104,6 +161,8 @@ export class AcpWakeupQueue {
   commitClaimed(sessionId: string): void {
     this.inFlight.delete(sessionId)
     this.retryCounts.delete(sessionId)
+    for (const note of this.claimedNotes.get(sessionId) ?? []) note.committed = true
+    this.claimedNotes.delete(sessionId)
   }
 
   /** Requeue a claimed batch at the front of `pending` after a synchronous launch race or transient pre-commit failure. */
@@ -113,6 +172,8 @@ export class AcpWakeupQueue {
     options?: { readonly countPreCommitRetry?: boolean; readonly retryAfterMs?: number; readonly onRetry?: () => void },
   ): boolean {
     this.inFlight.delete(sessionId)
+    // A requeued batch never reached the parent turn, so its notes must stay uncommitted.
+    this.claimedNotes.delete(sessionId)
     if (this.disposed) return false
     if (options?.countPreCommitRetry) {
       const next = batch.preCommitRetries + 1
@@ -141,6 +202,10 @@ export class AcpWakeupQueue {
     this.pending.delete(sessionId)
     this.inFlight.delete(sessionId)
     this.retryCounts.delete(sessionId)
+    for (const key of [...this.parentMessages.keys()]) {
+      if (key.startsWith(`${sessionId}\u0000`)) this.parentMessages.delete(key)
+    }
+    this.claimedNotes.delete(sessionId)
     const timer = this.retryTimers.get(sessionId)
     if (timer) {
       clearTimeout(timer)
@@ -153,6 +218,8 @@ export class AcpWakeupQueue {
     this.pending.clear()
     this.inFlight.clear()
     this.retryCounts.clear()
+    this.parentMessages.clear()
+    this.claimedNotes.clear()
     for (const timer of this.retryTimers.values()) clearTimeout(timer)
     this.retryTimers.clear()
   }
